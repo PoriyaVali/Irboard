@@ -8,6 +8,8 @@ use App\Jobs\TrafficFetchJob;
 use App\Models\Order;
 use App\Models\Plan;
 use App\Models\User;
+use Illuminate\Contracts\Bus\Dispatcher;
+use Illuminate\Support\Facades\Cache;
 
 class UserService
 {
@@ -221,11 +223,24 @@ class UserService
             ->exists();
     }
 
-    public function trafficFetch(array $server, string $protocol, array $data)
+    public function trafficFetch(array $server, string $protocol, array $data, ?string $reportKey = null)
     {
-        TrafficFetchJob::dispatch($data, $server, $protocol);
-        StatUserJob::dispatch($data, $server, $protocol, 'd');
-        StatServerJob::dispatch($data, $server, $protocol, 'd');
+        $jobs = [
+            new TrafficFetchJob($data, $server, $protocol),
+            new StatUserJob($data, $server, $protocol, 'd'),
+            new StatServerJob($data, $server, $protocol, 'd'),
+        ];
+        $queued = $reportKey === null ? 0 : (Cache::get($reportKey)['queued'] ?? 0);
+        $dispatcher = app(Dispatcher::class);
+        foreach ($jobs as $index => $job) {
+            if ($index < $queued) {
+                continue;
+            }
+            $dispatcher->dispatch($job);
+            if ($reportKey !== null && !Cache::put($reportKey, ['queued' => $index + 1], 86400)) {
+                throw new \RuntimeException('Could not save traffic job receipt.');
+            }
+        }
     }
 
     public static function getMaxId()

@@ -6,6 +6,10 @@ use App\Jobs\StatServerJob;
 use App\Jobs\StatUserJob;
 use App\Jobs\TrafficFetchJob;
 use App\Protocols\Mihomo\ManagedServer;
+use App\Services\ServerService;
+use Illuminate\Cache\ArrayStore;
+use Illuminate\Cache\Repository;
+use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
@@ -216,6 +220,105 @@ class NodeApiContractTest extends TestCase
         Queue::assertPushed(StatServerJob::class, 1);
         $this->postJson($this->endpoint('push'), $body, ['X-Report-Id' => 'contract-batch-0002'])->assertOk();
         Queue::assertPushed(TrafficFetchJob::class, 2);
+    }
+
+    public function testLegacyTrafficReceiptStillPreventsRequeue(): void
+    {
+        Queue::fake();
+        $id = 'legacy-batch-0001';
+        Cache::put('SERVER_PUSH_SEEN_SHADOWSOCKS_1_' . $id, '1', 86400);
+
+        $this->postJson($this->endpoint('push'), [1 => [105, 209]], ['X-Report-Id' => $id])
+            ->assertOk()->assertExactJson(['data' => true]);
+        Queue::assertNothingPushed();
+    }
+
+    public function testTrafficRetryResumesAfterPartialJobDispatch(): void
+    {
+        $jobs = [];
+        $dispatcher = \Mockery::mock(Dispatcher::class);
+        $dispatcher->shouldReceive('dispatch')->andReturnUsing(function ($job) use (&$jobs) {
+            $class = get_class($job);
+            $jobs[] = $class;
+            if ($class === StatServerJob::class && count($jobs) === 3) {
+                throw new \RuntimeException('simulated failure after the other jobs were queued');
+            }
+        });
+        $this->app->instance(Dispatcher::class, $dispatcher);
+
+        $body = [1 => [105, 209]];
+        $headers = ['X-Report-Id' => 'partial-batch-0001'];
+        $this->postJson($this->endpoint('push'), $body, $headers)->assertStatus(500);
+        $this->postJson($this->endpoint('push'), $body, $headers)->assertOk()->assertExactJson(['data' => true]);
+        $this->postJson($this->endpoint('push'), $body, $headers)->assertOk();
+        $this->assertSame([TrafficFetchJob::class, StatUserJob::class, StatServerJob::class, StatServerJob::class], $jobs);
+    }
+
+    public function testManagedRootIncludesPublishedDescendantsForAccessAndBilling(): void
+    {
+        $root = (array)DB::table('v2_server_socks5')->where('id', 1)->first();
+        foreach ([
+            ['id' => 2, 'parent_id' => 1, 'group_id' => '[2]', 'host' => 'relay.example.test', 'show' => 1],
+            ['id' => 3, 'parent_id' => 2, 'group_id' => '[3]', 'host' => 'nested.example.test', 'show' => 1],
+            ['id' => 4, 'parent_id' => 1, 'group_id' => '[4]', 'host' => 'hidden.example.test', 'show' => 0],
+            ['id' => 5, 'parent_id' => null, 'group_id' => '[5]', 'host' => 'unrelated.example.test', 'show' => 1],
+        ] as $node) {
+            DB::table('v2_server_socks5')->insert($node + $root);
+        }
+        $ids = [];
+        foreach ([1, 2, 3, 4, 5] as $group) {
+            $ids[$group] = $this->makeActiveUser($this->makePlan(['group_id' => $group]))->id;
+        }
+        $relayUser = \App\Models\User::findOrFail($ids[2]);
+        $nodes = (new ServerService())->getAvailableProtocolNodes($relayUser);
+        $this->assertSame(['relay.example.test'], array_column($nodes, 'host'));
+
+        $users = $this->getJson($this->endpoint('user', 'socks5'), ['X-Response-Format' => 'json'])
+            ->assertOk()->json('users');
+        $this->assertEqualsCanonicalizing([$ids[1], $ids[2], $ids[3]], array_column($users, 'id'));
+        $this->getJson($this->endpoint('config', 'socks5', 2))
+            ->assertStatus(409)->assertJsonPath('code', 'node_has_parent');
+
+        Queue::fake();
+        $this->postJson($this->endpoint('push', 'socks5'), [$ids[2] => [105, 209]])->assertOk();
+        Queue::assertPushed(TrafficFetchJob::class, function ($job) {
+            // Inspect the node snapshot that the billing worker receives.
+            return (function () {
+                return $this->server['group_id'] === ['1', '2', '3'];
+            })->call($job);
+        });
+
+        DB::table('v2_server_socks5')->where('id', 1)->update(['managed' => 0]);
+        $this->getJson($this->endpoint('config', 'socks5'))
+            ->assertStatus(501)->assertJsonPath('code', 'node_unmanaged');
+    }
+
+    public function testOnlineUpdatesReadAndWriteUnderTheSameUserLock(): void
+    {
+        $user = $this->makeActiveUser($this->makePlan(), ['device_limit' => 5]);
+        $key = 'ALIVE_IP_USER_' . $user->id;
+        $store = new class extends ArrayStore {
+            public $checkedKey;
+            public $onRead;
+            public function get($key)
+            {
+                if ($key === $this->checkedKey && $this->onRead !== null) {
+                    ($this->onRead)();
+                }
+                return parent::get($key);
+            }
+        };
+        Cache::swap(new Repository($store));
+        $store->checkedKey = $key;
+        $store->onRead = function () use ($key) {
+            $otherWriter = Cache::lock($key . ':lock', 30);
+            $this->assertFalse($otherWriter->get(), 'a second writer can read the same device snapshot');
+        };
+
+        $this->postJson($this->endpoint('alive'), [$user->id => ['192.0.2.1']])->assertOk();
+        $this->postJson($this->endpoint('alive', 'mdns'), [$user->id => ['192.0.2.2']])->assertOk();
+        $store->onRead = null;
+        $this->getJson($this->endpoint('alivelist'))->assertOk()->assertJsonPath('alive.' . $user->id, 2);
     }
 
     public function testManagedProtocolsExchangeUsersDevicesTrafficAndStatus(): void

@@ -15,6 +15,7 @@ use App\Models\ServerTuic;
 use App\Models\ServerAnytls;
 use App\Models\ServerMdns;
 use App\Models\ServerTrusttunnel;
+use App\Protocols\Mihomo\ManagedServer;
 use App\Protocols\Mihomo\ProtocolRegistry;
 use App\Protocols\Mihomo\Outbound;
 use App\Models\UserGroup;
@@ -501,6 +502,28 @@ class ServerService
             $unique[] = $server;
         }
         return $unique;
+    }
+
+    /** A managed root authenticates and meters the traffic of its published relays. */
+    public function nodeUserGroups(string $type, $node): array
+    {
+        $groups = $node->group_id ?? [];
+        if (!ManagedServer::supports($type) || !$node->managed || $node->parent_id) {
+            return $groups;
+        }
+
+        $model = ProtocolRegistry::model($type);
+        $children = $model::whereNotNull('parent_id')->get(['id', 'parent_id', 'group_id', 'show'])->groupBy('parent_id');
+        $pending = [$node->id];
+        while ($pending) {
+            foreach ($children->get(array_pop($pending), []) as $relay) {
+                $pending[] = $relay->id;
+                if ($relay->show) {
+                    $groups = array_merge($groups, $relay->group_id ?? []);
+                }
+            }
+        }
+        return array_values(array_unique(array_map('strval', $groups)));
     }
 
     public function getAvailableUsers($groupId)

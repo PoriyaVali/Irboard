@@ -8,6 +8,7 @@ use App\Services\UserService;
 use App\Utils\CacheKey;
 use App\Utils\Helper;
 use App\Utils\Xhttp;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Validation\ValidationException;
@@ -139,7 +140,7 @@ class UniProxyController extends Controller
         ini_set('memory_limit', -1);
         Cache::put(CacheKey::get('SERVER_' . strtoupper($this->nodeType) . '_LAST_CHECK_AT', $this->nodeInfo->id), time(), 3600);
         $this->rememberReporter($request);
-        $users = $this->serverService->getAvailableUsers($this->nodeInfo->group_id)
+        $users = $this->serverService->getAvailableUsers($this->serverService->nodeUserGroups($this->nodeType, $this->nodeInfo))
             ->map(function ($user) {
                 return array_filter($user->toArray(), function ($v) {
                     return !is_null($v);
@@ -172,33 +173,33 @@ class UniProxyController extends Controller
         // Reject malformed reports before counters, heartbeat or dedupe state
         // changes. A rejected batch may be corrected and retried under its id.
         $data = $this->trafficReport($request);
-        // A batch that arrives again under the id it was first sent with has
-        // already been counted: answer as if accepted and add nothing. V2bX
-        // (1.5+) keeps one id per batch across its HTTP retries and its
-        // next-cycle resends, so a timeout after we had recorded the batch no
-        // longer bills the traffic twice. A request without an id is counted
-        // as before.
-        $dedupeKey = $this->pushDedupeKey($request);
-        if ($dedupeKey !== null && !Cache::add($dedupeKey, 1, 86400)) {
-            return response([
-                'data' => true
-            ]);
-        }
-        try {
-            // Kept for a few report intervals, not an hour: a count from a node
-            // that stopped reporting must not keep showing users online.
+        $reportKey = $this->pushDedupeKey($request);
+        $accept = function () use ($reportKey, $data) {
+            $receipt = $reportKey === null ? null : Cache::get($reportKey);
+            if ($receipt === true || $receipt === 1 || $receipt === '1') {
+                return;
+            }
+            if ($data) {
+                $server = $this->nodeInfo->toArray();
+                $server['group_id'] = $this->serverService->nodeUserGroups($this->nodeType, $this->nodeInfo);
+                (new UserService())->trafficFetch($server, $this->nodeType, $data, $reportKey);
+            }
+            if ($reportKey !== null && !Cache::put($reportKey, true, 86400)) {
+                throw new \RuntimeException('Could not save traffic report receipt.');
+            }
             Cache::put(CacheKey::get('SERVER_' . strtoupper($this->nodeType) . '_ONLINE_USER', $this->nodeInfo->id), count($data), max(180, 3 * (int)config('v2board.server_push_interval', 60)));
             Cache::put(CacheKey::get('SERVER_' . strtoupper($this->nodeType) . '_LAST_PUSH_AT', $this->nodeInfo->id), time(), 3600);
-            if ($data) {
-                $userService = new UserService();
-                $userService->trafficFetch($this->nodeInfo->toArray(), $this->nodeType, $data);
+        };
+        if ($reportKey === null) {
+            $accept();
+        } else {
+            // Concurrent retries wait for the first attempt. After a partial
+            // dispatch the next attempt resumes at the first unfinished job.
+            try {
+                Cache::lock($reportKey . ':lock', 120)->block(3, $accept);
+            } catch (LockTimeoutException $e) {
+                abort(503, 'Traffic report is still being accepted.');
             }
-        } catch (\Throwable $e) {
-            // Not counted after all: let the resend through.
-            if ($dedupeKey !== null) {
-                Cache::forget($dedupeKey);
-            }
-            throw $e;
         }
 
         return response([
@@ -243,8 +244,8 @@ class UniProxyController extends Controller
         return $validated;
     }
 
-    // The cache key that marks one traffic batch as counted, or null when the
-    // node sent no usable id.
+    // The cache key for dispatch progress and the final receipt. Legacy nodes
+    // without a report ID still submit each request as a separate batch.
     private function pushDedupeKey(Request $request): ?string
     {
         $id = (string)$request->header('X-Report-Id', '');
@@ -257,7 +258,22 @@ class UniProxyController extends Controller
     // 后端获取在线数据
     public function alivelist(Request $request)
     {
-        $alive = Cache::remember('ALIVE_LIST', 60, function () {
+        try {
+            $alive = Cache::get('ALIVE_LIST');
+            if ($alive === null) {
+                $alive = Cache::lock('ALIVE_LIST:lock', 30)->block(3, function () {
+                    return $this->readAliveList();
+                });
+            }
+        } catch (LockTimeoutException $e) {
+            abort(503, 'Online device counts are still being updated.');
+        }
+        return response()->json(['alive' => (object)$alive]);
+    }
+
+    private function readAliveList(): array
+    {
+        return Cache::remember('ALIVE_LIST', 60, function () {
             $userService = new UserService();
             $users = $userService->getDeviceLimitedUsers();
 
@@ -282,7 +298,6 @@ class UniProxyController extends Controller
             }
             return $alive;
         });
-        return response()->json(['alive' => (object)$alive]);
     }
 
     // 后端提交在线数据
@@ -302,69 +317,52 @@ class UniProxyController extends Controller
                 'error' => 'Invalid online data format'
             ], 400);
         }
-        $updateAt = time();
         [$staleAfter, $keepFor] = self::aliveWindows((int)config('v2board.server_push_interval', 60));
-        $cacheKeys = array_map(function ($uid) {
-            return 'ALIVE_IP_USER_' . $uid;
-        }, array_keys($data));
-
-        if (empty($cacheKeys)) {
-            return response([
-                'data' => true
-            ]);
-        }
-
-        $cachedData = Cache::many($cacheKeys);
-        $updates = [];
-
-        foreach ($data as $uid => $ips) {
-            if (!is_numeric($uid) || !is_array($ips)) {
-                continue; // 跳过无效数据
-            }
-            $key = 'ALIVE_IP_USER_' . $uid;
-            $ips_array = $cachedData[$key] ?? [];
-
-            // 更新节点数据
-            $ips_array[$this->nodeType . $this->nodeId] = ['aliveips' => $ips, 'lastupdateAt' => $updateAt];
-            // 清理过期数据
-            foreach ($ips_array as $nodetypeid => $oldips) {
-                if ($nodetypeid !== 'alive_ip' && is_array($oldips) && ($updateAt - ($oldips['lastupdateAt'] ?? 0) > $staleAfter)) {
-                    unset($ips_array[$nodetypeid]);
+        $nodeKey = $this->nodeType . $this->nodeInfo->id;
+        $countUniqueIPs = config('v2board.device_limit_mode', 0) == 1;
+        try {
+            foreach ($data as $uid => $ips) {
+                if (filter_var($uid, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) === false || !is_array($ips)) {
+                    continue;
                 }
-            }
-
-            // 计算活跃IP数量
-            $count = 0;
-            if (config('v2board.device_limit_mode', 0) == 1) {
-                $ipmap = [];
-                foreach ($ips_array as $nodetypeid => $newdata) {
-                    if ($nodetypeid !== 'alive_ip' && is_array($newdata) && isset($newdata['aliveips'])) {
-                        foreach ($newdata['aliveips'] as $ip_NodeId) {
-                            $ip = explode("_", $ip_NodeId)[0];
-                            $ipmap[$ip] = 1;
+                $key = 'ALIVE_IP_USER_' . $uid;
+                Cache::lock($key . ':lock', 30)->block(3, function () use ($key, $nodeKey, $ips, $staleAfter, $keepFor, $countUniqueIPs) {
+                    $updateAt = time();
+                    $devices = Cache::get($key, []);
+                    unset($devices['alive_ip']);
+                    $devices[$nodeKey] = ['aliveips' => $ips, 'lastupdateAt' => $updateAt];
+                    $unique = [];
+                    $count = 0;
+                    foreach ($devices as $node => $report) {
+                        if (!is_array($report) || $updateAt - ($report['lastupdateAt'] ?? 0) > $staleAfter) {
+                            unset($devices[$node]);
+                            continue;
+                        }
+                        if ($countUniqueIPs) {
+                            foreach ($report['aliveips'] as $ip) {
+                                $unique[explode('_', $ip, 2)[0]] = true;
+                            }
+                        } else {
+                            $count += count($report['aliveips']);
                         }
                     }
-                }
-                $count = count($ipmap);
-            } else {
-                foreach ($ips_array as $nodetypeid => $newdata) {
-                    if ($nodetypeid !== 'alive_ip' && is_array($newdata) && isset($newdata['aliveips'])) {
-                        $count += count($newdata['aliveips']);
-                    }
-                }
+                    $devices['alive_ip'] = $countUniqueIPs ? count($unique) : $count;
+                    Cache::put($key, $devices, $keepFor);
+                });
             }
-            $ips_array['alive_ip'] = $count;
-
-            $updates[$key] = $ips_array;
+        } catch (LockTimeoutException $e) {
+            abort(503, 'Online report is still being updated.');
+        } finally {
+            // A retry can resend the full snapshot after a partial update.
+            try {
+                // Serialize invalidation with an in-flight snapshot rebuild.
+                Cache::lock('ALIVE_LIST:lock', 30)->block(3, function () {
+                    Cache::forget('ALIVE_LIST');
+                });
+            } catch (LockTimeoutException $e) {
+                abort(503, 'Online device counts are still being updated.');
+            }
         }
-
-        // 批量更新缓存
-        foreach ($updates as $key => $value) {
-            Cache::put($key, $value, $keepFor);
-        }
-        // A node may poll immediately after a device connects/disconnects.
-        // Do not return the global snapshot from before this report.
-        Cache::forget('ALIVE_LIST');
 
         return response([
             'data' => true
@@ -426,8 +424,18 @@ class UniProxyController extends Controller
     public function config(Request $request)
     {
         if (\App\Protocols\Mihomo\ProtocolRegistry::has($this->nodeType)) {
-            abort_if($this->nodeInfo->parent_id, 409, 'برای نود دارای والد، V2bX را به شناسهٔ نود اصلی متصل کنید.');
-            abort_unless(\App\Protocols\Mihomo\ManagedServer::supports($this->nodeType) && $this->nodeInfo->managed, 501, 'این نود در حالت سرویس خارجی است یا هنوز ورودی سرور چندکاربره ندارد.');
+            if ($this->nodeInfo->parent_id) {
+                return response()->json([
+                    'code' => 'node_has_parent',
+                    'message' => 'برای نود دارای والد، V2bX را به شناسهٔ نود اصلی متصل کنید.',
+                ], 409);
+            }
+            if (!\App\Protocols\Mihomo\ManagedServer::supports($this->nodeType) || !$this->nodeInfo->managed) {
+                return response()->json([
+                    'code' => 'node_unmanaged',
+                    'message' => 'این نود در حالت سرویس خارجی است یا هنوز ورودی سرور چندکاربره ندارد.',
+                ], 501);
+            }
         }
         switch ($this->nodeType) {
             case 'http': case 'socks5': case 'mieru': case 'shadowquic': case 'sudoku': case 'snell':
