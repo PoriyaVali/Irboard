@@ -87,7 +87,10 @@ datagram in an unknown QUIC version and answers with Version Negotiation
 (RFC 9000); for Hysteria the datagram is wrapped in the node's obfuscation
 (Salamander for Hysteria 2, xplus for Hysteria 1) with the node's key, and a
 relay uses its root's. The MDNS server (a UDP DNS tunnel) gets a DNS query
-under its domain and answers every query. An answer is green **Open (UDP)**,
+under its domain and answers every query. MDNS is asked on its DNS listener,
+`server_port` (53), because that is what clients' resolvers query; its `port`
+field is not listened on (checking it reported every working MDNS node as
+No reply until 2026-12-03). An answer is green **Open (UDP)**,
 an ICMP refusal red **Closed (UDP)**, and no answer to three tries red **No
 reply (UDP)** (node down, port dropped by a firewall, or UDP blocked on the
 way). Protocols that never answer strangers (WireGuard, mKCP, Mieru,

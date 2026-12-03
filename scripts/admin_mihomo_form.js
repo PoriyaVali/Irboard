@@ -381,7 +381,10 @@ function imnEndpointResult(row, report, now) {
         return unknown(imnText('نتیجه بررسی پورت قدیمی است؛ منتظر بررسی تازه هستیم.', 'The endpoint check is stale; waiting for a fresh result.'));
     }
     var normalizeHost = value => String(value || '').trim().replace(/^\[|\]$/g, '').toLowerCase();
-    var host = normalizeHost(row.host), raw = row.type === 'mieru' && String(row.port_range || '').trim() ? row.port_range : row.port;
+    // MDNS is checked on its DNS listener (server_port), the address its
+    // resolvers query; every other type on the client's port.
+    var host = normalizeHost(row.host), raw = row.type === 'mdns' ? row.server_port :
+        row.type === 'mieru' && String(row.port_range || '').trim() ? row.port_range : row.port;
     var port = raw != null && String(raw).trim() !== '' && Number.isInteger(Number(raw)) && Number(raw) >= 1 && Number(raw) <= 65535 ?
         String(Number(raw)) : String(row.port_range || raw || '').trim().replace(/\s*-\s*/g, '-');
     var range = /^(\d{1,5})-(\d{1,5})$/.exec(port);

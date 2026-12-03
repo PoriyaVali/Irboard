@@ -98,11 +98,22 @@ class NodePortTargets
         return '';
     }
 
-    /** The client's connection port only; never fall back to server_port. */
+    /**
+     * The client's connection port; never fall back to server_port. MDNS is
+     * the exception: its clients reach the node through DNS resolvers, and the
+     * address those resolvers query - the one the probe asks directly - is the
+     * node's UDP listener, server_port (53). Its "port" field is not listened
+     * on, so probing it reported every working MDNS node as "No reply".
+     */
     public static function port(array $server): ?string
     {
-        $value = ($server['type'] ?? '') === 'mieru' && trim((string)($server['port_range'] ?? '')) !== ''
-            ? $server['port_range'] : ($server['port'] ?? null);
+        $type = strtolower((string)($server['type'] ?? ''));
+        if ($type === 'mdns') {
+            $value = $server['server_port'] ?? null;
+        } else {
+            $value = $type === 'mieru' && trim((string)($server['port_range'] ?? '')) !== ''
+                ? $server['port_range'] : ($server['port'] ?? null);
+        }
         $value = trim((string)$value);
         if (preg_match('/^(\d{1,5})\s*-\s*(\d{1,5})$/', $value, $m)) {
             $a = (int)$m[1]; $b = (int)$m[2];
