@@ -1,5 +1,30 @@
 # AI work log and handoff
 
+## Active handoff - 2026-12-03 - Claude - MDNS endpoint check uses server_port
+
+Live read-only diagnosis (panel 91.107.255.204 + node 213.109.192.20): the
+panel showed all nine MDNS nodes "No reply (UDP)". `v2_server_mdns.port` is
+2096, `server_port` is 53, and the nodes listen only on 53. From the panel, a
+DNS query under each node's own domain got an answer on UDP 53 from all nine
+(rcode 3); on 2096 seven were silent and two refused. Fix: for type `mdns`,
+`NodePortTargets::port()` returns `server_port` (no fallback to `port`), and the
+admin drawer (`scripts/admin_mihomo_form.js`, re-patched into umi.js/umi-fa.js
+with `patch_admin_mihomo_nodes.py`) matches the result on `server_port` too.
+Files: app/Services/NodePortTargets.php, scripts/admin_mihomo_form.js,
+public/assets/admin/umi.js, public/assets/admin/umi-fa.js,
+tests/Unit/NodePortTargetsTest.php, tests/AdminNodePortsTest.cjs,
+tests/AdminMihomoNodesBrowserTest.cjs,
+docs/node-ports.md.
+Validation on Windows: AdminNodePortsTest.cjs 15/15 PASS (new MDNS case),
+patch --check PASS, node --check umi/umi-fa PASS, php -l PASS, manual PHP run of
+fromServers PASS. NOT run locally: PHPUnit (no vendor here) - CI must run it.
+AdminMihomoNodesBrowserTest 24/24 PASS with local Chrome (its MDNS fixture now
+port 2096 / server_port 53). Pre-existing local failure, same without this change:
+NodePortProbeTest test_a_refused_udp_port_is_closed (Windows only).
+Not deployed to production. The TrustTunnel "Unreachable" on 213.109.192.20 is
+not a panel bug: V2bX v1.14.0's shield went into lockdown (low memory) and
+dropped the panel's probe; V2bX dev_new 6b9c82b allows the panel but is unreleased.
+
 ## Active handoff - 2026-11-26 - Codex - WebMan CI passed; fixture shutdown synchronization
 
 CI45848870556 for ce1df6d passed ALL4 jobs (PHP8.1,PHP8.2,installer,schema), with

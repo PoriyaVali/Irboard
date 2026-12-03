@@ -144,7 +144,8 @@ function endpointReport(f, results, local = {}) {
     return { ...f.report([]), ...local, reachability: { ok: true, updated_at: new Date(f.now()).toISOString(), results } };
 }
 function endpoint(row, state = 'open', reason = 'connected') {
-    return { node: row.type + '#' + row.id, host: row.host, port: String(row.port), transport: 'tcp', state, reason, updated_at: row.updated_at || 0 };
+    const port = row.type === 'mdns' ? row.server_port : row.port;
+    return { node: row.type + '#' + row.id, host: row.host, port: String(port), transport: 'tcp', state, reason, updated_at: row.updated_at || 0 };
 }
 test('empty local firewall results no longer make every remote node unknown', () => {
     const f = fixture(), open = f.row(), closed = f.row('anytls', 4, { host: 'other.example.test', port: 2087 });
@@ -193,6 +194,13 @@ test('UDP evidence: a QUIC or DNS answer is open, an ICMP refusal closed, silenc
     // A UDP entry never takes a TCP-only reason as evidence.
     assert.equal(f.result(hy, endpointReport(f, [udp(hy, 'open', 'connected')])).label, 'UDP unverified');
     assert.equal(f.result(hy, endpointReport(f, [udp(hy, 'closed', 'timeout')])).label, 'UDP unverified');
+});
+test('MDNS matches the check made on its DNS listener (server_port), not its unused client port', () => {
+    const f = fixture(), mdns = f.row('mdns', 13, { port: 2096, server_port: 53 });
+    const at = port => ({ ...endpoint(mdns), port: String(port), transport: 'udp', state: 'open', reason: 'dns_answer' });
+    assert.equal(f.result(mdns, endpointReport(f, [at(53)])).label, 'Open (UDP)');
+    assert.equal(f.result(mdns, endpointReport(f, [{ ...at(2096), state: 'unreachable', reason: 'no_reply' }])).state, 'unknown',
+        'an old check of the client port is not the result for this node');
 });
 test('TCP observations never claim UDP reachability or a closed port from a timeout', () => {
     const f = fixture(), udp = f.row('hysteria'), mixed = f.row('trusttunnel');

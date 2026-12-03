@@ -75,11 +75,27 @@ class NodePortTargetsTest extends TestCase
         $this->assertSame('snell#1', $rows[0]['node']);
     }
 
-    public function testMdnsIsUdpAndKeepsItsClientPortInsteadOfTheDnsServicePort(): void
+    public function testMdnsIsProbedOnItsDnsListenerNotItsUnusedClientPort(): void
     {
+        // Live 2026-12-03: all nine MDNS nodes answered on UDP 53 (server_port)
+        // and were silent or refused on 2096 (port), which nothing listens on.
         $rows = NodePortTargets::fromServers([self::row(['type' => 'mdns', 'port' => 2096, 'server_port' => 53])]);
         $this->assertSame('udp', $rows[0]['transport']);
-        $this->assertSame('2096', $rows[0]['port']);
+        $this->assertSame('53', $rows[0]['port']);
+        $this->assertSame('dns', $rows[0]['probe']);
+    }
+
+    public function testMdnsWithoutAServerPortIsNotGuessedFromItsClientPort(): void
+    {
+        $rows = NodePortTargets::fromServers([self::row(['type' => 'mdns', 'port' => 2096, 'server_port' => null])]);
+        $this->assertNull($rows[0]['port']);
+        $this->assertSame('unknown', $rows[0]['transport']);
+    }
+
+    public function testOtherTypesStillUseTheClientPortNotServerPort(): void
+    {
+        $rows = NodePortTargets::fromServers([self::row(['type' => 'vless', 'port' => 443, 'server_port' => 2053])]);
+        $this->assertSame('443', $rows[0]['port']);
     }
 
     public function testUdpNodesCarryTheQuestionTheirProtocolAnswers(): void
