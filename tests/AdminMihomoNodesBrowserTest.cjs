@@ -682,7 +682,7 @@ test('port status is beside each address on a Persian mobile node list with acce
 
 function endpointPortFixture() {
     portFixture();
-    state.nodes.push(nativeNode({ id: 10, type: 'mdns', name: 'DNS tunnel UDP', host: 'dns-tunnel.example.test', port: 53, server_port: 5353 }));
+    state.nodes.push(nativeNode({ id: 10, type: 'mdns', name: 'DNS tunnel UDP', host: 'dns-tunnel.example.test', port: 2096, server_port: 53 }));
     state.portStatus.ports = []; // The production case: every node is remote.
     const result = (node, port, transport, status, reason) => ({ node: node.type + '#' + node.id,
         host: node.host, port, transport, state: status, reason, updated_at: node.updated_at || 0 });
@@ -693,7 +693,8 @@ function endpointPortFixture() {
         result(state.nodes[3], '2443', 'udp', 'unknown', 'udp_unverified'),
         result(state.nodes[4], '2000-2010', 'udp', 'unknown', 'udp_unverified'),
         result(state.nodes[6], '8443', 'tcp', 'unreachable', 'timeout'),
-        // A malformed TCP success cannot prove a UDP DNS tunnel is reachable.
+        // MDNS is checked on its DNS listener (server_port 53), not its client
+        // port 2096. A malformed TCP success cannot prove a UDP DNS tunnel is reachable.
         result(state.nodes[7], '53', 'tcp', 'open', 'connected')
     ] };
 }

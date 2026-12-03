@@ -13,12 +13,14 @@ with `patch_admin_mihomo_nodes.py`) matches the result on `server_port` too.
 Files: app/Services/NodePortTargets.php, scripts/admin_mihomo_form.js,
 public/assets/admin/umi.js, public/assets/admin/umi-fa.js,
 tests/Unit/NodePortTargetsTest.php, tests/AdminNodePortsTest.cjs,
+tests/AdminMihomoNodesBrowserTest.cjs,
 docs/node-ports.md.
 Validation on Windows: AdminNodePortsTest.cjs 15/15 PASS (new MDNS case),
 patch --check PASS, node --check umi/umi-fa PASS, php -l PASS, manual PHP run of
 fromServers PASS. NOT run locally: PHPUnit (no vendor here) - CI must run it.
-Pre-existing local failures, same without this change: AdminMihomoNodesBrowserTest
-(needs Chromium), NodePortProbeTest test_a_refused_udp_port_is_closed (Windows).
+AdminMihomoNodesBrowserTest 24/24 PASS with local Chrome (its MDNS fixture now
+port 2096 / server_port 53). Pre-existing local failure, same without this change:
+NodePortProbeTest test_a_refused_udp_port_is_closed (Windows only).
 Not deployed to production. The TrustTunnel "Unreachable" on 213.109.192.20 is
 not a panel bug: V2bX v1.14.0's shield went into lockdown (low memory) and
 dropped the panel's probe; V2bX dev_new 6b9c82b allows the panel but is unreleased.
