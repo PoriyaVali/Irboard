@@ -494,15 +494,20 @@ class ZibalPayment
      */
     protected function sendViaProxy(string $action, array $data, array $proxy, float $deadline): array
     {
-        if (!preg_match('#\Ahttps?://#i', $proxy['url']) || $proxy['secret'] === '') {
+        $missing = array_keys(array_filter([
+            'payment_proxy_url' => !preg_match('#\Ahttps?://#i', $proxy['url']),
+            'payment_proxy_secret' => $proxy['secret'] === '',
+        ]));
+        if ($missing) {
             Log::channel('payment')->error('Payment proxy is on but its URL or secret is not set; Zibal was not contacted', [
-                'action' => $action,
+                'action' => $action, 'missing' => $missing,
             ]);
             return [];
         }
 
         $data['_action'] = $action;
         $data['_secret'] = $proxy['secret'];
+        [$url, $options] = $this->proxyTarget($proxy['url']);
 
         for ($attempt = 1; $attempt <= 2; $attempt++) {
             $left = $deadline - microtime(true);
@@ -510,9 +515,9 @@ class ZibalPayment
                 break;
             }
             try {
-                $response = Http::withOptions(['connect_timeout' => self::CONNECT_TIMEOUT])
+                $response = Http::withOptions($options)
                     ->timeout((int) max(1, min(self::PROXY_TIMEOUT, floor($left))))
-                    ->post($proxy['url'], $data);
+                    ->post($url, $data);
             } catch (\Illuminate\Http\Client\ConnectionException $e) {
                 Log::channel('payment')->warning('Payment proxy unreachable', ['action' => $action, 'attempt' => $attempt]);
                 continue;
@@ -539,6 +544,37 @@ class ZibalPayment
             }
         }
         return [];
+    }
+
+    /**
+     * Where to send the proxy request, and the HTTP options for it.
+     *
+     * The proxy is normally reached through the SSH tunnel: the documented URL
+     * https://127.0.0.1:19443/payment_proxy.php is the Iran server's own port
+     * 443, whose certificate names the site (drmobjay.com), never 127.0.0.1, so
+     * the TLS check failed on every request. For a loopback https URL the request
+     * still goes to 127.0.0.1 on that port, but SNI, Host and the certificate
+     * check use the host of the Zibal callback - the site that serves both
+     * zibal_transit.php and payment_proxy.php. The certificate is still verified.
+     */
+    protected function proxyTarget(string $proxyUrl): array
+    {
+        $options = ['connect_timeout' => self::CONNECT_TIMEOUT];
+        $parts = parse_url($proxyUrl);
+        $host = strtolower((string) ($parts['host'] ?? ''));
+        $site = strtolower((string) parse_url((string) ($this->config['zibal_callback'] ?? ''), PHP_URL_HOST));
+        if (strtolower((string) ($parts['scheme'] ?? '')) !== 'https'
+            || !in_array($host, ['127.0.0.1', 'localhost'], true)
+            || !preg_match('/\A[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+\z/', $site)
+            || filter_var($site, FILTER_VALIDATE_IP)) {
+            return [$proxyUrl, $options];
+        }
+
+        $port = (int) ($parts['port'] ?? 443);
+        $options['curl'] = [CURLOPT_RESOLVE => ["{$site}:{$port}:127.0.0.1"]];
+        $url = "https://{$site}:{$port}" . ($parts['path'] ?? '/')
+            . (isset($parts['query']) ? '?' . $parts['query'] : '');
+        return [$url, $options];
     }
 
     /** Zibal directly (proxy off); a failed connection is tried once more while the budget allows. */

@@ -118,7 +118,8 @@ class GatewayRedirectTest extends TestCase
         $seen = new \ArrayObject();
         Http::fake(function ($request, $options) use ($seen, $answer) {
             $seen[] = ['host' => parse_url($request->url(), PHP_URL_HOST), 'body' => $request->data(),
-                'timeout' => $options['timeout'] ?? null, 'connect' => $options['connect_timeout'] ?? null];
+                'timeout' => $options['timeout'] ?? null, 'connect' => $options['connect_timeout'] ?? null,
+                'url' => $request->url(), 'curl' => $options['curl'] ?? [], 'verify' => $options['verify'] ?? true];
             return $answer($request, count($seen));
         });
         return $seen;
@@ -191,6 +192,31 @@ class GatewayRedirectTest extends TestCase
 
         $this->assertFalse($this->payOnce());
         $this->assertCount(0, $seen);
+    }
+
+    public function testTheTunnelUrlIsReachedOnLoopbackButItsCertificateIsCheckedAsTheSite(): void
+    {
+        // The documented setting: the reverse SSH forward to the Iran server's port 443.
+        $this->settings(['payment_proxy_enable' => '1', 'payment_proxy_secret' => 'proxy-secret',
+            'payment_proxy_url' => 'https://127.0.0.1:19443/payment_proxy.php']);
+        $seen = $this->fakeHosts(fn () => Http::response(['result' => 100, 'trackId' => 80], 200));
+
+        // The callback (https://relay.example/z) names the site that serves the proxy.
+        $this->assertSame('https://gateway.zibal.ir/start/80', $this->payOnce()['data']);
+        $this->assertSame('https://relay.example:19443/payment_proxy.php', $seen[0]['url']);
+        $this->assertSame(['relay.example:19443:127.0.0.1'], $seen[0]['curl'][CURLOPT_RESOLVE]);
+        $this->assertNotFalse($seen[0]['verify']);
+    }
+
+    public function testAProxyOnARealHostnameIsCalledAsWritten(): void
+    {
+        $this->proxyOn();
+        $seen = $this->fakeHosts(fn () => Http::response(['result' => 100, 'trackId' => 81], 200));
+
+        $this->payOnce();
+
+        $this->assertSame('https://proxy.example/payment_proxy.php', $seen[0]['url']);
+        $this->assertArrayNotHasKey(CURLOPT_RESOLVE, $seen[0]['curl']);
     }
 
     public function testTheReturnVerifiesThroughTheProxyOnly(): void

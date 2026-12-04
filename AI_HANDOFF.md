@@ -1,5 +1,34 @@
 # AI work log and handoff
 
+## Active handoff - 2026-12-04 - Claude - proxy secret missing in production; tunnel URL failed TLS
+
+After PR61 was deployed the owner's log showed every Zibal payment failing with
+"Payment proxy is on but its URL or secret is not set". The drmobjay setup docs
+(deploy/server_configs/README.md, backend_laravel_changes.txt) and
+ServerConfigController::apply set only payment_proxy_enable and payment_proxy_url,
+never payment_proxy_secret, so before PR61 every request had gone straight to Zibal.
+Second defect found: the documented URL https://127.0.0.1:19443/payment_proxy.php
+(reverse SSH forward to the Iran server's 443) can never pass the TLS check - the
+certificate names the site, not 127.0.0.1 (cURL error 60). Reproduced with a local
+CA + node https server on 127.0.0.1:19443 using the panel's own Laravel HTTP client.
+
+Files (Claude), branch claude/zibal-proxy-tunnel-tls from main af4c04e:
+- app/Payments/ZibalPayment.php: proxyTarget() - for an https proxy URL on
+  127.0.0.1/localhost, connect to 127.0.0.1:<port> via CURLOPT_RESOLVE but use the
+  zibal_callback host as the URL host (SNI, Host header, certificate check). The
+  certificate is still verified. Other proxy URLs are used as written. The
+  "not set" error now logs which keys are missing.
+- tests/Feature/GatewayRedirectTest.php: two tests (tunnel URL pinned and
+  verified; a real hostname untouched).
+Validation: GatewayRedirectTest 16 PASS; money/Telegram gate + it 277/1897 PASS
+(--fail-on-warning --fail-on-risky); StaffScope/DeviceBan/UserNetwork 16 PASS; full
+suite 659, only the 5 known GoogleAuthTest errors. Real TLS check: configured URL
+-> cURL 60; pinned -> HTTP 200, SNI and Host = the site name. NOT run: the live
+tunnel, the live proxy, a real Zibal call.
+Owner action needed: set payment_proxy_secret (admin config, "Proxy Secret") to
+the $validSecret in drmobjay public/payment_proxy.php; the Zibal callback must stay
+on the drmobjay site (it is: https://drmobjay.com/zibal_transit.php per the log).
+
 ## Active handoff - 2026-12-04 - Claude - Zibal never sees the panel while the payment proxy is on
 
 Owner: with the payment proxy on, Zibal must not learn where the request comes
