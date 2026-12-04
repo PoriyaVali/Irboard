@@ -12,22 +12,35 @@ class TelegramMenu
 {
     private const TTL = 14400;
     private string $key;
+    private string $pinKey;
     private string $api;
     private int $chatId;
     private array $state;
     private bool $stale = false;
+    private bool $recoveredPin = false;
 
     public function __construct(User $user, string $token, ?array $source = null)
     {
         $this->chatId = (int) $user->telegram_id;
         $this->api = "https://api.telegram.org/bot{$token}/";
         $this->key = 'telegram:menu:v1:' . hash('sha256', $token . '|' . $user->id . '|' . $user->telegram_id);
+        $this->pinKey = 'telegram:menu-pin:' . hash('sha256', $token . '|' . $this->chatId);
         $this->state = Cache::get($this->key, ['current' => ['name' => 'home', 'args' => []], 'history' => []]);
+        if (!isset($this->state['message_id'])) {
+            $pinned = Cache::get($this->pinKey, [])['message_id'] ?? null;
+            if ($pinned) {
+                $this->state['message_id'] = $pinned;
+                $this->recoveredPin = true;
+            }
+        }
         // Photo/document notifications cannot be edited as a text menu.
         if (isset($source['text'], $source['message_id'])) {
             $sourceId = (int) $source['message_id'];
             $this->stale = isset($this->state['message_id']) && $this->state['message_id'] !== $sourceId;
-            if (!isset($this->state['message_id'])) $this->state['message_id'] = $sourceId;
+            if (!isset($this->state['message_id'])
+                && !Cache::has(TelegramNotice::key(hash('sha256', $token), $this->chatId, $sourceId))) {
+                $this->state['message_id'] = $sourceId;
+            }
         }
     }
 
@@ -36,10 +49,19 @@ class TelegramMenu
         return $this->stale;
     }
 
+    public function forAccount(User $user, string $token): self
+    {
+        $menu = new self($user, $token);
+        if (isset($this->state['message_id'])) {
+            $menu->state['message_id'] = $this->state['message_id'];
+        }
+        return $menu;
+    }
+
     public function claimAction(string $data): bool
     {
         // Legacy messages without a session still pass through the business validators.
-        if (!isset($this->state['actions'], $this->state['revision'])) return true;
+        if (!isset($this->state['actions'], $this->state['revision'])) return !$this->recoveredPin;
         if (!in_array($data, $this->state['actions'], true)) return false;
         // Reserve before any money operation, including the gap before the UI is updated.
         return Cache::add($this->key . ':action:' . hash('sha256', $this->state['revision'] . '|' . $data), true, self::TTL);
@@ -150,6 +172,9 @@ class TelegramMenu
                 $newId = $response->json('result.message_id');
                 if ($newId) $this->state['message_id'] = (int) $newId;
                 Cache::put($this->key, $this->state, self::TTL);
+                if (!empty($this->state['message_id'])) {
+                    $this->pin((int) $this->state['message_id']);
+                }
                 if ($oldId && $newId && $oldId !== (int) $newId) {
                     Http::timeout(8)->post($this->api . 'editMessageReplyMarkup', [
                         'chat_id' => $this->chatId, 'message_id' => $oldId,
@@ -162,6 +187,44 @@ class TelegramMenu
             }
         } catch (\Throwable $e) {
             Log::warning('Telegram menu unavailable', ['exception' => get_class($e)]);
+        }
+    }
+
+    private function pin(int $messageId): void
+    {
+        try {
+            $pin = Cache::get($this->pinKey, []);
+            if (($pin['message_id'] ?? null) === $messageId && empty($pin['previous_id'])) {
+                return;
+            }
+
+            Cache::lock($this->pinKey . ':lock', 15)->get(function () use ($messageId) {
+                $activeId = Cache::get($this->key, [])['message_id'] ?? null;
+                if ($activeId !== $messageId) {
+                    return;
+                }
+                $pin = Cache::get($this->pinKey, []);
+                if (($pin['message_id'] ?? null) !== $messageId) {
+                    $response = Http::timeout(5)->post($this->api . 'pinChatMessage', [
+                        'chat_id' => $this->chatId, 'message_id' => $messageId, 'disable_notification' => true,
+                    ]);
+                    if (!$response->json('ok')) {
+                        return;
+                    }
+                    $pin = ['message_id' => $messageId, 'previous_id' => $pin['message_id'] ?? null];
+                    Cache::forever($this->pinKey, $pin);
+                }
+                if (!empty($pin['previous_id'])) {
+                    $response = Http::timeout(5)->post($this->api . 'unpinChatMessage', [
+                        'chat_id' => $this->chatId, 'message_id' => $pin['previous_id'],
+                    ]);
+                    if ($response->json('ok') || $response->status() === 400) {
+                        Cache::forever($this->pinKey, ['message_id' => $messageId]);
+                    }
+                }
+            });
+        } catch (\Throwable $e) {
+            Log::warning('Telegram menu pin unavailable', ['exception' => get_class($e)]);
         }
     }
 }

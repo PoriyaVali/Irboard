@@ -4,26 +4,29 @@ namespace App\Plugins\Telegram\Commands;
 
 use App\Models\User;
 use App\Plugins\Telegram\Telegram;
+use App\Services\AuthService;
+use App\Services\Telegram\TelegramAccountBinding;
 use App\Utils\Helper;
 use Illuminate\Support\Facades\Cache;
 
 class Bind extends Telegram {
     public $command = '/bind';
     public $description = 'اتصال حساب تلگرام به سایت';
+    protected bool $acceptPermanentToken = false;
 
     public function handle($message, $match = []) {
         if (!$message->is_private) return;
         if (!isset($message->args[0])) {
-            abort(500, '❌ پارامتر نادرست است. لطفاً آدرس اشتراک را همراه دستور بفرستید.');
+            abort(400, "❌ لطفاً آدرس اشتراک را همراه دستور بفرستید:\n{$this->command} [آدرس_اشتراک]");
         }
         $subscribeUrl = $message->args[0];
         $subscribeUrl = parse_url($subscribeUrl);
-        parse_str($subscribeUrl['query'], $query);
-        $token = $query['token'];
-        if (!$token) {
-            abort(500, '❌ آدرس اشتراک نامعتبر است.');
+        parse_str($subscribeUrl['query'] ?? '', $query);
+        $token = $query['token'] ?? null;
+        if (!is_string($token) || $token === '') {
+            abort(400, '❌ آدرس اشتراک نامعتبر است.');
         }
-        $submethod = (int)config('v2board.show_subscribe_method', 0);
+        $submethod = $this->acceptPermanentToken ? 0 : (int) config('v2board.show_subscribe_method', 0);
         switch ($submethod) {
             case 0:
                 break;
@@ -37,15 +40,15 @@ class Bind extends Telegram {
             case 2:
                 $usertoken = Cache::get("totp_{$token}");
                 if (!$usertoken) {
-                    $timestep = (int)config('v2board.show_subscribe_expire', 5) * 60;
+                    $timestep = max(1, (int)config('v2board.show_subscribe_expire', 5)) * 60;
                     $counter = floor(time() / $timestep);
                     $counterBytes = pack('N*', 0) . pack('N*', $counter);
                     $idhash = Helper::base64DecodeUrlSafe($token);
                     $parts = explode(':', $idhash, 2);
-                    [$userid, $clienthash] = $parts;
-                    if (!$userid || !$clienthash) {
+                    if (count($parts) !== 2 || !$parts[0] || !$parts[1]) {
                         abort(403, '❌ توکن نامعتبر است.');
                     }
+                    [$userid, $clienthash] = $parts;
                     $user = User::where('id', $userid)->select('token')->first();
                     if (!$user) {
                         abort(403, '❌ توکن نامعتبر است.');
@@ -64,23 +67,21 @@ class Bind extends Telegram {
         }
         $user = User::where('token', $token)->first();
         if (!$user) {
-            abort(500, '❌ کاربر یافت نشد.');
-        }
-        if ($user->telegram_id) {
-            abort(500, '❌ این حساب قبلاً به یک حساب تلگرام متصل شده است.');
+            abort(404, '❌ کاربر یافت نشد.');
         }
         // A subscription link is handed to VPN apps and shared, so for an admin
         // or reseller account it is not proof enough: binding one gives the
         // bot's admin commands and approval buttons. Their password is asked
         // for too, counted against the login page's wrong-password limit.
+        $passwordVerified = false;
         if ($user->is_admin || $user->is_staff) {
-            $password = (string)($message->args[1] ?? '');
+            $password = implode(' ', array_slice($message->args, 1));
             if ($password === '') {
                 $this->telegramService->sendMessage($message->chat_id,
-                    "🔐 این حساب مدیریتی یا نمایندگی است؛ رمز عبور حساب را هم بفرستید:\n/bind [آدرس_اشتراک] [رمز_عبور]");
+                    "🔐 این حساب مدیریتی یا نمایندگی است؛ رمز عبور حساب را هم بفرستید:\n{$this->command} [آدرس_اشتراک] [رمز_عبور]");
                 return;
             }
-            $verdict = \App\Services\AuthService::checkPasswordWithLimit($user, $password);
+            $verdict = AuthService::checkPasswordWithLimit($user, $password);
             if ($verdict === 'locked') {
                 $this->telegramService->sendMessage($message->chat_id, '❌ تعداد تلاش‌های ناموفق زیاد است؛ بعداً دوباره تلاش کنید.');
                 return;
@@ -89,12 +90,9 @@ class Bind extends Telegram {
                 $this->telegramService->sendMessage($message->chat_id, '❌ رمز عبور اشتباه است.');
                 return;
             }
+            $passwordVerified = true;
         }
-        $user->telegram_id = $message->chat_id;
-        if (!$user->save()) {
-            abort(500, '❌ ذخیره ناموفق بود.');
-        }
-        $telegramService = $this->telegramService;
-        $telegramService->sendMessage($message->chat_id, '✅ اتصال با موفقیت انجام شد.');
+        $error = TelegramAccountBinding::bind($user, $message->chat_id, $passwordVerified);
+        $this->telegramService->sendMessage($message->chat_id, $error ?? '✅ اتصال با موفقیت انجام شد.');
     }
 }

@@ -8,6 +8,9 @@ use App\Models\Order;
 use App\Models\BotChannel;
 use App\Models\BotText;
 use App\Models\BotSetting;
+use App\Models\InviteCode;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
@@ -89,10 +92,11 @@ class TelegramBotService
         // Account links, credentials and receipts belong only in the owner's private chat.
         if (!isset($message['chat']['id'], $message['from']['id'])
             || ($message['chat']['type'] ?? 'private') !== 'private'
-            || (int) $message['chat']['id'] !== (int) $message['from']['id']) return;
+            || (int) $message['chat']['id'] !== (int) $message['from']['id']
+            || isset($message['pinned_message'])) return;
         $chatId = $message['chat']['id'];
         $text = trim($message['text'] ?? '');
-        $text = preg_replace('/^(\/[a-z_]+)@[a-z0-9_]+(?=\s|$)/i', '$1', $text);
+        $text = preg_replace_callback('/^(\/[a-z_]+)(?:@[a-z0-9_]+)?(?=\s|$)/i', fn ($match) => strtolower($match[1]), $text);
         $telegramId = $message['from']['id'];
 
         // پیدا کردن یا ساخت کاربر
@@ -105,8 +109,13 @@ class TelegramBotService
             return;
         }
 
-        if (!$this->checkChannelMembership($telegramId)) {
-            $this->sendJoinChannelMessage($chatId);
+        $membership = $this->checkChannelMembership($telegramId);
+        if ($membership !== true) {
+            if (preg_match('/^\/start\s+((?:invite|ref)_[A-Za-z0-9_-]{1,57})$/D', $text, $match)
+                && !$this->user->invite_user_id && $this->canAttachInviter()) {
+                Cache::put($this->pendingReferralKey(), $match[1], 3600);
+            }
+            $this->sendJoinChannelMessage($chatId, $membership);
             return;
         }
 
@@ -157,13 +166,15 @@ class TelegramBotService
      */
     protected function handleCommand(int $chatId, string $text): void
     {
-        if (preg_match('/^\/start\s+(.+)$/', $text, $matches)) {
+        if (preg_match('/^\/start\s+(.+)$/sD', $text, $matches)) {
             $this->handleStartParam($chatId, trim($matches[1]));
             return;
         }
         
         switch ($text) {
             case '/start':
+                $this->resumeAfterJoin($chatId);
+                break;
             case '/menu':
             case '🏠 منوی اصلی':
                 $this->sendMainMenu($chatId);
@@ -375,7 +386,7 @@ class TelegramBotService
      */
     protected function handleCallback(array $callback): void
     {
-        if (!isset($callback['message']['chat']['id'], $callback['from']['id'], $callback['id'], $callback['data'])
+        if (!isset($callback['message']['chat']['id'], $callback['message']['message_id'], $callback['from']['id'], $callback['id'], $callback['data'])
             || ($callback['message']['chat']['type'] ?? 'private') !== 'private'
             || (int) $callback['message']['chat']['id'] !== (int) $callback['from']['id']) return;
         $chatId = $callback['message']['chat']['id'];
@@ -383,27 +394,37 @@ class TelegramBotService
         $data = $callback['data'];
         $telegramId = $callback['from']['id'];
 
-        $this->user = User::where('telegram_id', $telegramId)->first();
+        if ($data === TelegramNotice::CALLBACK) {
+            $queued = TelegramNotice::acknowledge($this->token, (int) $chatId, (int) $messageId);
+            $this->answerCallback($callback['id'], $queued ? '' : 'این اعلان در حال حاضر قابل حذف نیست.');
+            return;
+        }
+
+        $this->user = TelegramAccountBinding::userForChat($telegramId);
 
         if (!$this->user) {
             $this->answerCallback($callback['id'], '❌ لطفاً ابتدا /start بزنید.');
             return;
         }
 
-        $this->menu = new TelegramMenu($this->user, $this->token, $callback['message']);
+        $external = Str::startsWith($data, ['card_', 'remind_admin_']);
+        $this->menu = new TelegramMenu($this->user, $this->token, $external ? null : $callback['message']);
 
         if ($this->user->banned) {
             $this->answerCallback($callback['id'], '⛔ حساب شما مسدود شده است.');
             return;
         }
-        if (!$this->checkChannelMembership($telegramId)) {
-            $this->answerCallback($callback['id'], 'ابتدا عضویت در کانال‌ها را تکمیل کنید.');
-            $this->sendJoinChannelMessage($chatId);
+        $membership = $this->checkChannelMembership($telegramId);
+        if ($membership !== true) {
+            $this->answerCallback($callback['id'], $membership === null
+                ? 'بررسی عضویت فعلاً ممکن نیست؛ دوباره تلاش کنید.'
+                : 'ابتدا عضویت در کانال‌ها را تکمیل کنید.');
+            $this->sendJoinChannelMessage($chatId, $membership);
             return;
         }
         if ($data === 'check_join') {
             $this->answerCallback($callback['id'], '✅ عضویت شما تأیید شد.');
-            $this->sendMainMenu($chatId);
+            $this->resumeAfterJoin($chatId);
             return;
         }
 
@@ -411,13 +432,6 @@ class TelegramBotService
             $this->answerCallback($callback['id'], 'این پیام قدیمی است؛ از منوی فعلی استفاده کنید.');
             return;
         }
-        $action = Str::startsWith($data, ['buy_', 'pay_', 'charge_amount_', 'coupon_yes_', 'coupon_no_', 'cancel_order_'])
-            || in_array($data, ['trial_activate', 'cred_reset_yes', 'ticket_send_now', 'transfer_commission', 'create_invite_code'], true);
-        if ($action && !$this->menu->claimAction($data)) {
-            $this->answerCallback($callback['id'], 'این مرحله تغییر کرده است؛ از دکمه‌های فعلی استفاده کنید.');
-            return;
-        }
-
         if ($data === 'menu_back' || $data === 'cancel_input') {
             $this->answerCallback($callback['id']);
             $this->restoreMenu($chatId, $this->menu->back());
@@ -437,6 +451,13 @@ class TelegramBotService
             && !Str::startsWith($data, 'card_confirm_')
             && !Str::startsWith($data, 'remind_admin_')) {
             $this->answerCallback($callback['id'], '⏳ منتظر پاسخ ادمین باشید.');
+            return;
+        }
+
+        $action = Str::startsWith($data, ['buy_', 'pay_', 'charge_amount_', 'coupon_yes_', 'coupon_no_', 'cancel_order_'])
+            || in_array($data, ['trial_activate', 'cred_reset_yes', 'ticket_send_now', 'transfer_commission', 'create_invite_code'], true);
+        if ($action && !$this->menu->claimAction($data)) {
+            $this->answerCallback($callback['id'], 'این مرحله تغییر کرده است؛ با /menu دوباره منو را باز کنید.');
             return;
         }
 
@@ -556,21 +577,21 @@ class TelegramBotService
             return;
         } elseif (Str::startsWith($data, 'card_verify_full_')) { // ━━━ Card Payment Callbacks ━━━
             $paymentId = (int) Str::after($data, 'card_verify_full_');
-            $this->handleCardVerifyFull($chatId, $paymentId, $callback['id']);
+            $this->handleCardVerifyFull($chatId, $messageId, $paymentId, $callback['id']);
             return;
         } elseif (Str::startsWith($data, 'card_verify_diff_')) {
             $paymentId = (int) Str::after($data, 'card_verify_diff_');
-            $this->handleCardVerifyDiff($chatId, $paymentId, $callback['id']);
+            $this->handleCardVerifyDiff($chatId, $messageId, $paymentId, $callback['id']);
             return;
         } elseif (Str::startsWith($data, 'card_reject_')) {
             $paymentId = (int) Str::after($data, 'card_reject_');
-            $this->handleCardReject($chatId, $paymentId, $callback['id']);
+            $this->handleCardReject($chatId, $messageId, $paymentId, $callback['id']);
             return;
         } elseif (Str::startsWith($data, 'card_confirm_diff_')) {
             $this->handleCardConfirmDiff($chatId, $data, $callback['id']);
             return;
         } elseif (Str::startsWith($data, 'card_confirm_reject_')) {
-            $this->handleCardConfirmReject($chatId, $data, $callback['id']);
+            $this->handleCardConfirmReject($chatId, $messageId, $data, $callback['id']);
             return;
         } elseif ($data === 'cred_reset') {
             $this->answerCallback($callback['id']);
@@ -844,11 +865,11 @@ class TelegramBotService
         $telegramId = $from['id'];
         
         // اول بررسی با telegram_id
-        $user = User::where('telegram_id', $telegramId)->first();
+        $user = TelegramAccountBinding::userForChat($telegramId);
         
         if (!$user) {
             // بررسی آیا یوزر tg_xxx قبلاً ساخته شده
-            $tgEmail = "tg_{$telegramId}@telegram.user";
+            $tgEmail = TelegramAccountBinding::generatedEmail($telegramId);
             $existingUser = User::where('email', $tgEmail)->first();
             
             if ($existingUser) {
@@ -887,44 +908,32 @@ class TelegramBotService
         return !Order::where('user_id', $user->id)->whereNotIn('status', [0, 2])->exists();
     }
 
-    const PRIVILEGED_BIND_MESSAGE = "❌ این حساب، حساب مدیریتی یا نمایندگی است و با لینک اشتراک به تلگرام متصل نمی‌شود.\n\nبرای اتصال از دستور زیر استفاده کنید:\n/bind [آدرس_اشتراک] [رمز_عبور]";
-
-    /**
-     * Accounts that must not be bound to a Telegram chat on the strength of a
-     * subscription link alone. That link is handed to VPN apps and shared; a
-     * bound admin or reseller gets the admin commands and the approval buttons.
-     */
-    protected function isPrivilegedAccount(User $user): bool
-    {
-        return (bool)$user->is_admin || (bool)$user->is_staff;
-    }
-
     /**
      * بررسی عضویت در کانال
      */
-    protected function checkChannelMembership(int $telegramId): bool
+    protected function checkChannelMembership(int $telegramId): ?bool
     {
         $channels = BotChannel::where('status', true)->get();
 
-        if ($channels->isEmpty()) {
-            return true;
-        }
-
         foreach ($channels as $channel) {
-            $response = Http::timeout(10)->get($this->apiUrl . 'getChatMember', [
-                'chat_id' => $channel->channel_id,
-                'user_id' => $telegramId
-            ]);
-
-            $result = $response->json();
-            
-            if (!isset($result['ok']) || !$result['ok']) {
-                return false;
+            try {
+                $response = Http::timeout(10)->get($this->apiUrl . 'getChatMember', [
+                    'chat_id' => $channel->channel_id,
+                    'user_id' => $telegramId,
+                ]);
+            } catch (\Illuminate\Http\Client\ConnectionException $e) {
+                Log::warning('Telegram channel membership check unavailable', ['channel' => $channel->id]);
+                return null;
             }
 
-            $status = $result['result']['status'] ?? '';
-            if (!in_array($status, ['member', 'administrator', 'creator'], true)
-                && !($status === 'restricted' && ($result['result']['is_member'] ?? false))) {
+            $status = $response->json('result.status');
+            if (!$response->successful() || !$response->json('ok')
+                || !in_array($status, ['member', 'administrator', 'creator', 'left', 'kicked', 'restricted'], true)) {
+                Log::warning('Telegram channel membership check rejected', ['channel' => $channel->id, 'status' => $response->status()]);
+                return null;
+            }
+            if (in_array($status, ['left', 'kicked'], true)
+                || ($status === 'restricted' && !$response->json('result.is_member'))) {
                 return false;
             }
         }
@@ -935,21 +944,39 @@ class TelegramBotService
     /**
      * پیام عضویت در کانال
      */
-    protected function sendJoinChannelMessage(int $chatId): void
+    protected function sendJoinChannelMessage(int $chatId, ?bool $membership): void
     {
         $this->setMenuScreen('join');
-        $channels = BotChannel::where('status', true)->get();
-
-        $text = "⚠️ برای استفاده از ربات ابتدا در کانال‌های زیر عضو شوید:\n\n";
-
         $buttons = [];
-        foreach ($channels as $channel) {
-            $link = $channel->invite_link ?: "https://t.me/" . ltrim($channel->channel_id, '@');
-            $buttons[] = [['text' => "📢 {$channel->title}", 'url' => $link]];
+        if ($membership === null) {
+            $text = "⚠️ بررسی عضویت در کانال‌ها فعلاً ممکن نیست. کمی بعد دوباره تلاش کنید.";
+            $label = '🔃 بررسی دوباره';
+        } else {
+            $text = "⚠️ برای استفاده از ربات ابتدا در کانال‌های زیر عضو شوید:";
+            $label = '✅ عضو شدم';
+            foreach (BotChannel::where('status', true)->get() as $channel) {
+                $link = $channel->invite_link ?: "https://t.me/" . ltrim($channel->channel_id, '@');
+                $buttons[] = [['text' => "📢 {$channel->title}", 'url' => $link]];
+            }
         }
-        $buttons[] = [['text' => '✅ عضو شدم', 'callback_data' => 'check_join']];
+        $buttons[] = [['text' => $label, 'callback_data' => 'check_join']];
 
         $this->sendMessage($chatId, $text, null, $buttons);
+    }
+
+    private function pendingReferralKey(): string
+    {
+        return 'telegram:pending_referral:' . hash('sha256', $this->token . '|' . $this->user->id . '|' . $this->user->telegram_id);
+    }
+
+    private function resumeAfterJoin(int $chatId): void
+    {
+        $referral = Cache::pull($this->pendingReferralKey());
+        if (is_string($referral)) {
+            $this->handleStartParam($chatId, $referral);
+        } else {
+            $this->sendMainMenu($chatId);
+        }
     }
 
     /**
@@ -982,18 +1009,22 @@ class TelegramBotService
             }
             return;
         }
+        if (!$keyboard) {
+            try {
+                TelegramNotice::send($chatId, $text, $parseMode, $inlineKeyboard ?? [], $this->token);
+            } catch (\Throwable $e) {
+                Log::warning('Telegram sendMessage unavailable', ['exception' => get_class($e)]);
+            }
+            return;
+        }
         $data = ['chat_id' => $chatId, 'text' => $text, 'disable_web_page_preview' => true];
         if ($parseMode) $data['parse_mode'] = $parseMode;
-        if ($keyboard) {
-            $data['reply_markup'] = json_encode([
-                'keyboard' => $keyboard,
-                'resize_keyboard' => true,
-                'is_persistent' => true,
-                'input_field_placeholder' => 'یک گزینه انتخاب کنید…',
-            ], JSON_UNESCAPED_UNICODE);
-        } elseif ($inlineKeyboard) {
-            $data['reply_markup'] = json_encode(['inline_keyboard' => $inlineKeyboard], JSON_UNESCAPED_UNICODE);
-        }
+        $data['reply_markup'] = json_encode([
+            'keyboard' => $keyboard,
+            'resize_keyboard' => true,
+            'is_persistent' => true,
+            'input_field_placeholder' => 'یک گزینه انتخاب کنید…',
+        ], JSON_UNESCAPED_UNICODE);
         try {
             $response = Http::timeout(15)->post($this->apiUrl . 'sendMessage', $data);
             if (!$response->json('ok') && $parseMode && $response->status() === 400
@@ -1013,10 +1044,17 @@ class TelegramBotService
      */
     protected function deleteMessage(int $chatId, int $messageId): void
     {
-        Http::post($this->apiUrl . 'deleteMessage', [
-            'chat_id' => $chatId,
-            'message_id' => $messageId
-        ]);
+        try {
+            $response = Http::timeout(5)->post($this->apiUrl . 'deleteMessage', [
+                'chat_id' => $chatId,
+                'message_id' => $messageId
+            ]);
+            if (!$response->json('ok')) {
+                Log::warning('Telegram message deletion rejected', ['status' => $response->status()]);
+            }
+        } catch (\Throwable $e) {
+            Log::warning('Telegram message deletion unavailable', ['exception' => get_class($e)]);
+        }
     }
 
     /**
@@ -1130,7 +1168,7 @@ class TelegramBotService
         $text .= 'کل کمیسیون ثبت‌شده: ' . BotView::money($confirmed) . "\n";
         $site = rtrim((string) config('v2board.frontend_url'), '/');
         $path = ltrim((string) config('v2board.frontend_login_path', 'index.html'), '/');
-        $username = ltrim((string) config('v2board.telegram_bot_username'), '@');
+        $username = $codes->isEmpty() ? null : $this->inviteBotUsername();
         foreach ($codes as $code) {
             $text .= "\nکد دعوت: <code>" . BotView::escape($code->code) . "</code>\n";
             if ($username) $text .= '<code>' . BotView::escape('https://t.me/' . $username . '?start=invite_' . $code->code) . "</code>\n";
@@ -1142,6 +1180,28 @@ class TelegramBotService
         if ($balance > 0) $buttons[] = [['text' => '💸 انتقال کمیسیون به کیف پول', 'callback_data' => 'transfer_commission']];
         $buttons[] = BotView::home();
         $this->sendMessage($chatId, $text, null, $buttons, 'HTML');
+    }
+
+    private function inviteBotUsername(): ?string
+    {
+        $configured = ltrim(trim((string) config('v2board.telegram_bot_username')), '@');
+        if (preg_match('/^[A-Za-z0-9_]{5,32}$/D', $configured)) {
+            return $configured;
+        }
+        if ($this->token === '') {
+            return null;
+        }
+
+        return Cache::remember('telegram:username:' . hash('sha256', $this->token), 3600, function () {
+            try {
+                $response = Http::timeout(5)->get($this->apiUrl . 'getMe');
+            } catch (\Illuminate\Http\Client\ConnectionException $e) {
+                return null;
+            }
+            $username = $response->json('result.username');
+            return $response->json('ok') && is_string($username) && preg_match('/^[A-Za-z0-9_]{5,32}$/D', $username)
+                ? $username : null;
+        });
     }
 
     /**
@@ -1433,7 +1493,7 @@ class TelegramBotService
      */
     protected function handleStep(int $chatId, string $text, string $step): void
     {
-        if ($text === '/cancel' || $this->isMenuButton($text) || preg_match('/^\/start\s+/', $text)) {
+        if ($this->isMenuButton($text) || preg_match('/^\/(?:start|bind|rebind|unbind)(?:\s|$)/', $text)) {
             $this->clearInput();
             $this->handleCommand($chatId, $text);
             return;
@@ -1457,7 +1517,9 @@ class TelegramBotService
                 $this->processTicketReply($chatId, $text);
                 break;
             case 'ticket_confirm':
-                $this->sendMessage($chatId, 'برای افزودن توضیحات یا ارسال درخواست، از دکمه‌های پیام قبلی استفاده کنید. برای انصراف /cancel را بفرستید.', null, BotView::cancel());
+                $data = json_decode($this->user->bot_data ?? '{}', true) ?: [];
+                $this->sendMessage($chatId, 'برای افزودن توضیحات یا ارسال درخواست، یکی از دکمه‌های زیر را بزنید.');
+                $this->showTicketConfirmation($chatId, $data['subject'] ?? '');
                 break;
             case 'setting_transit_url':
                 if ($this->user->is_admin) {
@@ -1646,12 +1708,14 @@ class TelegramBotService
     {
         $amount = BotView::amount($text);
         if ($amount === null || $amount < 10000) {
-            $this->sendMessage($chatId, 'مبلغ را به‌صورت عدد صحیح و حداقل ۱۰٬۰۰۰ تومان وارد کنید؛ مثل ۵۰٬۰۰۰.', null, BotView::cancel());
+            $this->sendMessage($chatId, 'مبلغ را به‌صورت عدد صحیح و حداقل ۱۰٬۰۰۰ تومان وارد کنید؛ مثل ۵۰٬۰۰۰.');
+            $this->askChargeAmount($chatId);
             return;
         }
         $result = (new TelegramOrderService($this->user))->createDepositOrder($amount);
         if (!$result['success']) {
-            $this->sendMessage($chatId, '❌ ' . $result['message'], null, BotView::cancel());
+            $this->sendMessage($chatId, '❌ ' . $result['message']);
+            $this->askChargeAmount($chatId);
             return;
         }
         $this->clearInput();
@@ -1665,52 +1729,66 @@ class TelegramBotService
     {
         // پردازش کد دعوت از جدول v2_invite_code
         if (\Illuminate\Support\Str::startsWith($param, 'invite_')) {
+            Cache::forget($this->pendingReferralKey());
             $inviteCode = \Illuminate\Support\Str::after($param, 'invite_');
-            $code = \App\Models\InviteCode::where('code', $inviteCode)->where('status', 0)->first();
+            $code = InviteCode::where('code', $inviteCode)->where('status', 0)->first();
             
             if (!$code) {
                 $this->sendMessage($chatId, "❌ کد دعوت نامعتبر یا منقضی شده است.");
             } elseif ($code->user_id === $this->user->id) {
                 $this->sendMessage($chatId, "❌ نمی‌توانید از کد دعوت خودتان استفاده کنید.");
-            } elseif ($this->user->invite_user_id) {
-                $this->sendMessage($chatId, "ℹ️ شما قبلاً با کد دعوت دیگری ثبت‌نام کرده‌اید.");
-            } elseif (!$this->canAttachInviter()) {
+            } elseif (!$this->user->invite_user_id && !$this->canAttachInviter()) {
                 $this->sendMessage($chatId, "ℹ️ کد دعوت فقط هنگام ساخت حساب جدید قابل استفاده است.");
-            } else {
-                $this->user->update(['invite_user_id' => $code->user_id]);
-                $code->increment('pv');
-                
+            } elseif (!$this->user->invite_user_id && $this->attachInviter((int) $code->user_id, $code)) {
                 $referrer = User::find($code->user_id);
                 $referrerName = $referrer ? $referrer->email : 'ناشناس';
-                $this->sendMessage($chatId, "✅ شما با کد دعوت *{$inviteCode}* وارد شدید.\n👤 معرف: {$referrerName}", null, null, 'Markdown');
+                $this->sendMessage($chatId, "✅ شما با کد دعوت {$inviteCode} وارد شدید.\n👤 معرف: {$referrerName}");
+            } else {
+                $this->sendMessage($chatId, "ℹ️ شما قبلاً با کد دعوت دیگری ثبت‌نام کرده‌اید.");
             }
         }
         // پشتیبانی از فرمت قدیمی ref_
         elseif (\Illuminate\Support\Str::startsWith($param, 'ref_')) {
+            Cache::forget($this->pendingReferralKey());
             $refCode = \Illuminate\Support\Str::after($param, 'ref_');
             $referrer = User::where('bot_ref_code', $refCode)->first();
             
             if ($referrer && $referrer->id !== $this->user->id && !$this->user->invite_user_id && $this->canAttachInviter()) {
-                $this->user->update(['invite_user_id' => $referrer->id]);
+                $this->attachInviter($referrer->id);
             }
         }
         // پردازش bind برای اتصال حساب
         elseif (\Illuminate\Support\Str::startsWith($param, 'bind_')) {
             $token = \Illuminate\Support\Str::after($param, 'bind_');
             $existingUser = User::where('token', $token)->first();
-            
-            if ($existingUser && !$existingUser->telegram_id) {
-                if ($this->isPrivilegedAccount($existingUser)) {
-                    $this->sendMessage($chatId, self::PRIVILEGED_BIND_MESSAGE);
-                } else {
-                    $existingUser->update(['telegram_id' => $chatId]);
-                    $this->user = $existingUser;
-                    $this->sendMessage($chatId, "✅ حساب شما با موفقیت به تلگرام متصل شد!");
+
+            if (!$existingUser) {
+                $this->sendMessage($chatId, '❌ توکن نامعتبر است.');
+            } else {
+                $error = TelegramAccountBinding::bind($existingUser, $chatId);
+                $this->sendMessage($chatId, $error ?? '✅ حساب شما با موفقیت به تلگرام متصل شد.');
+                if ($error === null) {
+                    $this->refreshMenuAccount($chatId);
                 }
             }
         }
         
         $this->sendMainMenu($chatId);
+    }
+
+    private function attachInviter(int $inviterId, ?InviteCode $code = null): bool
+    {
+        $attached = DB::transaction(function () use ($inviterId, $code) {
+            $updated = User::whereKey($this->user->id)->whereNull('invite_user_id')->update(['invite_user_id' => $inviterId]);
+            if ($updated && $code) {
+                $code->increment('pv');
+            }
+            return (bool) $updated;
+        });
+        if ($attached) {
+            $this->user->invite_user_id = $inviterId;
+        }
+        return $attached;
     }
 
     /**
@@ -2235,138 +2313,6 @@ class TelegramBotService
     }
 
     /**
-     * اتصال اشتراک سایت به ربات (bind)
-     */
-    protected function handleBind(int $chatId, string $subscribeUrl): void
-    {
-        // پارس کردن URL
-        $parsed = parse_url(trim($subscribeUrl));
-        if (!isset($parsed['query'])) {
-            $this->sendMessage($chatId, "❌ لینک اشتراک نامعتبر است.\n\nفرمت صحیح:\n/bind " . config("v2board.frontend_url") . "/api/v1/client/subscribe?token=YOUR_TOKEN");
-            return;
-        }
-        
-        parse_str($parsed['query'], $query);
-        $token = $query['token'] ?? null;
-        
-        if (!$token) {
-            $this->sendMessage($chatId, "❌ توکن در لینک یافت نشد.");
-            return;
-        }
-        
-        // بررسی روش اشتراک
-        $submethod = (int)config('v2board.show_subscribe_method', 0);
-        
-        switch ($submethod) {
-            case 1:
-                if (!\Illuminate\Support\Facades\Cache::has("otpn_{$token}")) {
-                    $this->sendMessage($chatId, "❌ توکن نامعتبر است.");
-                    return;
-                }
-                $token = \Illuminate\Support\Facades\Cache::get("otpn_{$token}");
-                break;
-            case 2:
-                $usertoken = \Illuminate\Support\Facades\Cache::get("totp_{$token}");
-                if (!$usertoken) {
-                    $timestep = (int)config('v2board.show_subscribe_expire', 5) * 60;
-                    $counter = floor(time() / $timestep);
-                    $counterBytes = pack('N*', 0) . pack('N*', $counter);
-                    $idhash = \App\Utils\Helper::base64DecodeUrlSafe($token);
-                    $parts = explode(':', $idhash, 2);
-                    if (count($parts) !== 2) {
-                        $this->sendMessage($chatId, "❌ توکن نامعتبر است.");
-                        return;
-                    }
-                    [$userid, $clienthash] = $parts;
-                    $user = User::where('id', $userid)->select('token')->first();
-                    if (!$user) {
-                        $this->sendMessage($chatId, "❌ کاربر یافت نشد.");
-                        return;
-                    }
-                    $usertoken = $user->token;
-                    $hash = hash_hmac('sha1', $counterBytes, $usertoken, false);
-                    if ($clienthash !== $hash) {
-                        $this->sendMessage($chatId, "❌ توکن نامعتبر است.");
-                        return;
-                    }
-                    \Illuminate\Support\Facades\Cache::put("totp_{$token}", $usertoken, $timestep);
-                }
-                $token = $usertoken;
-                break;
-        }
-        
-        // پیدا کردن کاربر سایت
-        $siteUser = User::where('token', $token)->first();
-        
-        if (!$siteUser) {
-            $this->sendMessage($chatId, "❌ کاربر با این توکن یافت نشد.");
-            return;
-        }
-        
-        // بررسی اینکه آیا این اکانت سایت قبلاً به تلگرام دیگری متصل شده
-        if ($siteUser->telegram_id && $siteUser->telegram_id != $chatId) {
-            $this->sendMessage($chatId, "❌ این اکانت قبلاً به یک حساب تلگرام دیگر متصل شده است.\n\nبرای تغییر، ابتدا از طریق آن حساب /unbind کنید.");
-            return;
-        }
-
-        if ($siteUser->telegram_id != $chatId && $this->isPrivilegedAccount($siteUser)) {
-            $this->sendMessage($chatId, self::PRIVILEGED_BIND_MESSAGE);
-            return;
-        }
-        
-        // اگر کاربر فعلی تلگرام یک یوزر tg_ است، آن را حذف یا غیرفعال کنیم
-        $currentTgUser = User::where('telegram_id', $chatId)->first();
-        if ($currentTgUser && $currentTgUser->id !== $siteUser->id) {
-            // حذف telegram_id از یوزر قبلی (tg_xxx)
-            $currentTgUser->telegram_id = null;
-            $currentTgUser->save();
-        }
-        
-        // اتصال کاربر سایت به تلگرام
-        $siteUser->telegram_id = $chatId;
-        $siteUser->save();
-        
-        // بروزرسانی user فعلی
-        $this->user = $siteUser;
-        
-        $this->sendMessage($chatId, "✅ اتصال با موفقیت انجام شد!\n\n📧 ایمیل: {$siteUser->email}\n\nاکنون می‌توانید از امکانات ربات استفاده کنید.");
-        $this->sendMainMenu($chatId);
-    }
-
-    /**
-     * قطع اتصال (unbind)
-     */
-    protected function handleUnbind(int $chatId): void
-    {
-        $user = $this->user;
-        
-        // بررسی اینکه آیا یوزر tg_ است
-        if (Str::startsWith($user->email, 'tg_')) {
-            $this->sendMessage($chatId, "❌ شما هنوز اکانت سایت را متصل نکرده‌اید.\n\nبرای اتصال از دستور /bind استفاده کنید.");
-            return;
-        }
-        
-        $user->telegram_id = null;
-        $user->save();
-
-        // رفرش پس از unbind: بازگشت فوری به حساب تلگرامی و منوی جدید (بدون نیاز به /start)
-        $this->sendMessage($chatId, "✅ اتصال قطع شد. به حساب تلگرامی خود برگشتید.");
-        $this->user = $this->findOrCreateUser(['id' => $chatId]);
-        $this->sendMainMenu($chatId);
-        return;
-        
-        $this->sendMessage($chatId, "✅ اتصال شما قطع شد.\n\nبرای استفاده مجدد، دوباره /start بزنید.");
-    }
-
-    /**
-     * اطلاعات ترافیک
-     */
-    protected function sendTrafficInfo(int $chatId): void
-    {
-        $this->sendMyServices($chatId);
-    }
-
-    /**
      * اجرای دستورات داینامیک از پوشه Commands
      */
     protected function executePluginCommand(int $chatId, string $text): void
@@ -2374,8 +2320,27 @@ class TelegramBotService
         // جدا کردن دستور و آرگومان‌ها
         $parts = explode(' ', $text, 2);
         $command = strtolower($parts[0]);
-        $args = isset($parts[1]) ? explode(' ', $parts[1]) : [];
+        // "/bind  link" (two spaces) must not turn the link into the second argument.
+        $args = isset($parts[1]) ? explode(' ', ltrim($parts[1])) : [];
 
+        // An admin or reseller password typed after the link must not stay in the chat history.
+        // Bots may delete incoming messages in private chats; this runs whatever the outcome.
+        $incomingId = (int) ($this->update['message']['message_id'] ?? 0);
+        if ($incomingId > 0 && in_array($command, ['/bind', '/rebind'], true)
+            && count(array_filter($args, fn ($arg) => $arg !== '')) > 1) {
+            try {
+                $this->runPluginCommand($chatId, $text, $command, $args);
+            } finally {
+                $this->deleteMessage($chatId, $incomingId);
+            }
+            return;
+        }
+
+        $this->runPluginCommand($chatId, $text, $command, $args);
+    }
+
+    private function runPluginCommand(int $chatId, string $text, string $command, array $args): void
+    {
         // مپ کردن دستورات به کلاس‌ها
         $commandsPath = app_path('Plugins/Telegram/Commands');
         $commandClasses = [];
@@ -2438,68 +2403,34 @@ class TelegramBotService
             
             // اجرای دستور
             $commandInstance->handle($message, $args);
-            
-        } catch (\Exception $e) {
-            \Log::error('Plugin Command Error: ' . $e->getMessage());
-            
-            // اگر خطا داشت، خودمان handle کنیم
-            if ($command === '/start' && !empty($args)) {
-                $this->handleStartParam($chatId, $args[0]);
-            } elseif ($command === '/bind' && !empty($args)) {
-                $this->handleBind($chatId, $args[0]);
-            } elseif ($command === '/unbind') {
-                $this->handleUnbind($chatId);
-            } elseif ($command === '/traffic') {
-                $this->sendTrafficInfo($chatId);
-            } else {
+
+            if (in_array($command, ['/bind', '/rebind', '/unbind'], true)
+                && $this->refreshMenuAccount($chatId)) {
                 $this->sendMainMenu($chatId);
             }
+        } catch (\Exception $e) {
+            if (in_array($command, ['/bind', '/rebind', '/unbind'], true)
+                && $e instanceof \Symfony\Component\HttpKernel\Exception\HttpException) {
+                $this->sendMessage($chatId, $e->getMessage());
+                return;
+            }
+            \Log::error('Telegram plugin command failed', ['exception' => get_class($e)]);
+            $this->sendMainMenu($chatId);
         }
     }
 
-    /**
-     * اتصال با توکن مستقیم (برای لینک start)
-     */
-    protected function handleBindByToken(int $chatId, string $token): void
+    protected function refreshMenuAccount(int $chatId): bool
     {
-        // پیدا کردن کاربر سایت
-        $siteUser = User::where('token', $token)->first();
-        
-        if (!$siteUser) {
-            $this->sendMessage($chatId, "❌ توکن نامعتبر است.");
-            $this->sendMainMenu($chatId);
-            return;
-        }
-        
-        // بررسی اینکه آیا این اکانت سایت قبلاً به تلگرام دیگری متصل شده
-        if ($siteUser->telegram_id && $siteUser->telegram_id != $chatId) {
-            $this->sendMessage($chatId, "❌ این اکانت قبلاً به یک حساب تلگرام دیگر متصل شده است.\n\nبرای تغییر، ابتدا از طریق آن حساب /unbind کنید.");
-            $this->sendMainMenu($chatId);
-            return;
+        $account = $this->findOrCreateUser(['id' => $chatId]);
+        if ($account->id === $this->user->id) {
+            return false;
         }
 
-        if ($siteUser->telegram_id != $chatId && $this->isPrivilegedAccount($siteUser)) {
-            $this->sendMessage($chatId, self::PRIVILEGED_BIND_MESSAGE);
-            $this->sendMainMenu($chatId);
-            return;
-        }
-        
-        // اگر کاربر فعلی تلگرام یک یوزر tg_ است، آن را حذف یا غیرفعال کنیم
-        $currentTgUser = User::where('telegram_id', $chatId)->first();
-        if ($currentTgUser && $currentTgUser->id !== $siteUser->id) {
-            $currentTgUser->telegram_id = null;
-            $currentTgUser->save();
-        }
-        
-        // اتصال کاربر سایت به تلگرام
-        $siteUser->telegram_id = $chatId;
-        $siteUser->save();
-        
-        // بروزرسانی user فعلی
-        $this->user = $siteUser;
-        
-        $this->sendMessage($chatId, "✅ اتصال با موفقیت انجام شد!\n\n📧 ایمیل: {$siteUser->email}\n\nاکنون می‌توانید از امکانات ربات استفاده کنید.");
-        $this->sendMainMenu($chatId);
+        $this->user = $account;
+        $this->menu = $this->menu
+            ? $this->menu->forAccount($account, $this->token)
+            : new TelegramMenu($account, $this->token);
+        return true;
     }
 
     /**
@@ -2976,7 +2907,7 @@ class TelegramBotService
     /**
      * تأیید کامل پرداخت کارت به کارت
      */
-    protected function handleCardVerifyFull(int $chatId, int $paymentId, string $callbackId): void
+    protected function handleCardVerifyFull(int $chatId, int $messageId, int $paymentId, string $callbackId): void
     {
         if (!$this->user || !$this->user->is_admin) {
             $this->answerCallback($callbackId, '❌ دسترسی ندارید');
@@ -2998,11 +2929,9 @@ class TelegramBotService
         $result = $service->verifyFull($payment, $this->user->id);
 
         if ($result['success']) {
-            if ($payment->telegram_message_id) {
-                $this->editMessageReplyMarkup($chatId, $payment->telegram_message_id, [
-                    'inline_keyboard' => [[['text' => '✅ تأیید شد', 'callback_data' => 'card_done']]]
-                ]);
-            }
+            $this->editMessageReplyMarkup($chatId, $messageId, [
+                'inline_keyboard' => [[['text' => '✅ تأیید شد', 'callback_data' => 'card_done']]]
+            ]);
             $this->answerCallback($callbackId, '✅ پرداخت تأیید شد');
         } else {
             $this->answerCallback($callbackId, '❌ ' . $result['message']);
@@ -3012,7 +2941,7 @@ class TelegramBotService
     /**
      * شروع تأیید با مبلغ متفاوت
      */
-    protected function handleCardVerifyDiff(int $chatId, int $paymentId, string $callbackId): void
+    protected function handleCardVerifyDiff(int $chatId, int $messageId, int $paymentId, string $callbackId): void
     {
         if (!$this->user || !$this->user->is_admin) {
             $this->answerCallback($callbackId, '❌ دسترسی ندارید');
@@ -3039,7 +2968,7 @@ class TelegramBotService
 
         $this->user->update([
             'bot_step' => 'card_diff_amount',
-            'bot_data' => json_encode(['payment_id' => $paymentId])
+            'bot_data' => json_encode(['payment_id' => $paymentId, 'message_id' => $messageId])
         ]);
 
         $this->sendMessage($chatId, $text, null, null, 'Markdown');
@@ -3049,7 +2978,7 @@ class TelegramBotService
     /**
      * شروع رد پرداخت
      */
-    protected function handleCardReject(int $chatId, int $paymentId, string $callbackId): void
+    protected function handleCardReject(int $chatId, int $messageId, int $paymentId, string $callbackId): void
     {
         if (!$this->user || !$this->user->is_admin) {
             $this->answerCallback($callbackId, '❌ دسترسی ندارید');
@@ -3083,14 +3012,14 @@ class TelegramBotService
             ]
         ];
 
-        $this->editMessageReplyMarkup($chatId, $payment->telegram_message_id, $keyboard);
+        $this->editMessageReplyMarkup($chatId, $messageId, $keyboard);
         $this->answerCallback($callbackId, 'دلیل رد را انتخاب کنید');
     }
 
     /**
      * تأیید نهایی رد پرداخت
      */
-    protected function handleCardConfirmReject(int $chatId, string $data, string $callbackId): void
+    protected function handleCardConfirmReject(int $chatId, int $messageId, string $data, string $callbackId): void
     {
         if (!$this->user || !$this->user->is_admin) {
             $this->answerCallback($callbackId, '❌ دسترسی ندارید');
@@ -3121,11 +3050,9 @@ class TelegramBotService
         $result = $service->reject($payment, $this->user->id, $reason);
 
         if ($result['success']) {
-            if ($payment->telegram_message_id) {
-                $this->editMessageReplyMarkup($chatId, $payment->telegram_message_id, [
-                    'inline_keyboard' => [[['text' => "❌ رد شد: {$reason}", 'callback_data' => 'card_done']]]
-                ]);
-            }
+            $this->editMessageReplyMarkup($chatId, $messageId, [
+                'inline_keyboard' => [[['text' => "❌ رد شد: {$reason}", 'callback_data' => 'card_done']]]
+            ]);
             $this->answerCallback($callbackId, '❌ پرداخت رد شد');
         } else {
             $this->answerCallback($callbackId, '❌ ' . $result['message']);
@@ -3151,7 +3078,7 @@ class TelegramBotService
             $this->sendMainMenu($chatId);
             return;
         }
-        $botData = json_decode($this->user->bot_data, true);
+        $botData = json_decode($this->user->bot_data ?? '', true);
         $paymentId = $botData['payment_id'] ?? null;
 
         if (!$paymentId) {
@@ -3160,15 +3087,11 @@ class TelegramBotService
             return;
         }
 
-        // حذف کاراکترهای غیرعددی
-        $amountToman = preg_replace('/[^0-9]/', '', $text);
-        
-        if (empty($amountToman) || $amountToman <= 0) {
-            $this->sendMessage($chatId, '❌ مبلغ نامعتبر است. لطفاً فقط عدد وارد کنید.');
+        $amountToman = BotView::amount($text);
+        if ($amountToman === null || $amountToman <= 0) {
+            $this->sendMessage($chatId, '❌ مبلغ را به‌صورت عدد صحیح و مثبت به تومان وارد کنید؛ مثل ۵۰٬۰۰۰.');
             return;
         }
-
-        $amountRial = (int) $amountToman;
 
         $payment = \App\Models\CardPayment::find($paymentId);
         if (!$payment) {
@@ -3178,11 +3101,16 @@ class TelegramBotService
         }
 
         $service = new \App\Services\CardPaymentService();
-        $result = $service->verifyWithDifferentAmount($payment, $amountRial, $this->user->id);
+        $result = $service->verifyWithDifferentAmount($payment, $amountToman, $this->user->id);
 
         $this->user->update(['bot_step' => null, 'bot_data' => null]);
 
         if ($result['success']) {
+            if (isset($botData['message_id'])) {
+                $this->editMessageReplyMarkup($chatId, (int) $botData['message_id'], [
+                    'inline_keyboard' => [[['text' => '✅ پردازش شد', 'callback_data' => 'card_done']]]
+                ]);
+            }
             $this->sendMessage($chatId, "✅ {$result['message']}");
         } else {
             $this->sendMessage($chatId, "❌ {$result['message']}");
@@ -3195,13 +3123,16 @@ class TelegramBotService
     protected function editMessageReplyMarkup(int $chatId, int $messageId, array $keyboard): void
     {
         try {
-            Http::post($this->apiUrl . 'editMessageReplyMarkup', [
+            $response = Http::timeout(8)->post($this->apiUrl . 'editMessageReplyMarkup', [
                 'chat_id' => $chatId,
                 'message_id' => $messageId,
                 'reply_markup' => json_encode($keyboard)
             ]);
-        } catch (\Exception $e) {
-            Log::error('Failed to edit message reply markup', ['error' => $e->getMessage()]);
+            if (!$response->json('ok')) {
+                Log::warning('Telegram card payment buttons update rejected', ['status' => $response->status()]);
+            }
+        } catch (\Throwable $e) {
+            Log::warning('Telegram card payment buttons update unavailable', ['exception' => get_class($e)]);
         }
     }
 
@@ -3210,63 +3141,57 @@ class TelegramBotService
      */
     protected function processCardReceipt(int $chatId, string $fileId): void
     {
-        $botData = json_decode($this->user->bot_data, true);
+        $botData = json_decode($this->user->bot_data ?? '', true);
         $tradeNo = $botData['trade_no'] ?? null;
         $paymentId = $botData['payment_id'] ?? null;
-        $amount = $botData['amount'] ?? 0;
 
         if (!$tradeNo || !$paymentId) {
             $this->sendMessage($chatId, '❌ خطا: اطلاعات پرداخت یافت نشد.');
-            $this->user->update(['bot_step' => null, 'bot_data' => null]);
+            $this->clearInput();
             return;
         }
 
-        // بروزرسانی CardPayment
-        $cardPayment = \App\Models\CardPayment::find($paymentId);
+        $cardPayment = \App\Models\CardPayment::where('user_id', $this->user->id)
+            ->where('trade_no', $tradeNo)->find($paymentId);
         if (!$cardPayment) {
             $this->sendMessage($chatId, '❌ رکورد پرداخت یافت نشد.');
-            $this->user->update(['bot_step' => null, 'bot_data' => null]);
+            $this->clearInput();
             return;
         }
 
-        if ($cardPayment->status !== \App\Models\CardPayment::STATUS_PENDING
-            || (int)$cardPayment->user_id !== (int)$this->user->id) {
-            $this->sendMessage($chatId, '❌ این پرداخت قبلاً پردازش شده.');
-            $this->user->update(['bot_step' => null, 'bot_data' => null]);
+        $trackOrder = [[['text' => '🧾 وضعیت سفارش', 'callback_data' => 'order_view_' . $tradeNo]]];
+        if (!$cardPayment->canBeClaimed()) {
+            $this->clearInput();
+            $reason = $cardPayment->isExpired() || $cardPayment->status === \App\Models\CardPayment::STATUS_EXPIRED
+                ? '⏳ مهلت پرداخت به پایان رسیده است.'
+                : '❌ این پرداخت قبلاً پردازش شده است.';
+            $this->sendMessage($chatId, $reason, null, $trackOrder);
             return;
         }
 
-        // The order must still be waiting for this payment: a card record can
-        // outlive an order that was cancelled (and its wallet part given back).
-        $pendingOrder = Order::find($cardPayment->order_id);
-        if (!$pendingOrder || (int)$pendingOrder->status !== 0) {
-            $this->sendMessage($chatId, '❌ سفارش این پرداخت دیگر در انتظار پرداخت نیست. لطفاً سفارش جدید ثبت کنید.');
-            $this->user->update(['bot_step' => null, 'bot_data' => null]);
-            return;
-        }
-
-        // ثبت claim
-        // Keep the Telegram photo file_id so the admin app can fetch & show the
-        // receipt (getFile → download). Without this only Telegram admins see it.
-        // Conditional on the record still being pending, decided in the UPDATE.
-        $claimed = \App\Models\CardPayment::where('id', $cardPayment->id)
+        // Check the deadline and payable order again as part of the update.
+        $now = time();
+        $claimed = \App\Models\CardPayment::whereKey($cardPayment->id)
             ->where('status', \App\Models\CardPayment::STATUS_PENDING)
+            ->where('expires_at', '>=', $now)
+            ->whereHas('order', function ($query) use ($cardPayment) {
+                $query->where('user_id', $cardPayment->user_id)->where('status', 0);
+            })
             ->update([
                 'status' => \App\Models\CardPayment::STATUS_CLAIMED,
-                'claimed_at' => time(),
+                'claimed_at' => $now,
                 'tracking_number' => 'receipt_photo',
                 'receipt_file_id' => $fileId,
-                'updated_at' => time(),
+                'updated_at' => $now,
             ]);
+        $this->clearInput();
         if (!$claimed) {
-            $this->sendMessage($chatId, '❌ این پرداخت قبلاً پردازش شده.');
-            $this->user->update(['bot_step' => null, 'bot_data' => null]);
+            $this->sendMessage($chatId, '❌ این پرداخت دیگر قابل ثبت نیست. وضعیت سفارش را بررسی کنید.', null, $trackOrder);
             return;
         }
-        $cardPayment = \App\Models\CardPayment::find($cardPayment->id);
 
-        // پاک کردن step
-        $this->user->update(['bot_step' => null, 'bot_data' => null]);
+        $this->setMenuScreen('order', ['trade_no' => $tradeNo]);
+        $this->sendMessage($chatId, '✅ رسید ثبت شد. وضعیت بررسی را از بخش سفارش دنبال کنید.', null, $trackOrder);
 
         // دریافت اطلاعات ادمین
         if (\App\Models\BotSetting::getBool('notify_all_admins', false)) {
@@ -3279,16 +3204,13 @@ class TelegramBotService
             $cid = $payment->config['telegram_admin_id'] ?? null;
             $adminChatIds = $cid ? [(string) $cid] : [];
         }
-        $token = config('v2board.telegram_bot_token');
-
-        if (empty($adminChatIds) || !$token) {
-            $this->sendMessage($chatId, '✅ رسید ارسال شد. منتظر تأیید ادمین باشید.');
+        if (!$adminChatIds || $this->token === '') {
             return;
         }
 
         // ارسال عکس رسید به ادمین
         $user = $this->user;
-        $amountToman = number_format($amount);
+        $amountToman = number_format($cardPayment->expected_amount);
         $caption = "🧾 *رسید پرداخت کارت به کارت*\n\n";
         $caption .= "👤 کاربر: `{$user->email}`\n";
         $caption .= "💰 مبلغ: {$amountToman} تومان\n";
@@ -3317,23 +3239,22 @@ class TelegramBotService
                 'reply_markup' => json_encode($keyboard)
             ];
             try {
-                $response = \Illuminate\Support\Facades\Http::post("https://api.telegram.org/bot{$token}/sendPhoto", $payload);
-                $result = $response->json();
-                if (!$response->successful()) {
+                $response = Http::timeout(15)->post($this->apiUrl . 'sendPhoto', $payload);
+                if ($response->status() === 400 && stripos((string) $response->json('description'), 'parse entities') !== false) {
                     unset($payload['parse_mode']);
-                    $response = \Illuminate\Support\Facades\Http::post("https://api.telegram.org/bot{$token}/sendPhoto", $payload);
-                    $result = $response->json();
+                    $response = Http::timeout(15)->post($this->apiUrl . 'sendPhoto', $payload);
                 }
-                if ($response->successful() && isset($result['result']['message_id'])) {
+                $messageId = $response->json('result.message_id');
+                if ($response->json('ok') && $messageId) {
                     if ($firstMsg === null) {
-                        $firstMsg = $result['result']['message_id'];
+                        $firstMsg = $messageId;
                         $firstChat = $cidT;
                     }
                 } else {
-                    \Illuminate\Support\Facades\Log::error('Card receipt delivery to admin failed', ['chat_id' => $cidT, 'resp' => $result]);
+                    Log::warning('Telegram card receipt notification rejected', ['status' => $response->status()]);
                 }
-            } catch (\Exception $e) {
-                \Illuminate\Support\Facades\Log::error('Failed to send receipt to admin', ['chat_id' => $cidT, 'error' => $e->getMessage()]);
+            } catch (\Throwable $e) {
+                Log::warning('Telegram card receipt notification unavailable', ['exception' => get_class($e)]);
             }
         }
         if ($firstMsg !== null) {
@@ -3342,10 +3263,6 @@ class TelegramBotService
             $cardPayment->save();
         }
 
-        $this->setMenuScreen('order', ['trade_no' => $tradeNo]);
-        $this->sendMessage($chatId, "✅ رسید شما ارسال شد.\nمنتظر تأیید ادمین باشید. نتیجه از طریق ربات اطلاع‌رسانی می‌شود.", null, [
-            [['text' => '🧾 پیگیری رسید', 'callback_data' => 'order_view_' . $tradeNo]],
-        ]);
     }
 
 

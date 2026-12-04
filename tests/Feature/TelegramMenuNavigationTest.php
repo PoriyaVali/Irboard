@@ -4,11 +4,14 @@ namespace Tests\Feature;
 
 use App\Models\BotText;
 use App\Models\CardPayment;
+use App\Models\InviteCode;
 use App\Models\Order;
 use App\Models\Payment;
 use App\Models\Ticket;
 use App\Models\User;
+use App\Services\Telegram\BotView;
 use App\Services\Telegram\TelegramBotService;
+use App\Services\Telegram\TelegramNotice;
 use Illuminate\Http\Client\Request as SentRequest;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -23,6 +26,7 @@ class TelegramMenuNavigationTest extends TestCase
     private array $ids = [];
     private int $nextId = 100;
     private ?array $editFailure = null;
+    private bool $failUnpin = false;
     private ?\Closure $beforeEdit = null;
 
     protected function setUp(): void
@@ -36,6 +40,9 @@ class TelegramMenuNavigationTest extends TestCase
             'app.key' => 'base64:' . base64_encode(random_bytes(32))]);
         Http::fake(function (SentRequest $request) {
             $this->sent[] = $request;
+            if (str_ends_with($request->url(), '/getMe')) {
+                return Http::response(['ok' => true, 'result' => ['username' => 'IrboardTestBot']]);
+            }
             if (str_ends_with($request->url(), '/editMessageText') && $this->beforeEdit) {
                 $callback = $this->beforeEdit;
                 $this->beforeEdit = null;
@@ -45,6 +52,10 @@ class TelegramMenuNavigationTest extends TestCase
                 [$status, $description] = $this->editFailure;
                 $this->editFailure = null;
                 return Http::response(['ok' => false, 'description' => $description], $status);
+            }
+            if (str_ends_with($request->url(), '/unpinChatMessage') && $this->failUnpin) {
+                $this->failUnpin = false;
+                return Http::response(['ok' => false], 429);
             }
             if (str_ends_with($request->url(), '/sendMessage')) {
                 $id = $this->nextId++;
@@ -106,8 +117,12 @@ class TelegramMenuNavigationTest extends TestCase
         $this->message($user, '/start');
         $this->assertCount(1, $this->calls('sendMessage'));
         $id = $this->ids[8101];
+        $this->assertSame($id, $this->calls('pinChatMessage')[0]['message_id']);
+        $this->assertTrue($this->calls('pinChatMessage')[0]['disable_notification']);
+        $this->assertNotContains('notice_seen', $this->callbacks());
         $this->tap($user, 'plans_list');
         $this->assertEdited($id);
+        $this->assertCount(0, $this->calls('pinChatMessage'));
         $this->tap($user, 'plan_' . $plan->id);
         $this->assertEdited($id);
         $this->tap($user, 'menu_back');
@@ -246,6 +261,8 @@ class TelegramMenuNavigationTest extends TestCase
         $this->assertCount(1, $this->calls('sendMessage'));
         $this->assertCount(1, $this->calls('editMessageReplyMarkup'));
         $this->assertNotSame($oldId, $this->ids[8108]);
+        $this->assertSame($this->ids[8108], $this->calls('pinChatMessage')[0]['message_id']);
+        $this->assertSame($oldId, $this->calls('unpinChatMessage')[0]['message_id']);
         $this->tap($user, 'buy_' . $plan->id . '_month', $oldId);
         $this->assertCount(0, $this->calls('sendMessage'));
         $this->assertCount(0, $this->calls('editMessageText'));
@@ -284,6 +301,52 @@ class TelegramMenuNavigationTest extends TestCase
         $this->assertStringContainsString('میز کار', $this->panel()['text']);
     }
 
+    public function testMenuReopensThePinnedMessageAfterHistoryExpiresAndOldPurchaseButtonsAreRefused(): void
+    {
+        $user = $this->makeUser(['telegram_id' => 8122]);
+        $plan = $this->makePlan();
+        $this->message($user, '/plans');
+        $messageId = $this->ids[8122];
+        $this->tap($user, 'plan_' . $plan->id);
+
+        $this->travel(5)->hours();
+        $this->tap($user, 'buy_' . $plan->id . '_month');
+        $this->assertSame(0, Order::count());
+        $this->assertStringContainsString('/menu', $this->calls('answerCallbackQuery')[0]['text']);
+
+        $this->message($user, '/menu');
+        $this->assertEdited($messageId);
+        $this->assertCount(0, $this->calls('pinChatMessage'));
+        $this->assertStringContainsString('میز کار', $this->panel()['text']);
+    }
+
+    public function testOldPinRemovalRetriesWithoutPinningTheReplacementAgain(): void
+    {
+        $user = $this->makeUser(['telegram_id' => 8123]);
+        $this->message($user, '/start');
+        $oldId = $this->ids[8123];
+        $this->editFailure = [400, 'Bad Request: message to edit not found'];
+        $this->failUnpin = true;
+        $this->tap($user, 'nav_wallet');
+        $this->assertSame($oldId, $this->calls('unpinChatMessage')[0]['message_id']);
+
+        $this->tap($user, 'main_menu');
+        $this->assertEdited($this->ids[8123]);
+        $this->assertCount(0, $this->calls('pinChatMessage'));
+        $this->assertSame($oldId, $this->calls('unpinChatMessage')[0]['message_id']);
+    }
+
+    public function testASeparateNoticeDoesNotBecomeTheMenu(): void
+    {
+        $user = $this->makeUser(['telegram_id' => 8124]);
+        TelegramNotice::send(8124, 'اعلان قبلی', '', [BotView::home()]);
+        $noticeId = $this->ids[8124];
+        $this->tap($user, 'main_menu', $noticeId);
+        $this->assertCount(0, $this->calls('editMessageText'));
+        $this->assertCount(1, $this->calls('sendMessage'));
+        $this->assertNotSame($noticeId, $this->calls('pinChatMessage')[0]['message_id']);
+    }
+
     public function testFeedbackAndRedirectAreCombinedIntoOneSafeMenuEdit(): void
     {
         $user = $this->makeUser(['telegram_id' => 8116]);
@@ -292,6 +355,93 @@ class TelegramMenuNavigationTest extends TestCase
         $this->assertEdited($this->ids[8116]);
         $this->assertStringContainsString('پیدا نشد', $this->panel()['text']);
         $this->assertStringContainsString('میز کار', $this->panel()['text']);
+    }
+
+    public function testTicketConfirmationKeepsBothActionsAfterUnexpectedText(): void
+    {
+        $user = $this->makeUser(['telegram_id' => 8117]);
+        $this->message($user, '/start');
+        $this->tap($user, 'support_menu');
+        $this->tap($user, 'new_ticket');
+        $this->message($user, 'مشکل اتصال');
+        $this->message($user, 'این متن هنگام تأیید وارد شده است');
+
+        $this->assertEdited($this->ids[8117]);
+        $this->assertContains('ticket_add_message', $this->callbacks());
+        $this->assertContains('ticket_send_now', $this->callbacks());
+        $this->assertSame(0, Ticket::count());
+        $this->tap($user, 'ticket_send_now');
+        $this->assertSame(1, Ticket::where('user_id', $user->id)->count());
+    }
+
+    public function testInvalidChargeInputKeepsThePresetAmountsAvailable(): void
+    {
+        $user = $this->makeUser(['telegram_id' => 8118]);
+        $this->message($user, '/wallet');
+        $this->tap($user, 'charge_wallet');
+        $this->message($user, '۱۲.۵');
+
+        $this->assertStringContainsString('عدد صحیح', $this->panel()['text']);
+        $this->assertContains('charge_amount_50000', $this->callbacks());
+        $this->assertSame(0, Order::count());
+        $this->tap($user, 'charge_amount_50000');
+        $this->assertSame(50000, (int) Order::where('user_id', $user->id)->sole()->total_amount);
+    }
+
+    public function testClickBlockedByReceiptReviewCanBeRetriedAfterReview(): void
+    {
+        $user = $this->makeUser(['telegram_id' => 8119]);
+        $plan = $this->makePlan();
+        $this->message($user, '/plans');
+        $this->tap($user, 'plan_' . $plan->id);
+        $buy = 'buy_' . $plan->id . '_month';
+        $this->assertContains($buy, $this->callbacks());
+
+        $existingOrder = $this->makeOrder($user);
+        $cardPayment = CardPayment::create([
+            'user_id' => $user->id, 'order_id' => $existingOrder->id, 'trade_no' => $existingOrder->trade_no,
+            'expected_amount' => 100000, 'card_number' => '1234', 'card_holder' => 'test',
+            'amount_fingerprint' => 'test', 'expires_at' => time() + 1800, 'status' => CardPayment::STATUS_CLAIMED,
+        ]);
+        $this->tap($user, $buy);
+        $this->assertStringContainsString('منتظر پاسخ ادمین', $this->calls('answerCallbackQuery')[0]['text']);
+        $this->assertSame(1, Order::count());
+
+        $cardPayment->update(['status' => CardPayment::STATUS_REJECTED]);
+        $this->tap($user, $buy);
+        $this->assertSame(2, Order::count());
+    }
+
+    public function testWebhookAuthenticatesAndHandlesRealJsonRequests(): void
+    {
+        $url = '/api/v1/guest/telegram/webhook';
+        $payload = ['message' => [
+            'chat' => ['id' => 8120, 'type' => 'private'], 'from' => ['id' => 8120], 'text' => '/start',
+        ]];
+        $headers = ['User-Agent' => 'TelegramBot'];
+        $this->postJson($url . '?access_token=invalid', $payload, $headers)->assertForbidden();
+        $this->assertSame(0, User::where('telegram_id', 8120)->count());
+
+        $url .= '?access_token=' . md5('navigation-token');
+        $this->postJson($url, [], $headers)->assertExactJson(['status' => 'empty']);
+        $this->postJson($url, $payload, $headers)->assertExactJson(['status' => 'ok']);
+        $this->assertSame(1, User::where('telegram_id', 8120)->count());
+        $this->assertCount(1, $this->calls('sendMessage'));
+        $this->assertStringContainsString('میز کار', $this->panel()['text']);
+    }
+
+    public function testInvitationLinksUseTheTelegramUsernameWhenNoneIsConfigured(): void
+    {
+        config(['v2board.telegram_bot_username' => null]);
+        $user = $this->makeUser(['telegram_id' => 8121]);
+        InviteCode::forceCreate(['user_id' => $user->id, 'code' => 'IRBOARD1', 'status' => 0]);
+
+        $this->message($user, '👥 زیرمجموعه');
+        $this->assertStringContainsString('https://t.me/IrboardTestBot?start=invite_IRBOARD1', $this->panel()['text']);
+        $this->assertCount(1, $this->calls('getMe'));
+        $this->message($user, '👥 زیرمجموعه');
+        $this->assertStringContainsString('https://t.me/IrboardTestBot?start=invite_IRBOARD1', $this->panel()['text']);
+        $this->assertCount(0, $this->calls('getMe'));
     }
 
     public function testBackNeverRecreatesTheCardPaymentOrRestoresAnUnpaidFormAfterSettlement(): void

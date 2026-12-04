@@ -4,16 +4,19 @@ namespace App\Services;
 
 use App\Jobs\SendTelegramJob;
 use App\Models\User;
+use App\Services\Telegram\TelegramNotice;
 use \Curl\Curl;
 use Illuminate\Mail\Markdown;
 
 class TelegramService
 {
     protected $api;
+    protected string $token;
 
     public function __construct($token = '')
     {
-        $this->api = 'https://api.telegram.org/bot' . config('v2board.telegram_bot_token', $token) . '/';
+        $this->token = (string) config('v2board.telegram_bot_token', $token);
+        $this->api = 'https://api.telegram.org/bot' . $this->token . '/';
     }
 
     public function sendMessage(int $chatId, string $text, string $parseMode = '')
@@ -21,11 +24,7 @@ class TelegramService
         if ($parseMode === 'markdown') {
             $text = str_replace('_', '\_', $text);
         }
-        $this->request('sendMessage', [
-            'chat_id' => $chatId,
-            'text' => $text,
-            'parse_mode' => $parseMode
-        ]);
+        TelegramNotice::send($chatId, $text, $parseMode, [], $this->token);
     }
 
     public function sendMessageWithKeyboard(int $chatId, string $text, array $keyboard, string $parseMode = '')
@@ -69,58 +68,18 @@ class TelegramService
 
     public function setWebhook(string $url)
     {
-        $commands = $this->discoverCommands(base_path('app/Plugins/Telegram/Commands'));
-        $this->setMyCommands($commands);
+        $this->setMyCommands($this->menuCommands());
         return $this->request('setWebhook', [
             'url' => $url
         ]);
     }
 
-    public function discoverCommands(string $directory): array
+    public function menuCommands(): array
     {
-        $commands = [];
-        foreach ([
-            'start' => 'شروع و نمایش میز کار', 'menu' => 'منوی اصلی', 'plans' => 'خرید اشتراک',
-            'services' => 'وضعیت سرویس و لینک اتصال', 'wallet' => 'کیف پول', 'orders' => 'پیگیری سفارش‌ها و پرداخت‌ها',
-            'account' => 'حساب کاربری', 'support' => 'درخواست پشتیبانی', 'help' => 'راهنمای اتصال',
-            'back' => 'برگشت به مرحلهٔ قبلی', 'cancel' => 'انصراف و برگشت',
-        ] as $command => $description) {
-            $commands[$command] = ['command' => $command, 'description' => $description];
-        }
-        foreach (glob($directory . '/*.php') as $file) {
-            $className = 'App\\Plugins\\Telegram\\Commands\\' . basename($file, '.php');
-            if (!class_exists($className)) {
-                require_once $file;
-            }
-            if (!class_exists($className)) {
-                continue;
-            }
-            try {
-                $ref = new \ReflectionClass($className);
-                if (
-                    $ref->hasProperty('command') &&
-                    $ref->hasProperty('description')
-                ) {
-                    $commandProp = $ref->getProperty('command');
-                    $descProp = $ref->getProperty('description');
-                    $command = $commandProp->isStatic()
-                        ? $commandProp->getValue()
-                        : $ref->newInstanceWithoutConstructor()->command;
-                    $description = $descProp->isStatic()
-                        ? $descProp->getValue()
-                        : $ref->newInstanceWithoutConstructor()->description;
-                    $command = ltrim(strtolower($command), '/');
-                    if (!preg_match('/^[a-z0-9_]{1,32}$/D', $command) || isset($commands[$command])) continue;
-                    $commands[$command] = [
-                        'command' => $command,
-                        'description' => $description,
-                    ];
-                }
-            } catch (\ReflectionException $e) {
-                continue;
-            }
-        }
-        return array_values($commands);
+        return [
+            ['command' => 'start', 'description' => 'شروع کار با ربات'],
+            ['command' => 'menu', 'description' => 'باز کردن منوی اصلی'],
+        ];
     }
     
     public function setMyCommands(array $commands)

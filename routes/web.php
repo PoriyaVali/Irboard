@@ -3,7 +3,6 @@
 use App\Services\ThemeService;
 use Illuminate\Http\Request;
 use App\Http\Controllers\V1\Guest\PaymentController;
-use App\Http\Controllers\V1\Guest\TelegramBotController;
 use App\Http\Controllers\V1\Guest\TelegramAuthController;
 use App\Http\Controllers\V1\Passport\GoogleAuthController;
 
@@ -84,7 +83,6 @@ Route::post('payment/notify/{method}/{uuid}', [PaymentController::class, 'notify
 
 // نرخ دلار API
 Route::get("/api/v1/guest/exchange-rate", [\App\Http\Controllers\V1\Guest\ExchangeRateController::class, "fetch"]);
-Route::post("/api/v1/guest/telegram/webhook", [TelegramBotController::class, "webhook"]);
 Route::get("/api/v1/guest/telegram/auth", [TelegramAuthController::class, "loginAndRedirect"]);
 Route::post('payment/notify/zibal/{uuid}', [PaymentController::class, 'notify'])->name('payment.notify.zibal');
 
