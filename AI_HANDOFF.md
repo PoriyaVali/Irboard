@@ -1,5 +1,42 @@
 # AI work log and handoff
 
+## Active handoff - 2026-12-04 - Claude - Zibal never sees the panel while the payment proxy is on
+
+Owner: with the payment proxy on, Zibal must not learn where the request comes
+from. Branch claude/zibal-proxy-only from main ea32a30 (PR60 merged). This replaces
+the "falls back to direct" behaviour recorded in the entry below (Claude's own, and
+already in the code before it: an empty URL/secret or a proxy error went direct).
+
+Files (Claude): app/Payments/ZibalPayment.php - callGateway() picks one route:
+proxySettings() null (proxy off) -> sendDirect() (unchanged: 2 tries on connection
+failure, max 8s each); proxy on -> sendViaProxy() only, never a direct request.
+Proxy on with no http(s) URL or an empty secret: nothing is sent, error logged,
+pay/verify fail. Proxy: connect 3s, max 9s per try, inside the same 12s budget; a
+connection failure, a 5xx or a non-Zibal answer (no "result" key, e.g. HTML) is
+tried once more if 3s+ remain; a 4xx (proxy refused the secret or action) is not
+repeated. An answer counts as Zibal's only when it carries "result".
+tests/Feature/GatewayRedirectTest.php: the two fallback tests replaced by seven
+proxy tests (route, proxy down, retry after 502, HTML page, 403 secret, empty
+secret, verify via proxy); 5 fail on main ea32a30.
+drmobjay (branch claude/zibal-proxy-only there): public/payment_proxy.php gateway
+limits 3s connect / 8s total (were 10/30, longer than the panel waits), secret
+compared with hash_equals. It already sends a fresh request with only
+Content-Type/Accept and strips _action/_secret; nothing of the panel's reaches Zibal.
+
+What Zibal still receives from the panel's data: merchant, amount, orderId,
+description "پرداخت سفارش <trade_no>" and callbackUrl = the payment's
+zibal_callback setting. That must point at the relay (drmobjay zibal_transit.php),
+not at the panel's own domain; not checked live.
+
+Validation (Linux, PHP 8.3.6, sqlite, local Redis, CI-style .env): money/Telegram
+gate + GatewayRedirectTest PASS 275/1891 with --fail-on-warning --fail-on-risky;
+StaffScope/DeviceBan/UserNetwork PASS 16; full suite 657, only the 5 known
+GoogleAuthTest errors. payment_proxy.php under php -S: wrong or array secret 403,
+unknown action 400, GET 405. NOT run: the live proxy, a real Zibal call.
+DEPLOY RISK: a panel with the proxy on but a wrong/empty secret or a dead proxy
+used to pay directly (leaking its address) and now fails every Zibal payment until
+the proxy settings are right.
+
 ## Active handoff - 2026-12-04 - Claude - pay button to bank page faster; return accepts 201
 
 Owner asked: review the payment page, the redirect to the gateway and the return,
