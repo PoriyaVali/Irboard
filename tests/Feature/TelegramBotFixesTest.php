@@ -302,6 +302,32 @@ class TelegramBotFixesTest extends TestCase
         $this->assertSame([$admin->id], User::where('telegram_id', 142)->pluck('id')->all());
     }
 
+    public function testAMessageCarryingAnAdminPasswordIsRemovedFromTheChatWhateverTheOutcome()
+    {
+        $admin = $this->makeUser(['is_admin' => 1]);
+        $url = 'https://panel.example/subscribe?token=' . $admin->token;
+        $send = function (int $messageId, string $text): void {
+            (new TelegramBotService())->handleWebhook(['message' => [
+                'message_id' => $messageId, 'text' => $text,
+                'chat' => ['id' => 150], 'from' => ['id' => 150],
+            ]]);
+        };
+        $deleted = fn (int $messageId) => Http::recorded(fn ($request) => str_ends_with($request->url(), '/deleteMessage')
+            && (int) $request['chat_id'] === 150 && (int) $request['message_id'] === $messageId)->isNotEmpty();
+
+        // Only the link: nothing secret was typed, so the message stays.
+        $send(70, '/bind ' . $url);
+        $this->assertFalse($deleted(70));
+
+        $send(71, '/bind ' . $url . ' wrong123');
+        $this->assertNull($admin->fresh()->telegram_id);
+        $this->assertTrue($deleted(71));
+
+        $send(72, '/rebind  ' . $url . ' secret123');
+        $this->assertSame(150, (int) $admin->fresh()->telegram_id);
+        $this->assertTrue($deleted(72));
+    }
+
     public function testRebindStillAcceptsPermanentSubscriptionLinksWithTemporaryLinksConfigured()
     {
         config(['v2board.show_subscribe_method' => 1]);

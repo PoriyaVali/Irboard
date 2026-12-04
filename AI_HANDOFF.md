@@ -1,5 +1,54 @@
 # AI work log and handoff
 
+## Active handoff - 2026-12-04 - Claude - PR59 Telegram bot follow-up (on top of Codex)
+
+Owner asked Claude to finish draft PR59 (branch fix/telegram-bot-debug, base main
+83aab10, unchanged at the time). Codex wrote both earlier commits and left no
+handoff entry; this records them from the commits and PR body, not as Claude's work.
+
+Codex ab1708b (binding, referrals, payments): one TelegramAccountBinding path for
+start=bind_, /bind and /rebind (Rebind now extends Bind and accepts the permanent
+token); the generated tg_<id> account is replaced and the menu switches to the
+linked account; admin/staff still need the password (login wrong-password limit);
+/unbind restores the generated account. Invite code kept across the channel-join
+gate; membership API failure shows "check again" (checkChannelMembership is ?bool);
+invite link falls back to getMe username. Charge/ticket prompts keep their buttons
+after bad input; the action reservation runs after the pending-receipt block, so a
+blocked button works once review ends. Expired receipts are refused in the claim
+UPDATE; admin different-amount must be a positive integer (Persian digits OK);
+admin buttons are edited on the tapping admin's own message. Single webhook route
+(GuestRoute -> TelegramBotController; the routes/web.php duplicate removed).
+Codex 8f15044 (menu, notices): setMyCommands lists only /start and /menu; the menu
+message is pinned silently and recovered from the pin after the 4h history expires
+(claimAction refuses actions on a recovered pin until /menu re-renders). Standalone
+text notices (TelegramService::sendMessage, gateway result, card decision, support
+reply, bot messages to other chats) go through TelegramNotice with a "دیدم" button;
+tapping it queues DeleteTelegramNoticeJob on redis/send_telegram >=2s later (Telegram
+deletes only within 48h). TelegramService::sendMessage now throws on delivery failure
+(SendTelegramJob retries, as it did with the old abort).
+
+Claude follow-up (this commit), files: app/Services/Telegram/TelegramBotService.php,
+tests/Feature/TelegramBotFixesTest.php, docs/telegram-bot.fa.md, AI_HANDOFF.md.
+- /bind or /rebind with a password argument: the user's message is deleted after
+  processing, success or failure (bots may delete incoming private messages), so an
+  admin/reseller password does not stay in the chat. Link-only messages are kept.
+- Plugin command args ltrim: "/bind  <link>" (two spaces) made the link the second
+  argument and the bind failed.
+- deleteMessage (was unused) now has a timeout, try/catch and a logged rejection.
+Review of the rest found no defect needing a change. Noted, not changed: /rebind
+takes only the permanent token (as before); fail-closed membership check means a
+misconfigured channel blocks every user with "check again"; admins with
+notify_all_admins keep live card buttons on their copies (service refuses repeats).
+
+Validation (Linux, PHP 8.3.6, sqlite :memory:, local Redis, CI-style .env): CI
+money/Telegram gate PASS 261 tests/1852 assertions with --fail-on-warning
+--fail-on-risky (260 before; new test fails without the fix); StaffScope/DeviceBan/
+UserNetwork PASS 16. Full suite before this commit: 642 tests, only the 5 known
+GoogleAuthTest baseline errors. php -l and git diff --check PASS. PHP 8.1/8.2 CI for
+this commit must be read on GitHub. NOT run: live Telegram bot (pin, notice delete
+via Horizon, password-message delete), real gateway. No migration. Not merged or
+deployed; PR stays draft until the owner decides.
+
 ## Active handoff - 2026-12-03 - Claude - MDNS endpoint check uses server_port
 
 Live read-only diagnosis (panel 91.107.255.204 + node 213.109.192.20): the

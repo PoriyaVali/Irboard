@@ -1044,10 +1044,17 @@ class TelegramBotService
      */
     protected function deleteMessage(int $chatId, int $messageId): void
     {
-        Http::post($this->apiUrl . 'deleteMessage', [
-            'chat_id' => $chatId,
-            'message_id' => $messageId
-        ]);
+        try {
+            $response = Http::timeout(5)->post($this->apiUrl . 'deleteMessage', [
+                'chat_id' => $chatId,
+                'message_id' => $messageId
+            ]);
+            if (!$response->json('ok')) {
+                Log::warning('Telegram message deletion rejected', ['status' => $response->status()]);
+            }
+        } catch (\Throwable $e) {
+            Log::warning('Telegram message deletion unavailable', ['exception' => get_class($e)]);
+        }
     }
 
     /**
@@ -2313,8 +2320,27 @@ class TelegramBotService
         // جدا کردن دستور و آرگومان‌ها
         $parts = explode(' ', $text, 2);
         $command = strtolower($parts[0]);
-        $args = isset($parts[1]) ? explode(' ', $parts[1]) : [];
+        // "/bind  link" (two spaces) must not turn the link into the second argument.
+        $args = isset($parts[1]) ? explode(' ', ltrim($parts[1])) : [];
 
+        // An admin or reseller password typed after the link must not stay in the chat history.
+        // Bots may delete incoming messages in private chats; this runs whatever the outcome.
+        $incomingId = (int) ($this->update['message']['message_id'] ?? 0);
+        if ($incomingId > 0 && in_array($command, ['/bind', '/rebind'], true)
+            && count(array_filter($args, fn ($arg) => $arg !== '')) > 1) {
+            try {
+                $this->runPluginCommand($chatId, $text, $command, $args);
+            } finally {
+                $this->deleteMessage($chatId, $incomingId);
+            }
+            return;
+        }
+
+        $this->runPluginCommand($chatId, $text, $command, $args);
+    }
+
+    private function runPluginCommand(int $chatId, string $text, string $command, array $args): void
+    {
         // مپ کردن دستورات به کلاس‌ها
         $commandsPath = app_path('Plugins/Telegram/Commands');
         $commandClasses = [];
