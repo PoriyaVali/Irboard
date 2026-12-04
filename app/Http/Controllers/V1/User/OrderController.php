@@ -13,6 +13,7 @@ use App\Services\GiftOrderService;
 use App\Services\CustomPlanService;
 use App\Services\OrderService;
 use App\Services\ProductOrderService;
+use App\Services\PaymentRedirect;
 use App\Services\PaymentService;
 use App\Services\PlanService;
 use App\Services\UserService;
@@ -347,18 +348,11 @@ class OrderController extends Controller
                 'data' => $result['data']
             ]);
         }
-        // بررسی فعال بودن صفحه ترانزیت
-        $paymentUrl = $result['data'];
-        $transitEnable = \DB::table('v2_bot_settings')->where('key', 'payment_transit_enable')->value('value');
-        $transitUrl = \DB::table('v2_bot_settings')->where('key', 'payment_transit_url')->value('value');
-        
-        if ($transitEnable == '1' && !empty($transitUrl)) {
-            $paymentUrl = rtrim($transitUrl, '/') . '?url=' . base64_encode($result['data']);
-        }
-        
+        // A gateway link goes through the transit page when it is switched on.
+        $paymentUrl = $result['data'] ?? null;
         return response([
             'type' => $result['type'],
-            'data' => $paymentUrl
+            'data' => is_string($paymentUrl) ? PaymentRedirect::forGateway($paymentUrl) : $paymentUrl
         ]);
     }
 

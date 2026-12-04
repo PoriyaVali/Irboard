@@ -9,6 +9,7 @@ use App\Models\Payment;
 use App\Services\OrderService;
 use App\Services\PlanService;
 use App\Services\UserService;
+use App\Services\PaymentRedirect;
 use App\Services\PaymentService;
 use App\Utils\Helper;
 use Illuminate\Support\Facades\DB;
@@ -255,27 +256,28 @@ class TelegramOrderService
                 'user_id' => $order->user_id
             ]);
 
-            // بررسی فعال بودن صفحه ترانزیت
+            // pay() answers false when the gateway refused or did not answer; this
+            // used to come back as success with no link, and the pay button broke.
+            if (!is_array($result) || !isset($result['type'])) {
+                return ['success' => false, 'message' => 'درگاه پرداخت پاسخ نداد. چند لحظه بعد دوباره تلاش کنید.'];
+            }
             // اگر data آرایه باشد (مثل Card2Card)، مستقیم برگردان
-            if (is_array($result['data'])) {
+            if (is_array($result['data'] ?? null)) {
                 return [
                     'success' => true,
                     'type' => $result['type'],
                     'data' => $result['data']
                 ];
             }
-            $paymentUrl = $result['data'];
-            $transitEnable = \DB::table('v2_bot_settings')->where('key', 'payment_transit_enable')->value('value');
-            $transitUrl = \DB::table('v2_bot_settings')->where('key', 'payment_transit_url')->value('value');
-            
-            if ($transitEnable == '1' && !empty($transitUrl)) {
-                $paymentUrl = rtrim($transitUrl, '/') . '?url=' . base64_encode($result['data']);
+            $paymentUrl = $result['data'] ?? null;
+            if ((int) $result['type'] === 1 && (!is_string($paymentUrl) || $paymentUrl === '')) {
+                return ['success' => false, 'message' => 'درگاه پرداخت پاسخ نداد. چند لحظه بعد دوباره تلاش کنید.'];
             }
-            
+
             return [
                 'success' => true,
                 'type' => $result['type'],
-                'data' => $paymentUrl
+                'data' => is_string($paymentUrl) ? PaymentRedirect::forGateway($paymentUrl) : $paymentUrl
             ];
 
         } catch (\Exception $e) {
