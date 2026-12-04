@@ -15,7 +15,8 @@ use Tests\TestCase;
 
 /**
  * From the pay button to the bank page and back: the transit link, how long the
- * panel may wait on Zibal (the Iran relay stops waiting after 15s), and the bot.
+ * panel may wait on Zibal, the payment proxy (Zibal must never see this server
+ * while it is on), and the bot.
  */
 class GatewayRedirectTest extends TestCase
 {
@@ -97,48 +98,115 @@ class GatewayRedirectTest extends TestCase
         $this->assertSame($gateway, $this->transitTarget($link));
     }
 
-    public function testAnUnreachableProxyFallsBackToZibalWithinTheRelaysWait(): void
+    private function proxyOn(string $secret = 'proxy-secret'): void
     {
         $this->settings(['payment_proxy_enable' => '1', 'payment_proxy_url' => 'https://proxy.example/payment_proxy.php',
-            'payment_proxy_secret' => 'proxy-secret']);
-        $seen = [];
-        Http::fake(function ($request, $options) use (&$seen) {
-            $seen[] = [parse_url($request->url(), PHP_URL_HOST), $options['timeout'] ?? null, $options['connect_timeout'] ?? null];
+            'payment_proxy_secret' => $secret]);
+    }
+
+    private function payOnce()
+    {
+        $user = $this->makeUser();
+        $order = $this->makeOrder($user);
+        return (new ZibalPayment(['zibal_merchant' => 'merchant-x', 'zibal_callback' => 'https://relay.example/z']))
+            ->pay(['trade_no' => $order->trade_no, 'id' => $order->id, 'total_amount' => 100000, 'user_id' => $user->id]);
+    }
+
+    /** Hosts contacted, in order, while $answer decides what each request gets. */
+    private function fakeHosts(callable $answer): \ArrayObject
+    {
+        $seen = new \ArrayObject();
+        Http::fake(function ($request, $options) use ($seen, $answer) {
+            $seen[] = ['host' => parse_url($request->url(), PHP_URL_HOST), 'body' => $request->data(),
+                'timeout' => $options['timeout'] ?? null, 'connect' => $options['connect_timeout'] ?? null];
+            return $answer($request, count($seen));
+        });
+        return $seen;
+    }
+
+    public function testWithTheProxyOnTheRequestGoesThroughItAndZibalsAnswerIsUsed(): void
+    {
+        $this->proxyOn();
+        $seen = $this->fakeHosts(fn () => Http::response(['result' => 100, 'trackId' => 77], 200));
+
+        $result = $this->payOnce();
+
+        $this->assertSame('https://gateway.zibal.ir/start/77', $result['data']);
+        $this->assertSame(['proxy.example'], array_column($seen->getArrayCopy(), 'host'));
+        $this->assertSame('zibal_request', $seen[0]['body']['_action']);
+        $this->assertSame('proxy-secret', $seen[0]['body']['_secret']);
+        $this->assertSame('merchant-x', $seen[0]['body']['merchant']);
+        $this->assertSame(3, $seen[0]['connect']);
+        $this->assertLessThanOrEqual(9, $seen[0]['timeout']);
+    }
+
+    public function testWithTheProxyDownZibalIsNeverContactedDirectly(): void
+    {
+        $this->proxyOn();
+        $seen = $this->fakeHosts(function ($request) {
             if (str_contains($request->url(), 'proxy.example')) {
                 throw new ConnectionException('proxy down');
             }
-            return Http::response(['result' => 100, 'trackId' => 77], 200);
+            return Http::response(['result' => 100, 'trackId' => 1], 200);
         });
-        $user = $this->makeUser();
-        $order = $this->makeOrder($user);
 
-        $result = (new ZibalPayment(['zibal_merchant' => 'merchant-x', 'zibal_callback' => 'https://relay.example/z']))
-            ->pay(['trade_no' => $order->trade_no, 'id' => $order->id, 'total_amount' => 100000, 'user_id' => $user->id]);
+        // Zibal would have seen this server's address; the payment fails instead.
+        $this->assertFalse($this->payOnce());
+        $this->assertSame(['proxy.example', 'proxy.example'], array_column($seen->getArrayCopy(), 'host'));
+    }
 
-        $this->assertSame('https://gateway.zibal.ir/start/77', $result['data']);
-        $this->assertSame(['proxy.example', 'gateway.zibal.ir'], array_column($seen, 0));
-        foreach ($seen as [, $timeout, $connect]) {
-            $this->assertSame(3, $connect);
-            $this->assertLessThanOrEqual(8, $timeout);
-        }
-        $this->assertLessThan(15, array_sum(array_column($seen, 1)), 'proxy and direct together stay under the relay wait');
+    public function testAProxyThatFailsOnceIsTriedAgainBeforeGivingUp(): void
+    {
+        $this->proxyOn();
+        $seen = $this->fakeHosts(fn ($request, $n) => $n === 1
+            ? Http::response(['error' => 'Gateway error'], 502)
+            : Http::response(['result' => 100, 'trackId' => 79], 200));
+
+        $this->assertSame('https://gateway.zibal.ir/start/79', $this->payOnce()['data']);
+        $this->assertSame(['proxy.example', 'proxy.example'], array_column($seen->getArrayCopy(), 'host'));
     }
 
     public function testAnHtmlErrorPageFromTheProxyIsNotTakenAsZibalsAnswer(): void
     {
-        $this->settings(['payment_proxy_enable' => '1', 'payment_proxy_url' => 'https://proxy.example/payment_proxy.php',
-            'payment_proxy_secret' => 'proxy-secret']);
-        Http::fake([
-            'proxy.example/*' => Http::response('<html>502 Bad Gateway</html>', 200),
-            'gateway.zibal.ir/*' => Http::response(['result' => 100, 'trackId' => 78], 200),
-        ]);
+        $this->proxyOn();
+        $seen = $this->fakeHosts(fn () => Http::response('<html>502 Bad Gateway</html>', 200));
+
+        $this->assertFalse($this->payOnce());
+        $this->assertNotContains('gateway.zibal.ir', array_column($seen->getArrayCopy(), 'host'));
+    }
+
+    public function testAProxyThatRefusesTheSecretIsNotRepeatedAndZibalIsNotContacted(): void
+    {
+        $this->proxyOn('wrong-secret');
+        $seen = $this->fakeHosts(fn () => Http::response(['error' => 'Forbidden'], 403));
+
+        $this->assertFalse($this->payOnce());
+        $this->assertSame(['proxy.example'], array_column($seen->getArrayCopy(), 'host'));
+    }
+
+    public function testTheProxySwitchedOnWithoutASecretSendsNothingAnywhere(): void
+    {
+        $this->proxyOn('');
+        $seen = $this->fakeHosts(fn () => Http::response(['result' => 100, 'trackId' => 1], 200));
+
+        $this->assertFalse($this->payOnce());
+        $this->assertCount(0, $seen);
+    }
+
+    public function testTheReturnVerifiesThroughTheProxyOnly(): void
+    {
+        $this->proxyOn();
         $user = $this->makeUser();
-        $order = $this->makeOrder($user);
+        $order = $this->makeOrder($user, ['total_amount' => 50000]);
+        PaymentTrack::store('9002', $order->id, $user->id, 50000, 'zibal', $order->trade_no);
+        $seen = $this->fakeHosts(fn () => Http::response(['result' => 100, 'amount' => 500000, 'orderId' => $order->trade_no], 200));
 
         $result = (new ZibalPayment(['zibal_merchant' => 'merchant-x', 'zibal_callback' => 'https://relay.example/z']))
-            ->pay(['trade_no' => $order->trade_no, 'id' => $order->id, 'total_amount' => 100000, 'user_id' => $user->id]);
+            ->notify(['trackId' => '9002', 'orderId' => $order->trade_no, 'success' => '1']);
 
-        $this->assertSame('https://gateway.zibal.ir/start/78', $result['data']);
+        $this->assertSame($order->trade_no, $result['trade_no']);
+        $this->assertSame(['proxy.example'], array_column($seen->getArrayCopy(), 'host'));
+        $this->assertSame('zibal_verify', $seen[0]['body']['_action']);
     }
 
     public function testZibalDownTwiceEndsInAFailureNotAHang(): void
