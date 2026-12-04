@@ -1,5 +1,84 @@
 # AI work log and handoff
 
+## Active handoff - 2026-12-04 - Claude - payment proxy that needs no hand setup and reports itself
+
+Owner: make the proxy never break and stay hidden, and sync the proxy secret
+between Irboard and drmobjay with no admin work. Branch claude/payment-proxy-autopilot
+(on top of claude/zibal-proxy-tunnel-tls 8a45b17, both unmerged at the time).
+
+Files (Claude):
+- app/Services/PaymentProxy.php (new): the only way to Zibal while the proxy is on.
+  Ways in: payment_proxy_url, or DEFAULT_URL https://127.0.0.1:19443/payment_proxy.php
+  (the drmobjay setup's reverse tunnel) when empty; for a loopback https URL the
+  tunnel (CURLOPT_RESOLVE, certificate checked as the Zibal callback's host) and
+  then https://<site>/payment_proxy.php (public, same Iran server). Keys: HMAC-SHA256
+  ("drmobjay-payment-proxy-v1", MIRROR_SYNC_SECRET) - both servers already share
+  MIRROR_SYNC_SECRET for the mirror, so nothing is copied; then a typed
+  payment_proxy_secret; then the legacy constant drmobjay accepted before (also in
+  the drmobjay repo). A 403 moves to the next key; the accepted key's sha256 is
+  cached (payment_proxy_working_key) and offered first. Up to 4 tries within the
+  budget; connection failure/5xx/non-Zibal answer moves to the next way in. check()
+  sends {_action: ping} per way in (no Zibal API call): ok / ok_old_proxy (400
+  "Invalid action" = key accepted by the old file) / secret_rejected / unreachable /
+  transport_error / gateway_unreachable / bad_answer; state ok|degraded|down.
+- app/Payments/ZibalPayment.php: callGateway uses PaymentProxy; GATEWAY_BUDGET 18
+  (two 9s tries; the relay waits 25s). proxySettings/sendViaProxy/proxyTarget gone.
+- app/Console/Commands/PaymentProxyCheck.php (new) + Kernel: payment:proxy-check every
+  5 min (withoutOverlapping, background). Stores the report in cache
+  payment_proxy_health; Telegram to admins (sendMessageWithAdmin) on state change
+  (first check quiet if ok), reminder every 3h while degraded/down, also when the
+  proxy is switched off (Zibal then sees this server).
+- app/Services/Telegram/TelegramBotService.php showSettings: proxy health line.
+- tests: GatewayRedirectTest (18; key order, derived key, tunnel->public fallback,
+  remembered key), PaymentProxyCheckTest (6, new).
+drmobjay (branch claude/payment-proxy-autopilot): public/payment_proxy.php accepts the
+derived key (MIRROR_SYNC_SECRET from env or ../.env), PAYMENT_PROXY_SECRET if set, and
+the legacy constant; "ping" answers {ok, gateway: TLS handshake to gateway.zibal.ir
+within 3s, ms}; tests/Unit/PaymentProxyTest.php (5, real file under php -S with its
+own .env); deploy docs say no secret/URL is needed.
+
+Validation: Irboard money/Telegram gate + GatewayRedirectTest + PaymentProxyCheckTest
+285/1932 PASS (--fail-on-warning --fail-on-risky); StaffScope/DeviceBan/UserNetwork
+16 PASS; full suite 667, only the 5 known GoogleAuthTest errors; schedule:list shows
+payment:proxy-check */5. drmobjay full suite 193: 190 pass, 2 skipped, the same
+pre-existing StatusTest failure as main. Integration (no fakes): Irboard PaymentProxy
+::check() -> TLS front with a site certificate on 127.0.0.1:19443 -> real
+payment_proxy.php: derived key accepted; with a different MIRROR_SYNC_SECRET it fell
+back to the legacy key. NOT run: the live tunnel, public route, Telegram delivery,
+a real Zibal call.
+Owner notes: MIRROR_SYNC_SECRET must be the same in both .env files (the mirror
+already needs it); until drmobjay is redeployed the panel uses the legacy key, which
+the deployed proxy accepts. The legacy key stays accepted for compatibility.
+
+## Active handoff - 2026-12-04 - Claude - proxy secret missing in production; tunnel URL failed TLS
+
+After PR61 was deployed the owner's log showed every Zibal payment failing with
+"Payment proxy is on but its URL or secret is not set". The drmobjay setup docs
+(deploy/server_configs/README.md, backend_laravel_changes.txt) and
+ServerConfigController::apply set only payment_proxy_enable and payment_proxy_url,
+never payment_proxy_secret, so before PR61 every request had gone straight to Zibal.
+Second defect found: the documented URL https://127.0.0.1:19443/payment_proxy.php
+(reverse SSH forward to the Iran server's 443) can never pass the TLS check - the
+certificate names the site, not 127.0.0.1 (cURL error 60). Reproduced with a local
+CA + node https server on 127.0.0.1:19443 using the panel's own Laravel HTTP client.
+
+Files (Claude), branch claude/zibal-proxy-tunnel-tls from main af4c04e:
+- app/Payments/ZibalPayment.php: proxyTarget() - for an https proxy URL on
+  127.0.0.1/localhost, connect to 127.0.0.1:<port> via CURLOPT_RESOLVE but use the
+  zibal_callback host as the URL host (SNI, Host header, certificate check). The
+  certificate is still verified. Other proxy URLs are used as written. The
+  "not set" error now logs which keys are missing.
+- tests/Feature/GatewayRedirectTest.php: two tests (tunnel URL pinned and
+  verified; a real hostname untouched).
+Validation: GatewayRedirectTest 16 PASS; money/Telegram gate + it 277/1897 PASS
+(--fail-on-warning --fail-on-risky); StaffScope/DeviceBan/UserNetwork 16 PASS; full
+suite 659, only the 5 known GoogleAuthTest errors. Real TLS check: configured URL
+-> cURL 60; pinned -> HTTP 200, SNI and Host = the site name. NOT run: the live
+tunnel, the live proxy, a real Zibal call.
+Owner action needed: set payment_proxy_secret (admin config, "Proxy Secret") to
+the $validSecret in drmobjay public/payment_proxy.php; the Zibal callback must stay
+on the drmobjay site (it is: https://drmobjay.com/zibal_transit.php per the log).
+
 ## Active handoff - 2026-12-04 - Claude - Zibal never sees the panel while the payment proxy is on
 
 Owner: with the payment proxy on, Zibal must not learn where the request comes

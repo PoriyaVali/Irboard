@@ -53,6 +53,8 @@ class Kernel extends ConsoleKernel
         $schedule->command('payment:expire-old-tracks')->dailyAt('02:00');
         $schedule->command('payment:cleanup-tracks --hours=48')->dailyAt('03:00')->withoutOverlapping()->runInBackground();
         $schedule->command('payment:health-check')->everyTenMinutes();
+        // Ways in to the payment proxy (Iran) and its key; admins hear on Telegram when that changes.
+        $schedule->command('payment:proxy-check')->everyFiveMinutes()->withoutOverlapping(5)->runInBackground();
         $schedule->command('card:expire-pending')->everyMinute()->withoutOverlapping();
         $schedule->command('backup:scheduled')->everyMinute()->withoutOverlapping();
 

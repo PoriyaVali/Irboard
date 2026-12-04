@@ -2828,6 +2828,12 @@ class TelegramBotService
         $text .= "🔄 ترانزیت پرداخت: {$transitIcon}\n";
         $text .= "   " . ($transitUrl ?: 'تنظیم نشده') . "\n\n";
         $text .= "🛡 پروکسی درگاه: {$proxyIcon}\n";
+        $health = \Illuminate\Support\Facades\Cache::get(\App\Services\PaymentProxy::HEALTH_CACHE);
+        if ($proxyEnable == '1' && is_array($health) && ($health['state'] ?? 'off') !== 'off') {
+            $ago = max(0, intdiv(time() - (int) ($health['checked_at'] ?? time()), 60));
+            $text .= "   " . (['ok' => '✅ سالم', 'degraded' => '⚠️ یک راه قطع', 'down' => '❌ قطع'][$health['state']] ?? '❓')
+                . " (بررسی {$ago} دقیقه پیش)\n";
+        }
         $text .= "━━━━━━━━━━━━━━━\n\n";
         $text .= "💡 ترانزیت: کاربر از صفحه شما به درگاه می‌رود\n";
         $text .= "💡 پروکسی: درخواست‌های API از سرور دیگر ارسال می‌شود";
