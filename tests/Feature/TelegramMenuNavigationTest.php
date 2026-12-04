@@ -9,7 +9,9 @@ use App\Models\Order;
 use App\Models\Payment;
 use App\Models\Ticket;
 use App\Models\User;
+use App\Services\Telegram\BotView;
 use App\Services\Telegram\TelegramBotService;
+use App\Services\Telegram\TelegramNotice;
 use Illuminate\Http\Client\Request as SentRequest;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -24,6 +26,7 @@ class TelegramMenuNavigationTest extends TestCase
     private array $ids = [];
     private int $nextId = 100;
     private ?array $editFailure = null;
+    private bool $failUnpin = false;
     private ?\Closure $beforeEdit = null;
 
     protected function setUp(): void
@@ -49,6 +52,10 @@ class TelegramMenuNavigationTest extends TestCase
                 [$status, $description] = $this->editFailure;
                 $this->editFailure = null;
                 return Http::response(['ok' => false, 'description' => $description], $status);
+            }
+            if (str_ends_with($request->url(), '/unpinChatMessage') && $this->failUnpin) {
+                $this->failUnpin = false;
+                return Http::response(['ok' => false], 429);
             }
             if (str_ends_with($request->url(), '/sendMessage')) {
                 $id = $this->nextId++;
@@ -110,8 +117,12 @@ class TelegramMenuNavigationTest extends TestCase
         $this->message($user, '/start');
         $this->assertCount(1, $this->calls('sendMessage'));
         $id = $this->ids[8101];
+        $this->assertSame($id, $this->calls('pinChatMessage')[0]['message_id']);
+        $this->assertTrue($this->calls('pinChatMessage')[0]['disable_notification']);
+        $this->assertNotContains('notice_seen', $this->callbacks());
         $this->tap($user, 'plans_list');
         $this->assertEdited($id);
+        $this->assertCount(0, $this->calls('pinChatMessage'));
         $this->tap($user, 'plan_' . $plan->id);
         $this->assertEdited($id);
         $this->tap($user, 'menu_back');
@@ -250,6 +261,8 @@ class TelegramMenuNavigationTest extends TestCase
         $this->assertCount(1, $this->calls('sendMessage'));
         $this->assertCount(1, $this->calls('editMessageReplyMarkup'));
         $this->assertNotSame($oldId, $this->ids[8108]);
+        $this->assertSame($this->ids[8108], $this->calls('pinChatMessage')[0]['message_id']);
+        $this->assertSame($oldId, $this->calls('unpinChatMessage')[0]['message_id']);
         $this->tap($user, 'buy_' . $plan->id . '_month', $oldId);
         $this->assertCount(0, $this->calls('sendMessage'));
         $this->assertCount(0, $this->calls('editMessageText'));
@@ -286,6 +299,52 @@ class TelegramMenuNavigationTest extends TestCase
         $this->tap($user, 'menu_back');
         $this->assertEdited($this->ids[8110]);
         $this->assertStringContainsString('میز کار', $this->panel()['text']);
+    }
+
+    public function testMenuReopensThePinnedMessageAfterHistoryExpiresAndOldPurchaseButtonsAreRefused(): void
+    {
+        $user = $this->makeUser(['telegram_id' => 8122]);
+        $plan = $this->makePlan();
+        $this->message($user, '/plans');
+        $messageId = $this->ids[8122];
+        $this->tap($user, 'plan_' . $plan->id);
+
+        $this->travel(5)->hours();
+        $this->tap($user, 'buy_' . $plan->id . '_month');
+        $this->assertSame(0, Order::count());
+        $this->assertStringContainsString('/menu', $this->calls('answerCallbackQuery')[0]['text']);
+
+        $this->message($user, '/menu');
+        $this->assertEdited($messageId);
+        $this->assertCount(0, $this->calls('pinChatMessage'));
+        $this->assertStringContainsString('میز کار', $this->panel()['text']);
+    }
+
+    public function testOldPinRemovalRetriesWithoutPinningTheReplacementAgain(): void
+    {
+        $user = $this->makeUser(['telegram_id' => 8123]);
+        $this->message($user, '/start');
+        $oldId = $this->ids[8123];
+        $this->editFailure = [400, 'Bad Request: message to edit not found'];
+        $this->failUnpin = true;
+        $this->tap($user, 'nav_wallet');
+        $this->assertSame($oldId, $this->calls('unpinChatMessage')[0]['message_id']);
+
+        $this->tap($user, 'main_menu');
+        $this->assertEdited($this->ids[8123]);
+        $this->assertCount(0, $this->calls('pinChatMessage'));
+        $this->assertSame($oldId, $this->calls('unpinChatMessage')[0]['message_id']);
+    }
+
+    public function testASeparateNoticeDoesNotBecomeTheMenu(): void
+    {
+        $user = $this->makeUser(['telegram_id' => 8124]);
+        TelegramNotice::send(8124, 'اعلان قبلی', '', [BotView::home()]);
+        $noticeId = $this->ids[8124];
+        $this->tap($user, 'main_menu', $noticeId);
+        $this->assertCount(0, $this->calls('editMessageText'));
+        $this->assertCount(1, $this->calls('sendMessage'));
+        $this->assertNotSame($noticeId, $this->calls('pinChatMessage')[0]['message_id']);
     }
 
     public function testFeedbackAndRedirectAreCombinedIntoOneSafeMenuEdit(): void

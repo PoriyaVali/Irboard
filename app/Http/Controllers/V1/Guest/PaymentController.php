@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Services\OrderService;
 use App\Services\ProductOrderService;
 use App\Services\PaymentService;
+use App\Services\Telegram\TelegramNotice;
 use App\Services\TelegramService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -293,7 +294,7 @@ class PaymentController extends Controller
     private function notifyTelegramUser($order, $success, $message)
     {
         try {
-            $user = \App\Models\User::find($order->user_id);
+            $user = User::find($order->user_id);
             if (!$user || !$user->telegram_id) return;
             
             $token = config('v2board.telegram_bot_token');
@@ -322,26 +323,9 @@ class PaymentController extends Controller
                 $text .= "📝 علت: {$message}";
             }
             
-            $url = "https://api.telegram.org/bot{$token}/sendMessage";
-            $data = [
-                'chat_id' => $user->telegram_id,
-                'text' => $text,
-                'parse_mode' => ''
-            ];
-            
-            $ch = curl_init();
-            curl_setopt_array($ch, [
-                CURLOPT_URL => $url,
-                CURLOPT_POST => true,
-                CURLOPT_POSTFIELDS => $data,
-                CURLOPT_RETURNTRANSFER => true,
-                CURLOPT_TIMEOUT => 5
-            ]);
-            curl_exec($ch);
-            curl_close($ch);
-            
-        } catch (\Exception $e) {
-            Log::error('Telegram notify error: ' . $e->getMessage());
+            TelegramNotice::send((int) $user->telegram_id, $text, '', [], $token);
+        } catch (\Throwable $e) {
+            Log::warning('Telegram payment notice unavailable', ['exception' => get_class($e)]);
         }
     }
     

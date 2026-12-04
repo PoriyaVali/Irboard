@@ -6,6 +6,7 @@ use App\Models\CardPayment;
 use App\Models\Order;
 use App\Models\User;
 use App\Models\Payment;
+use App\Services\Telegram\TelegramNotice;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\DB;
@@ -510,7 +511,7 @@ class CardPaymentService
     protected function notifyUser(CardPayment $cardPayment, string $type): void
     {
         $user = User::find($cardPayment->user_id);
-        if (!$user || empty($user->telegram_id)) {
+        if (!$user || empty($user->telegram_id) || !$this->telegramToken) {
             return;
         }
 
@@ -558,15 +559,11 @@ class CardPaymentService
         }
 
         try {
-            Http::post("https://api.telegram.org/bot{$this->telegramToken}/sendMessage", [
-                'chat_id' => $user->telegram_id,
-                'text' => $text,
-                'parse_mode' => 'Markdown'
-            ]);
-        } catch (\Exception $e) {
-            Log::channel('payment')->error('Failed to notify user', [
+            TelegramNotice::send((int) $user->telegram_id, $text, 'Markdown', [], $this->telegramToken);
+        } catch (\Throwable $e) {
+            Log::channel('payment')->warning('Telegram card payment notice unavailable', [
                 'user_id' => $user->id,
-                'error' => $e->getMessage()
+                'exception' => get_class($e),
             ]);
         }
     }

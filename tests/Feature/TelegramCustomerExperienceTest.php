@@ -423,13 +423,22 @@ class TelegramCustomerExperienceTest extends TestCase
         $this->assertNotContains('cancel_order_' . $order->trade_no, $this->callbacks());
     }
 
-    public function testTelegramCommandMenuIncludesCustomerShortcutsWithValidUniqueNames(): void
+    public function testTelegramCommandMenuOnlyOffersStartAndMainMenu(): void
     {
-        $commands = (new \App\Services\TelegramService())->discoverCommands(app_path('Plugins/Telegram/Commands'));
-        $names = array_column($commands, 'command');
-        foreach (['orders', 'services', 'support', 'cancel', 'bind'] as $name) $this->assertContains($name, $names);
-        $this->assertSame($names, array_values(array_unique($names)));
-        foreach ($names as $name) $this->assertMatchesRegularExpression('/^[a-z0-9_]{1,32}$/D', $name);
+        $commands = (new \App\Services\TelegramService())->menuCommands();
+        $this->assertSame(['start', 'menu'], array_column($commands, 'command'));
+    }
+
+    public function testShortcutsOutsideTheTelegramCommandMenuStillWorkWhenTyped(): void
+    {
+        $user = $this->makeUser(['telegram_id' => 7110]);
+        $order = $this->makeOrder($user);
+
+        $this->message($user, '/orders');
+        $this->assertContains('order_view_' . $order->trade_no, $this->callbacks());
+
+        $this->message($user, '/getlatesturl');
+        $this->assertStringContainsString('https://panel.example.com', $this->text());
     }
 
     public function testHtmlErrorsFallBackToReadableTextWithoutLosingButtons(): void

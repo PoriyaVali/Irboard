@@ -92,7 +92,8 @@ class TelegramBotService
         // Account links, credentials and receipts belong only in the owner's private chat.
         if (!isset($message['chat']['id'], $message['from']['id'])
             || ($message['chat']['type'] ?? 'private') !== 'private'
-            || (int) $message['chat']['id'] !== (int) $message['from']['id']) return;
+            || (int) $message['chat']['id'] !== (int) $message['from']['id']
+            || isset($message['pinned_message'])) return;
         $chatId = $message['chat']['id'];
         $text = trim($message['text'] ?? '');
         $text = preg_replace_callback('/^(\/[a-z_]+)(?:@[a-z0-9_]+)?(?=\s|$)/i', fn ($match) => strtolower($match[1]), $text);
@@ -385,13 +386,19 @@ class TelegramBotService
      */
     protected function handleCallback(array $callback): void
     {
-        if (!isset($callback['message']['chat']['id'], $callback['from']['id'], $callback['id'], $callback['data'])
+        if (!isset($callback['message']['chat']['id'], $callback['message']['message_id'], $callback['from']['id'], $callback['id'], $callback['data'])
             || ($callback['message']['chat']['type'] ?? 'private') !== 'private'
             || (int) $callback['message']['chat']['id'] !== (int) $callback['from']['id']) return;
         $chatId = $callback['message']['chat']['id'];
         $messageId = $callback['message']['message_id'];
         $data = $callback['data'];
         $telegramId = $callback['from']['id'];
+
+        if ($data === TelegramNotice::CALLBACK) {
+            $queued = TelegramNotice::acknowledge($this->token, (int) $chatId, (int) $messageId);
+            $this->answerCallback($callback['id'], $queued ? '' : 'این اعلان در حال حاضر قابل حذف نیست.');
+            return;
+        }
 
         $this->user = TelegramAccountBinding::userForChat($telegramId);
 
@@ -400,7 +407,8 @@ class TelegramBotService
             return;
         }
 
-        $this->menu = new TelegramMenu($this->user, $this->token, $callback['message']);
+        $external = Str::startsWith($data, ['card_', 'remind_admin_']);
+        $this->menu = new TelegramMenu($this->user, $this->token, $external ? null : $callback['message']);
 
         if ($this->user->banned) {
             $this->answerCallback($callback['id'], '⛔ حساب شما مسدود شده است.');
@@ -449,7 +457,7 @@ class TelegramBotService
         $action = Str::startsWith($data, ['buy_', 'pay_', 'charge_amount_', 'coupon_yes_', 'coupon_no_', 'cancel_order_'])
             || in_array($data, ['trial_activate', 'cred_reset_yes', 'ticket_send_now', 'transfer_commission', 'create_invite_code'], true);
         if ($action && !$this->menu->claimAction($data)) {
-            $this->answerCallback($callback['id'], 'این مرحله تغییر کرده است؛ از دکمه‌های فعلی استفاده کنید.');
+            $this->answerCallback($callback['id'], 'این مرحله تغییر کرده است؛ با /menu دوباره منو را باز کنید.');
             return;
         }
 
@@ -1001,18 +1009,22 @@ class TelegramBotService
             }
             return;
         }
+        if (!$keyboard) {
+            try {
+                TelegramNotice::send($chatId, $text, $parseMode, $inlineKeyboard ?? [], $this->token);
+            } catch (\Throwable $e) {
+                Log::warning('Telegram sendMessage unavailable', ['exception' => get_class($e)]);
+            }
+            return;
+        }
         $data = ['chat_id' => $chatId, 'text' => $text, 'disable_web_page_preview' => true];
         if ($parseMode) $data['parse_mode'] = $parseMode;
-        if ($keyboard) {
-            $data['reply_markup'] = json_encode([
-                'keyboard' => $keyboard,
-                'resize_keyboard' => true,
-                'is_persistent' => true,
-                'input_field_placeholder' => 'یک گزینه انتخاب کنید…',
-            ], JSON_UNESCAPED_UNICODE);
-        } elseif ($inlineKeyboard) {
-            $data['reply_markup'] = json_encode(['inline_keyboard' => $inlineKeyboard], JSON_UNESCAPED_UNICODE);
-        }
+        $data['reply_markup'] = json_encode([
+            'keyboard' => $keyboard,
+            'resize_keyboard' => true,
+            'is_persistent' => true,
+            'input_field_placeholder' => 'یک گزینه انتخاب کنید…',
+        ], JSON_UNESCAPED_UNICODE);
         try {
             $response = Http::timeout(15)->post($this->apiUrl . 'sendMessage', $data);
             if (!$response->json('ok') && $parseMode && $response->status() === 400
