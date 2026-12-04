@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use App\Models\Order;
 use App\Models\PaymentTrack;
+use App\Services\PaymentProxy;
 
 class ZibalPayment
 {
@@ -443,138 +444,29 @@ class ZibalPayment
     }
 
     /**
-     * Seconds one gateway call may take, its retry included. Checkout and the
-     * bank's return reach the panel through the Iran relay, which stops waiting
-     * after 25s; the old 30s proxy + 3x20s direct retries outlasted it.
+     * Seconds one gateway call may take, retries included: two full proxy tries
+     * (PaymentProxy::ATTEMPT_TIMEOUT). Checkout and the bank's return reach the
+     * panel through the Iran relay, which waits 25s for them.
      */
-    public const GATEWAY_BUDGET = 12;
+    public const GATEWAY_BUDGET = 18;
     private const CONNECT_TIMEOUT = 3;
-    private const PROXY_TIMEOUT = 9;
     private const DIRECT_TIMEOUT = 8;
 
     /**
      * Zibal's answer as an array ([] when there was none).
      *
-     * With the payment proxy switched on, Zibal is reached ONLY through it: the
-     * proxy is there so that Zibal sees the proxy's address and never this
-     * server's. A proxy that is down, not configured or answers with an error
-     * fails the call; it never falls back to a direct request. With the proxy
-     * off, Zibal is called directly.
+     * With the payment proxy switched on, Zibal is reached ONLY through it (see
+     * PaymentProxy): Zibal must see the Iran server, never this one. A proxy that
+     * cannot be reached fails the call; it never falls back to a direct request.
+     * With the proxy off, Zibal is called directly.
      */
     protected function callGateway(string $action, string $url, array $params): array
     {
         $deadline = microtime(true) + self::GATEWAY_BUDGET;
-        $proxy = $this->proxySettings();
+        $proxy = PaymentProxy::fromSettings($this->config['zibal_callback'] ?? null);
         return $proxy !== null
-            ? $this->sendViaProxy($action, $params, $proxy, $deadline)
+            ? $proxy->send($action, $params, $deadline)
             : $this->sendDirect($action, $url, $params, $deadline);
-    }
-
-    /** null when the payment proxy is off, else its URL and secret (either may be empty). */
-    protected function proxySettings(): ?array
-    {
-        $settings = \DB::table('v2_bot_settings')
-            ->whereIn('key', ['payment_proxy_enable', 'payment_proxy_url', 'payment_proxy_secret'])
-            ->pluck('value', 'key');
-
-        if ((string) ($settings['payment_proxy_enable'] ?? '') !== '1') {
-            return null;
-        }
-        return [
-            'url' => trim((string) ($settings['payment_proxy_url'] ?? '')),
-            'secret' => (string) ($settings['payment_proxy_secret'] ?? ''),
-        ];
-    }
-
-    /**
-     * ارسال درخواست از طریق proxy - و فقط از طریق آن.
-     * A connection failure or a server error from the proxy is tried once more
-     * while the budget allows; a 4xx is the proxy refusing (secret, action) and
-     * is not repeated.
-     */
-    protected function sendViaProxy(string $action, array $data, array $proxy, float $deadline): array
-    {
-        $missing = array_keys(array_filter([
-            'payment_proxy_url' => !preg_match('#\Ahttps?://#i', $proxy['url']),
-            'payment_proxy_secret' => $proxy['secret'] === '',
-        ]));
-        if ($missing) {
-            Log::channel('payment')->error('Payment proxy is on but its URL or secret is not set; Zibal was not contacted', [
-                'action' => $action, 'missing' => $missing,
-            ]);
-            return [];
-        }
-
-        $data['_action'] = $action;
-        $data['_secret'] = $proxy['secret'];
-        [$url, $options] = $this->proxyTarget($proxy['url']);
-
-        for ($attempt = 1; $attempt <= 2; $attempt++) {
-            $left = $deadline - microtime(true);
-            if ($left < 1 || ($attempt > 1 && $left < self::CONNECT_TIMEOUT)) {
-                break;
-            }
-            try {
-                $response = Http::withOptions($options)
-                    ->timeout((int) max(1, min(self::PROXY_TIMEOUT, floor($left))))
-                    ->post($url, $data);
-            } catch (\Illuminate\Http\Client\ConnectionException $e) {
-                Log::channel('payment')->warning('Payment proxy unreachable', ['action' => $action, 'attempt' => $attempt]);
-                continue;
-            } catch (\Exception $e) {
-                Log::channel('payment')->warning('Payment proxy request failed', [
-                    'action' => $action, 'attempt' => $attempt, 'exception' => get_class($e),
-                ]);
-                break;
-            }
-
-            $result = $response->json();
-            // Zibal's own answer always carries "result"; anything else is the proxy's.
-            if (is_array($result) && array_key_exists('result', $result)) {
-                return $result;
-            }
-            Log::channel('payment')->warning('Payment proxy answered without Zibal\'s reply', [
-                'action' => $action,
-                'attempt' => $attempt,
-                'status' => $response->status(),
-                'error' => is_array($result) && is_string($result['error'] ?? null) ? $result['error'] : null,
-            ]);
-            if ($response->clientError()) {
-                break;
-            }
-        }
-        return [];
-    }
-
-    /**
-     * Where to send the proxy request, and the HTTP options for it.
-     *
-     * The proxy is normally reached through the SSH tunnel: the documented URL
-     * https://127.0.0.1:19443/payment_proxy.php is the Iran server's own port
-     * 443, whose certificate names the site (drmobjay.com), never 127.0.0.1, so
-     * the TLS check failed on every request. For a loopback https URL the request
-     * still goes to 127.0.0.1 on that port, but SNI, Host and the certificate
-     * check use the host of the Zibal callback - the site that serves both
-     * zibal_transit.php and payment_proxy.php. The certificate is still verified.
-     */
-    protected function proxyTarget(string $proxyUrl): array
-    {
-        $options = ['connect_timeout' => self::CONNECT_TIMEOUT];
-        $parts = parse_url($proxyUrl);
-        $host = strtolower((string) ($parts['host'] ?? ''));
-        $site = strtolower((string) parse_url((string) ($this->config['zibal_callback'] ?? ''), PHP_URL_HOST));
-        if (strtolower((string) ($parts['scheme'] ?? '')) !== 'https'
-            || !in_array($host, ['127.0.0.1', 'localhost'], true)
-            || !preg_match('/\A[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+\z/', $site)
-            || filter_var($site, FILTER_VALIDATE_IP)) {
-            return [$proxyUrl, $options];
-        }
-
-        $port = (int) ($parts['port'] ?? 443);
-        $options['curl'] = [CURLOPT_RESOLVE => ["{$site}:{$port}:127.0.0.1"]];
-        $url = "https://{$site}:{$port}" . ($parts['path'] ?? '/')
-            . (isset($parts['query']) ? '?' . $parts['query'] : '');
-        return [$url, $options];
     }
 
     /** Zibal directly (proxy off); a failed connection is tried once more while the budget allows. */

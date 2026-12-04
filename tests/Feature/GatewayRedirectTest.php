@@ -28,7 +28,7 @@ class GatewayRedirectTest extends TestCase
     {
         parent::setUp();
         $this->setUpPanel();
-        config(['app.key' => 'base64:' . base64_encode(str_repeat('g', 32))]);
+        config(['app.key' => 'base64:' . base64_encode(str_repeat('g', 32)), 'mirror.sync_secret' => '']);
         $this->paymentId = DB::table('v2_payment')->insertGetId([
             'uuid' => md5('zibal'), 'payment' => 'ZibalPayment', 'name' => 'Zibal',
             'config' => json_encode(['zibal_merchant' => 'merchant-x', 'zibal_callback' => 'https://relay.example/zibal_transit.php']),
@@ -153,7 +153,9 @@ class GatewayRedirectTest extends TestCase
 
         // Zibal would have seen this server's address; the payment fails instead.
         $this->assertFalse($this->payOnce());
-        $this->assertSame(['proxy.example', 'proxy.example'], array_column($seen->getArrayCopy(), 'host'));
+        $hosts = array_column($seen->getArrayCopy(), 'host');
+        $this->assertGreaterThanOrEqual(2, count($hosts));
+        $this->assertSame(['proxy.example'], array_values(array_unique($hosts)));
     }
 
     public function testAProxyThatFailsOnceIsTriedAgainBeforeGivingUp(): void
@@ -176,22 +178,60 @@ class GatewayRedirectTest extends TestCase
         $this->assertNotContains('gateway.zibal.ir', array_column($seen->getArrayCopy(), 'host'));
     }
 
-    public function testAProxyThatRefusesTheSecretIsNotRepeatedAndZibalIsNotContacted(): void
+    public function testARefusedKeyIsFollowedByTheNextKeyAndNeverByZibal(): void
     {
         $this->proxyOn('wrong-secret');
         $seen = $this->fakeHosts(fn () => Http::response(['error' => 'Forbidden'], 403));
 
         $this->assertFalse($this->payOnce());
-        $this->assertSame(['proxy.example'], array_column($seen->getArrayCopy(), 'host'));
+        $this->assertSame(['proxy.example', 'proxy.example'], array_column($seen->getArrayCopy(), 'host'));
+        // The typed key, then the key drmobjay accepted before keys were derived.
+        $this->assertSame(['wrong-secret', 'DrMobj_Proxy_Secret_2026_XyZ'],
+            array_map(fn ($r) => $r['body']['_secret'], $seen->getArrayCopy()));
     }
 
-    public function testTheProxySwitchedOnWithoutASecretSendsNothingAnywhere(): void
+    public function testWithNothingTypedTheKeyAndTheTunnelAreWorkedOutWithoutTheAdmin(): void
     {
-        $this->proxyOn('');
-        $seen = $this->fakeHosts(fn () => Http::response(['result' => 100, 'trackId' => 1], 200));
+        config(['mirror.sync_secret' => 'shared-mirror-secret']);
+        $this->settings(['payment_proxy_enable' => '1']);
+        $seen = $this->fakeHosts(fn () => Http::response(['result' => 100, 'trackId' => 82], 200));
 
-        $this->assertFalse($this->payOnce());
-        $this->assertCount(0, $seen);
+        $this->assertSame('https://gateway.zibal.ir/start/82', $this->payOnce()['data']);
+        // The drmobjay setup's tunnel, checked as the callback's site.
+        $this->assertSame('https://relay.example:19443/payment_proxy.php', $seen[0]['url']);
+        // Derived on both servers from the mirror secret they already share.
+        $this->assertSame(hash_hmac('sha256', 'drmobjay-payment-proxy-v1', 'shared-mirror-secret'), $seen[0]['body']['_secret']);
+    }
+
+    public function testATunnelThatIsDownFallsBackToThePublicAddressNotToZibal(): void
+    {
+        $this->settings(['payment_proxy_enable' => '1', 'payment_proxy_url' => 'https://127.0.0.1:19443/payment_proxy.php']);
+        $seen = $this->fakeHosts(function ($request, $n) {
+            if ($n === 1) {
+                throw new ConnectionException('tunnel down');
+            }
+            return Http::response(['result' => 100, 'trackId' => 83], 200);
+        });
+
+        $this->assertSame('https://gateway.zibal.ir/start/83', $this->payOnce()['data']);
+        $this->assertSame(['https://relay.example:19443/payment_proxy.php', 'https://relay.example/payment_proxy.php'],
+            array_column($seen->getArrayCopy(), 'url'));
+    }
+
+    public function testTheKeyThatWasAcceptedIsOfferedFirstNextTime(): void
+    {
+        config(['mirror.sync_secret' => 'not-yet-on-the-relay']);
+        $this->settings(['payment_proxy_enable' => '1']);
+        $seen = $this->fakeHosts(fn ($request) => $request->data()['_secret'] === 'DrMobj_Proxy_Secret_2026_XyZ'
+            ? Http::response(['result' => 100, 'trackId' => 84], 200)
+            : Http::response(['error' => 'Forbidden'], 403));
+
+        $this->payOnce();
+        $this->payOnce();
+
+        $offered = array_map(fn ($r) => $r['body']['_secret'], $seen->getArrayCopy());
+        $this->assertCount(3, $offered, 'second payment: one request, with the key that worked');
+        $this->assertSame('DrMobj_Proxy_Secret_2026_XyZ', $offered[2]);
     }
 
     public function testTheTunnelUrlIsReachedOnLoopbackButItsCertificateIsCheckedAsTheSite(): void
