@@ -1,5 +1,64 @@
 # AI work log and handoff
 
+## Active handoff - 2026-12-04 - Claude - pay button to bank page faster; return accepts 201
+
+Owner asked: review the payment page, the redirect to the gateway and the return,
+fix what is wrong so the buyer reaches the bank as fast as possible, in Irboard and
+in drmobjay. Branch claude/payment-redirect-speed from main fecb415. No Codex work
+in these files since main; nothing of theirs replaced.
+
+Causes found: checkout and the bank's return reach the panel through the drmobjay
+relay, which waits 15s for the answer; ZibalPayment could spend 30s on the proxy and
+3x20s on direct retries, so a slow gateway turned into "outcome unknown" on the site.
+The transit link put raw base64 in the query (a "+" reached $_GET as a space, the
+link broke for some gateways) and appended "?url=" even when the transit URL already
+had a query. The bot's pay link came back as success with no URL when pay() returned
+false. A Zibal verify that had already succeeded (201, e.g. after a lost answer) was
+refused. The return page's bot-name lookup used file_get_contents with no timeout.
+
+Files (Claude):
+- app/Payments/ZibalPayment.php: callGateway() shared by request/verify/inquiry/
+  recovery verify; one 12s budget (GATEWAY_BUDGET) for proxy (connect 3s, at most 6s)
+  plus direct (at most 8s, a second direct try only after a connection failure and
+  only while 3s+ remain). The proxy answer is used only when it is a successful JSON
+  array (an HTML 502 from the proxy host falls back to direct). Proxy settings read
+  in one query; proxy failure logs the exception class, not the message. notify()
+  accepts result 201 only when Zibal names orderId and amount; the existing orderId,
+  amount and PaymentTrack checks still decide.
+- app/Services/PaymentRedirect.php (new): forGateway() wraps an http(s) gateway link
+  in the transit page when payment_transit_enable is 1 and payment_transit_url is
+  http(s): rawurlencode(base64), "&" when the transit URL has a query. Still decodes
+  on the current transit.php (standard and url-safe alphabets).
+- app/Http/Controllers/V1/User/OrderController.php (checkout) and
+  app/Services/Telegram/TelegramOrderService.php (getPaymentLink) use it; the bot
+  answers "درگاه پرداخت پاسخ نداد..." when pay() fails or gives no URL.
+- app/Http/Controllers/V1/Guest/PaymentController.php: getTelegramBotUsername uses
+  the configured name when valid, else getMe with Http::timeout(3), cached 1h.
+- tests/Feature/GatewayRedirectTest.php (new, 9 tests; 5 fail on the old code).
+
+drmobjay companion (branch claude/payment-redirect-speed there, Claude):
+public/transit.php leaves from <head> with location.replace (no 1.5s timer, no second
+timed navigation that restarted a slow bank page; noscript meta refresh for no-JS);
+PanelWriteRelay waits 25s (was 15) for checkout and payment notify only, connect
+timeout unchanged at 3s. Tests: tests/Unit/TransitPageTest.php, one new test in
+tests/Feature/SafeWriteRelayTest.php. Chromium check of transit.php served by php -S:
+old page reached the (intercepted) gateway after 1514ms, new after 12ms; Referer
+(origin only), history length, disallowed-host-goes-home and no-JS all unchanged.
+
+Validation (Linux, PHP 8.3.6, sqlite :memory:, local Redis, CI-style .env): money/
+Telegram gate plus GatewayRedirectTest and AccessAndPaymentFixesTest PASS 283 tests/
+1921 assertions with --fail-on-warning --fail-on-risky; StaffScope/DeviceBan/
+UserNetwork PASS 16. Full suite: 652 tests, only the 5 known GoogleAuthTest errors.
+(An earlier run showed 12 errors: Redis was not running; all passed once it was.)
+php -l and git diff --check PASS. NOT run: a real Zibal request/verify, the live
+payment proxy, the live relay or a real bank page. Whether Zibal's 201 answer carries
+orderId was not confirmed live; without it the code refuses as before. No migration,
+no settings change. Not merged or deployed.
+
+Noted, not changed: drmobjay public/payment_proxy.php keeps its secret in the
+repository; zibal_transit.php's Referer check is loose. The site checkout bundle
+tests data===true / totalAmount===0 before the URL branch (harmless today).
+
 ## Active handoff - 2026-12-04 - Claude - PR59 Telegram bot follow-up (on top of Codex)
 
 Owner asked Claude to finish draft PR59 (branch fix/telegram-bot-debug, base main

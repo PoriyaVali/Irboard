@@ -1,0 +1,206 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\PaymentTrack;
+use App\Payments\ZibalPayment;
+use App\Services\PaymentRedirect;
+use App\Services\Telegram\TelegramOrderService;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Tests\Feature\Concerns\PanelFixtures;
+use Tests\TestCase;
+
+/**
+ * From the pay button to the bank page and back: the transit link, how long the
+ * panel may wait on Zibal (the Iran relay stops waiting after 15s), and the bot.
+ */
+class GatewayRedirectTest extends TestCase
+{
+    use PanelFixtures;
+
+    private int $paymentId;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->setUpPanel();
+        config(['app.key' => 'base64:' . base64_encode(str_repeat('g', 32))]);
+        $this->paymentId = DB::table('v2_payment')->insertGetId([
+            'uuid' => md5('zibal'), 'payment' => 'ZibalPayment', 'name' => 'Zibal',
+            'config' => json_encode(['zibal_merchant' => 'merchant-x', 'zibal_callback' => 'https://relay.example/zibal_transit.php']),
+            'enable' => 1, 'created_at' => time(), 'updated_at' => time(),
+        ]);
+    }
+
+    private function settings(array $values): void
+    {
+        foreach ($values as $key => $value) {
+            DB::table('v2_bot_settings')->insert(['key' => $key, 'value' => $value]);
+        }
+    }
+
+    private function auth($user): array
+    {
+        $token = 'gateway-test-' . bin2hex(random_bytes(16));
+        Cache::put($token, $user->only(['id', 'email', 'is_admin', 'is_staff']), 3600);
+        return ['authorization' => $token];
+    }
+
+    /** What the transit page reads from its query string, decoded the way PHP fills $_GET. */
+    private function transitTarget(string $link): string
+    {
+        parse_str((string) parse_url($link, PHP_URL_QUERY), $query);
+        return (string) base64_decode(strtr($query['url'] ?? '', '-_', '+/'));
+    }
+
+    public function testCheckoutSendsTheBankLinkThroughTheTransitPage(): void
+    {
+        $this->settings(['payment_transit_enable' => '1', 'payment_transit_url' => 'https://relay.example/transit.php/']);
+        Http::fake(['gateway.zibal.ir/*' => Http::response(['result' => 100, 'trackId' => 3714502981], 200)]);
+        $user = $this->makeUser();
+        $order = $this->makeOrder($user);
+
+        $link = $this->withHeaders($this->auth($user))->postJson('/api/v1/user/order/checkout', [
+            'trade_no' => $order->trade_no, 'method' => $this->paymentId, 'source' => 'app',
+        ])->assertOk()->json('data');
+
+        $this->assertStringStartsWith('https://relay.example/transit.php?url=', $link);
+        $this->assertSame('https://gateway.zibal.ir/start/3714502981', $this->transitTarget($link));
+        $this->assertSame('app', $order->fresh()->source);
+    }
+
+    public function testWithTheTransitPageOffTheBankLinkIsReturnedAsIs(): void
+    {
+        $this->settings(['payment_transit_enable' => '0', 'payment_transit_url' => 'https://relay.example/transit.php']);
+        Http::fake(['gateway.zibal.ir/*' => Http::response(['result' => 100, 'trackId' => 42], 200)]);
+        $user = $this->makeUser();
+        $order = $this->makeOrder($user);
+
+        $this->withHeaders($this->auth($user))->postJson('/api/v1/user/order/checkout', [
+            'trade_no' => $order->trade_no, 'method' => $this->paymentId,
+        ])->assertOk()->assertJson(['type' => 1, 'data' => 'https://gateway.zibal.ir/start/42']);
+    }
+
+    public function testAPlusInTheEncodedLinkSurvivesTheQueryStringAndAnExistingQueryIsKept(): void
+    {
+        $this->settings(['payment_transit_enable' => '1', 'payment_transit_url' => 'https://relay.example/t.php?lang=fa']);
+        // Bytes whose base64 contains "+" and "/": a bare "+" reached the page as a space.
+        $gateway = 'https://pay.zarinpal.com/pg/StartPay/A>?~>';
+        $this->assertStringContainsString('+', base64_encode($gateway));
+
+        $link = PaymentRedirect::forGateway($gateway);
+
+        $this->assertStringStartsWith('https://relay.example/t.php?lang=fa&url=', $link);
+        $this->assertSame($gateway, $this->transitTarget($link));
+    }
+
+    public function testAnUnreachableProxyFallsBackToZibalWithinTheRelaysWait(): void
+    {
+        $this->settings(['payment_proxy_enable' => '1', 'payment_proxy_url' => 'https://proxy.example/payment_proxy.php',
+            'payment_proxy_secret' => 'proxy-secret']);
+        $seen = [];
+        Http::fake(function ($request, $options) use (&$seen) {
+            $seen[] = [parse_url($request->url(), PHP_URL_HOST), $options['timeout'] ?? null, $options['connect_timeout'] ?? null];
+            if (str_contains($request->url(), 'proxy.example')) {
+                throw new ConnectionException('proxy down');
+            }
+            return Http::response(['result' => 100, 'trackId' => 77], 200);
+        });
+        $user = $this->makeUser();
+        $order = $this->makeOrder($user);
+
+        $result = (new ZibalPayment(['zibal_merchant' => 'merchant-x', 'zibal_callback' => 'https://relay.example/z']))
+            ->pay(['trade_no' => $order->trade_no, 'id' => $order->id, 'total_amount' => 100000, 'user_id' => $user->id]);
+
+        $this->assertSame('https://gateway.zibal.ir/start/77', $result['data']);
+        $this->assertSame(['proxy.example', 'gateway.zibal.ir'], array_column($seen, 0));
+        foreach ($seen as [, $timeout, $connect]) {
+            $this->assertSame(3, $connect);
+            $this->assertLessThanOrEqual(8, $timeout);
+        }
+        $this->assertLessThan(15, array_sum(array_column($seen, 1)), 'proxy and direct together stay under the relay wait');
+    }
+
+    public function testAnHtmlErrorPageFromTheProxyIsNotTakenAsZibalsAnswer(): void
+    {
+        $this->settings(['payment_proxy_enable' => '1', 'payment_proxy_url' => 'https://proxy.example/payment_proxy.php',
+            'payment_proxy_secret' => 'proxy-secret']);
+        Http::fake([
+            'proxy.example/*' => Http::response('<html>502 Bad Gateway</html>', 200),
+            'gateway.zibal.ir/*' => Http::response(['result' => 100, 'trackId' => 78], 200),
+        ]);
+        $user = $this->makeUser();
+        $order = $this->makeOrder($user);
+
+        $result = (new ZibalPayment(['zibal_merchant' => 'merchant-x', 'zibal_callback' => 'https://relay.example/z']))
+            ->pay(['trade_no' => $order->trade_no, 'id' => $order->id, 'total_amount' => 100000, 'user_id' => $user->id]);
+
+        $this->assertSame('https://gateway.zibal.ir/start/78', $result['data']);
+    }
+
+    public function testZibalDownTwiceEndsInAFailureNotAHang(): void
+    {
+        $calls = 0;
+        Http::fake(function () use (&$calls) {
+            $calls++;
+            throw new ConnectionException('zibal down');
+        });
+        $user = $this->makeUser();
+        $order = $this->makeOrder($user);
+
+        $result = (new ZibalPayment(['zibal_merchant' => 'merchant-x', 'zibal_callback' => 'https://relay.example/z']))
+            ->pay(['trade_no' => $order->trade_no, 'id' => $order->id, 'total_amount' => 100000, 'user_id' => $user->id]);
+
+        $this->assertFalse($result);
+        $this->assertSame(2, $calls);
+    }
+
+    public function testTheReturnAcceptsAPaymentVerifiedByAnEarlierAttemptOnlyForThisOrder(): void
+    {
+        $user = $this->makeUser();
+        $order = $this->makeOrder($user, ['total_amount' => 50000]);
+        PaymentTrack::store('9001', $order->id, $user->id, 50000, 'zibal', $order->trade_no);
+        $zibal = new ZibalPayment(['zibal_merchant' => 'merchant-x', 'zibal_callback' => 'https://relay.example/z']);
+
+        Http::fake(['gateway.zibal.ir/*' => Http::sequence()
+            ->push(['result' => 201, 'amount' => 500000], 200)
+            ->push(['result' => 201, 'amount' => 500000, 'orderId' => $order->trade_no], 200)]);
+
+        // Without the order named in the answer, "already verified" proves nothing.
+        $this->assertFalse($zibal->notify(['trackId' => '9001', 'orderId' => $order->trade_no, 'success' => '1']));
+
+        $result = $zibal->notify(['trackId' => '9001', 'orderId' => $order->trade_no, 'success' => '1']);
+
+        $this->assertSame($order->trade_no, $result['trade_no']);
+        $this->assertTrue(PaymentTrack::isUsed('9001'));
+    }
+
+    public function testTheBotSaysTheGatewayDidNotAnswerInsteadOfOfferingAnEmptyPayButton(): void
+    {
+        Http::fake(['gateway.zibal.ir/*' => Http::response(['result' => 102, 'message' => 'merchant not found'], 200)]);
+        $user = $this->makeUser(['telegram_id' => 501]);
+        $order = $this->makeOrder($user);
+
+        $result = (new TelegramOrderService($user))->getPaymentLink($order->trade_no, $this->paymentId);
+
+        // (The old code read $result['data'] on false: production went on with no link.)
+        $this->assertFalse($result['success']);
+        $this->assertSame('درگاه پرداخت پاسخ نداد. چند لحظه بعد دوباره تلاش کنید.', $result['message']);
+    }
+
+    public function testTheBotPayButtonUsesTheTransitPageToo(): void
+    {
+        $this->settings(['payment_transit_enable' => '1', 'payment_transit_url' => 'https://relay.example/transit.php']);
+        Http::fake(['gateway.zibal.ir/*' => Http::response(['result' => 100, 'trackId' => 555], 200)]);
+        $user = $this->makeUser(['telegram_id' => 502]);
+        $order = $this->makeOrder($user);
+
+        $result = (new TelegramOrderService($user))->getPaymentLink($order->trade_no, $this->paymentId);
+
+        $this->assertTrue($result['success']);
+        $this->assertSame('https://gateway.zibal.ir/start/555', $this->transitTarget($result['data']));
+    }
+}

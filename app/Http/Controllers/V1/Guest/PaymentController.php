@@ -432,19 +432,22 @@ h1{color:' . $color . ';margin-bottom:10px}
 
     private function getTelegramBotUsername()
     {
-        $token = config('v2board.telegram_bot_token');
-        if (!$token) return config('v2board.telegram_bot_username', 'bot');
-        
+        // The bank's return page waits for this: use the configured name first, and
+        // never wait more than 3s for Telegram (file_get_contents had no limit).
+        $configured = ltrim(trim((string) config('v2board.telegram_bot_username')), '@');
+        if (preg_match('/\A[A-Za-z0-9_]{5,32}\z/', $configured)) return $configured;
+        $token = (string) config('v2board.telegram_bot_token');
+        if ($token === '') return 'bot';
+
         try {
-            $cacheKey = 'telegram_bot_username';
-            $username = \Illuminate\Support\Facades\Cache::remember($cacheKey, 3600, function() use ($token) {
-                $response = @file_get_contents("https://api.telegram.org/bot{$token}/getMe");
-                $data = json_decode($response, true);
-                return $data['result']['username'] ?? config('v2board.telegram_bot_username', 'bot');
+            $username = Cache::remember('telegram_bot_username', 3600, function () use ($token) {
+                $name = \Illuminate\Support\Facades\Http::timeout(3)
+                    ->get("https://api.telegram.org/bot{$token}/getMe")->json('result.username');
+                return is_string($name) && preg_match('/\A[A-Za-z0-9_]{5,32}\z/', $name) ? $name : null;
             });
-            return $username;
-        } catch (\Exception $e) {
-            return config('v2board.telegram_bot_username', 'bot');
+            return $username ?: 'bot';
+        } catch (\Throwable $e) {
+            return 'bot';
         }
     }
 

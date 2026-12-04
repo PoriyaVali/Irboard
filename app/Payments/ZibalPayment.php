@@ -48,18 +48,7 @@ class ZibalPayment
         ];
 
         try {
-            // تلاش برای ارسال از طریق proxy
-            $proxyResult = $this->sendViaProxy('zibal_request', $params);
-            $result = null;
-            
-            if ($proxyResult['use_proxy']) {
-                $result = $proxyResult['result'];
-            } else {
-                $response = Http::retry(3, 100)
-                    ->timeout(20)
-                    ->post('https://gateway.zibal.ir/v1/request', $params);
-                $result = $response->json();
-            }
+            $result = $this->callGateway('zibal_request', 'https://gateway.zibal.ir/v1/request', $params);
 
             Log::channel('payment')->info('Zibal payment request:', $this->filterLogData($params));
             Log::channel('payment')->info('Zibal payment response:', $this->filterLogData($result));
@@ -233,19 +222,15 @@ class ZibalPayment
                 'trackId' => $params['trackId']
             ];
             
-            $proxyResult = $this->sendViaProxy('zibal_verify', $verifyParams);
-            
-            if ($proxyResult['use_proxy']) {
-                $result = $proxyResult['result'];
-            } else {
-                $response = Http::retry(3, 100)
-                    ->timeout(20)
-                    ->post('https://gateway.zibal.ir/v1/verify', $verifyParams);
-                $result = $response->json();
-            }
+            $result = $this->callGateway('zibal_verify', 'https://gateway.zibal.ir/v1/verify', $verifyParams);
             Log::channel('payment')->info('Zibal verify response', $this->filterLogData($result));
 
-            if (($result['result'] ?? 0) !== 100) {
+            // 201 = this trackId was verified already: an earlier attempt (the proxy,
+            // or a timed-out try) reached Zibal but its answer was lost. Accepted only
+            // when the gateway names this order, and the amount check below still applies.
+            $code = $result['result'] ?? 0;
+            $verifiedBefore = $code === 201 && isset($result['orderId'], $result['amount']);
+            if ($code !== 100 && !$verifiedBefore) {
                 Log::channel('payment')->error('Verify failed: Invalid result code', [
                     'result_code' => $result['result'] ?? null
                 ]);
@@ -325,16 +310,7 @@ class ZibalPayment
                 'trackId' => $trackId
             ];
             
-            $proxyResult = $this->sendViaProxy('zibal_inquiry', $inquiryParams);
-            
-            if ($proxyResult['use_proxy']) {
-                $result = $proxyResult['result'];
-            } else {
-                $response = Http::retry(3, 100)
-                    ->timeout(20)
-                    ->post('https://gateway.zibal.ir/v1/inquiry', $inquiryParams);
-                $result = $response->json();
-            }
+            $result = $this->callGateway('zibal_inquiry', 'https://gateway.zibal.ir/v1/inquiry', $inquiryParams);
             Log::channel('payment')->info('Zibal inquiry response', $this->filterLogData($result));
 
             if (($result['result'] ?? 0) === 100) {
@@ -378,16 +354,7 @@ class ZibalPayment
                 'trackId' => $trackId
             ];
 
-            $proxyResult = $this->sendViaProxy('zibal_verify', $verifyParams);
-
-            if ($proxyResult['use_proxy']) {
-                $result = $proxyResult['result'];
-            } else {
-                $response = Http::retry(3, 100)
-                    ->timeout(20)
-                    ->post('https://gateway.zibal.ir/v1/verify', $verifyParams);
-                $result = $response->json();
-            }
+            $result = $this->callGateway('zibal_verify', 'https://gateway.zibal.ir/v1/verify', $verifyParams);
 
             Log::channel('payment')->info('Zibal verify response (recovery)', $this->filterLogData($result));
 
@@ -476,37 +443,85 @@ class ZibalPayment
     }
 
     /**
+     * Seconds one gateway call (proxy and direct together) may take. Checkout and
+     * the bank's return reach the panel through the Iran relay, which waits 15s
+     * for the answer; the old 30s proxy + 3x20s direct retries outlasted it, so
+     * the user got "outcome unknown" instead of the bank page.
+     */
+    public const GATEWAY_BUDGET = 12;
+    private const CONNECT_TIMEOUT = 3;
+    private const PROXY_TIMEOUT = 6;
+    private const DIRECT_TIMEOUT = 8;
+
+    /**
+     * Zibal's answer as an array ([] when there was none). Through the payment
+     * proxy when it is set up and answers, else directly; a direct attempt that
+     * failed to connect is tried once more while the budget allows.
+     */
+    protected function callGateway(string $action, string $url, array $params): array
+    {
+        $deadline = microtime(true) + self::GATEWAY_BUDGET;
+        $proxy = $this->sendViaProxy($action, $params, $deadline);
+        if ($proxy['use_proxy']) {
+            return $proxy['result'];
+        }
+
+        for ($attempt = 1; $attempt <= 2; $attempt++) {
+            $left = $deadline - microtime(true);
+            if ($left < 1 || ($attempt > 1 && $left < self::CONNECT_TIMEOUT)) {
+                break;
+            }
+            try {
+                $response = Http::withOptions(['connect_timeout' => self::CONNECT_TIMEOUT])
+                    ->timeout((int) max(1, min(self::DIRECT_TIMEOUT, floor($left))))
+                    ->post($url, $params);
+                $result = $response->json();
+                return is_array($result) ? $result : [];
+            } catch (\Illuminate\Http\Client\ConnectionException $e) {
+                Log::channel('payment')->warning('Zibal unreachable', ['action' => $action, 'attempt' => $attempt]);
+            }
+        }
+        return [];
+    }
+
+    /**
      * ارسال درخواست از طریق proxy
      */
-    protected function sendViaProxy(string $action, array $data): array
+    protected function sendViaProxy(string $action, array $data, ?float $deadline = null): array
     {
-        $proxyEnable = \DB::table('v2_bot_settings')->where('key', 'payment_proxy_enable')->value('value');
-        
-        if ($proxyEnable !== '1') {
+        $settings = \DB::table('v2_bot_settings')
+            ->whereIn('key', ['payment_proxy_enable', 'payment_proxy_url', 'payment_proxy_secret'])
+            ->pluck('value', 'key');
+
+        if ((string) ($settings['payment_proxy_enable'] ?? '') !== '1') {
             return ['use_proxy' => false];
         }
-        
-        $proxyUrl = \DB::table('v2_bot_settings')->where('key', 'payment_proxy_url')->value('value');
-        $proxySecret = \DB::table('v2_bot_settings')->where('key', 'payment_proxy_secret')->value('value');
-        
+
+        $proxyUrl = $settings['payment_proxy_url'] ?? null;
+        $proxySecret = $settings['payment_proxy_secret'] ?? null;
+
         if (empty($proxyUrl) || empty($proxySecret)) {
             return ['use_proxy' => false];
         }
-        
+
         $data['_action'] = $action;
         $data['_secret'] = $proxySecret;
-        
+        $left = ($deadline ?? microtime(true) + self::GATEWAY_BUDGET) - microtime(true);
+
         try {
-            $response = \Illuminate\Support\Facades\Http::timeout(30)
+            $response = Http::withOptions(['connect_timeout' => self::CONNECT_TIMEOUT])
+                ->timeout((int) max(1, min(self::PROXY_TIMEOUT, floor($left))))
                 ->post($proxyUrl, $data);
-            
-            if ($response->successful()) {
-                return ['use_proxy' => true, 'result' => $response->json()];
+            $result = $response->json();
+            // Only a JSON answer is Zibal's; an HTML error page from the proxy host falls back.
+            if ($response->successful() && is_array($result)) {
+                return ['use_proxy' => true, 'result' => $result];
             }
+            Log::channel('payment')->warning('Proxy answer unusable', ['action' => $action, 'status' => $response->status()]);
         } catch (\Exception $e) {
-            \Log::channel('payment')->error('Proxy request failed', ['error' => $e->getMessage()]);
+            Log::channel('payment')->warning('Proxy request failed', ['action' => $action, 'exception' => get_class($e)]);
         }
-        
+
         return ['use_proxy' => false];
     }
 
