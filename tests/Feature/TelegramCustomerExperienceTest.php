@@ -6,6 +6,7 @@ use App\Http\Controllers\V1\Guest\TelegramBotController;
 use App\Models\BotChannel;
 use App\Models\BotText;
 use App\Models\CardPayment;
+use App\Models\InviteCode;
 use App\Models\Order;
 use App\Models\Ticket;
 use App\Models\TicketMessage;
@@ -23,6 +24,7 @@ class TelegramCustomerExperienceTest extends TestCase
 
     private array $sent = [];
     private string $membership = 'member';
+    private ?int $membershipError = null;
 
     protected function setUp(): void
     {
@@ -41,6 +43,12 @@ class TelegramCustomerExperienceTest extends TestCase
         Http::fake(function (SentRequest $request) {
             $this->sent[] = $request;
             if (str_contains($request->url(), '/getChatMember')) {
+                if ($this->membershipError === 0) {
+                    throw new \Illuminate\Http\Client\ConnectionException('Telegram timed out');
+                }
+                if ($this->membershipError !== null) {
+                    return Http::response(['ok' => false], $this->membershipError);
+                }
                 return Http::response(['ok' => true, 'result' => ['status' => $this->membership]]);
             }
             return Http::response(['ok' => true, 'result' => ['message_id' => 10]]);
@@ -135,6 +143,78 @@ class TelegramCustomerExperienceTest extends TestCase
         $this->assertStringContainsString('میز کار', $this->text());
         $acks = array_filter($this->sent, fn ($r) => str_ends_with($r->url(), '/answerCallbackQuery'));
         $this->assertCount(1, $acks);
+    }
+
+    public function testTheJoinCheckRetainsAnInviteAndCountsItOnlyOnce(): void
+    {
+        BotChannel::create(['channel_id' => '@test', 'title' => 'کانال', 'status' => true]);
+        $inviter = $this->makeUser();
+        $code = InviteCode::query()->forceCreate(['user_id' => $inviter->id, 'code' => 'JOIN2026', 'status' => 0]);
+        $user = $this->makeUser(['telegram_id' => 7101]);
+
+        $this->membership = 'left';
+        $this->message($user, '/start@IrboardBot invite_JOIN2026');
+        $this->assertNull($user->fresh()->invite_user_id);
+        $this->tap($user, 'check_join');
+        $this->assertNull($user->fresh()->invite_user_id);
+        $this->assertSame(0, (int) $code->fresh()->pv);
+
+        $this->membership = 'member';
+        $this->tap($user, 'check_join');
+        $this->assertStringContainsString('JOIN2026', $this->text());
+        $this->assertStringContainsString('میز کار', $this->text());
+        $this->tap($user, 'check_join');
+        $this->assertSame($inviter->id, (int) $user->fresh()->invite_user_id);
+        $this->assertSame(1, (int) $code->fresh()->pv);
+    }
+
+    public function testStartAfterJoiningRetainsALegacyReferral(): void
+    {
+        BotChannel::create(['channel_id' => '@test', 'title' => 'کانال', 'status' => true]);
+        $inviter = $this->makeUser(['bot_ref_code' => 'LEGACY']);
+        $user = $this->makeUser(['telegram_id' => 7102]);
+
+        $this->membership = 'left';
+        $this->message($user, '/start ref_LEGACY');
+        $this->assertNull($user->fresh()->invite_user_id);
+
+        $this->membership = 'member';
+        $this->message($user, '/start');
+        $this->assertSame($inviter->id, (int) $user->fresh()->invite_user_id);
+    }
+
+    public function testJoiningDoesNotReplayAnAccountBindingLink(): void
+    {
+        BotChannel::create(['channel_id' => '@test', 'title' => 'کانال', 'status' => true]);
+        $target = $this->makeUser();
+        $user = $this->makeUser(['telegram_id' => 7103]);
+
+        $this->membership = 'left';
+        $this->message($user, '/start bind_' . $target->token);
+        $this->membership = 'member';
+        $this->tap($user, 'check_join');
+
+        $this->assertNull($target->fresh()->telegram_id);
+    }
+
+    public function testMembershipOutagesOfferARetryAndKeepPurchasesBlocked(): void
+    {
+        BotChannel::create(['channel_id' => '@test', 'title' => 'کانال', 'status' => true]);
+        $user = $this->makeUser(['telegram_id' => 7104]);
+        $plan = $this->makePlan();
+
+        foreach ([429, 0] as $error) {
+            $this->membershipError = $error;
+            $this->tap($user, 'buy_' . $plan->id . '_month');
+            $this->assertSame(0, Order::count());
+            $this->assertStringContainsString('فعلاً ممکن نیست', $this->text());
+            $this->assertContains('check_join', $this->callbacks());
+            $this->assertStringNotContainsString('ابتدا در کانال', $this->text());
+        }
+
+        $this->membershipError = null;
+        $this->tap($user, 'check_join');
+        $this->assertStringContainsString('میز کار', $this->text());
     }
 
     public function testBannedUsersAndGroupChatsCannotUseOldPurchaseButtons(): void

@@ -24,6 +24,7 @@ class TelegramBotFixesTest extends TestCase
     {
         parent::setUp();
         $this->setUpPanel();
+        $this->createInstallTables(['v2_bot_texts']);
         config(['v2board.telegram_bot_token' => 'test-token']);
         Http::fake(['*' => Http::response(['ok' => true, 'result' => ['message_id' => 1]], 200)]);
     }
@@ -243,11 +244,75 @@ class TelegramBotFixesTest extends TestCase
     {
         $admin = $this->makeUser(['is_admin' => 1]);
         $this->message(123, '/start bind_' . $admin->token);
+        $this->message(123, '/START@IrboardBot bind_' . $admin->token);
         $this->assertNull($admin->fresh()->telegram_id);
 
         $user = $this->makeUser();
         $this->message(124, '/start bind_' . $user->token);
         $this->assertSame(124, (int)$user->fresh()->telegram_id);
+        $this->assertSame([$user->id], User::where('telegram_id', 124)->pluck('id')->all());
+    }
+
+    public function testBindingCommandsReplaceTheGeneratedAccountAndShowTheWebsiteAccount()
+    {
+        foreach (['/bind' => 130, '/rebind' => 131] as $command => $chatId) {
+            $website = $this->makeUser(['balance' => 123456]);
+            $this->message($chatId, '/start');
+            $generated = User::where('telegram_id', $chatId)->firstOrFail();
+            $this->message($chatId, $command . ' https://panel.example/subscribe?token=' . $website->token);
+
+            $this->assertNull($generated->fresh()->telegram_id);
+            $this->assertSame([$website->id], User::where('telegram_id', $chatId)->pluck('id')->all());
+            Http::assertSent(fn ($request) => str_ends_with($request->url(), '/editMessageText')
+                && (int) $request['chat_id'] === $chatId
+                && str_contains($request['text'], '123,456'));
+        }
+    }
+
+    public function testAResidentPlaceholderDoesNotHideThePreviouslyLinkedWebsiteAccount()
+    {
+        $generated = $this->makeUser(['telegram_id' => 132, 'email' => 'tg_132@telegram.user']);
+        $website = $this->makeUser(['telegram_id' => 132, 'email' => 'customer@example.com']);
+
+        $this->message(132, '/account');
+        Http::assertSent(fn ($request) => str_contains($request['text'] ?? '', 'customer@example.com'));
+
+        $this->message(132, '/unbind');
+        $this->assertNull($website->fresh()->telegram_id);
+        $this->assertSame(132, (int) $generated->fresh()->telegram_id);
+    }
+
+    public function testRebindWithAnAdminPasswordDoesNotMoveAnotherChatsEstablishedBinding()
+    {
+        $admin = $this->makeUser(['telegram_id' => 140, 'is_admin' => 1]);
+        $this->message(141, '/rebind https://panel.example/subscribe?token=' . $admin->token . ' secret123');
+        $this->assertSame(140, (int) $admin->fresh()->telegram_id);
+        $this->assertSame('tg_141@telegram.user', User::where('telegram_id', 141)->value('email'));
+    }
+
+    public function testAnAdminCanBindFromAGeneratedAccountAfterCheckingThePassword()
+    {
+        $admin = $this->makeUser(['is_admin' => 1]);
+        $command = '/bind https://panel.example/subscribe?token=' . $admin->token;
+        $this->message(142, $command);
+        $this->message(142, $command . ' wrong123');
+        $this->assertNull($admin->fresh()->telegram_id);
+
+        $this->message(142, $command . ' secret123');
+        $this->assertSame([$admin->id], User::where('telegram_id', 142)->pluck('id')->all());
+    }
+
+    public function testRebindStillAcceptsPermanentSubscriptionLinksWithTemporaryLinksConfigured()
+    {
+        config(['v2board.show_subscribe_method' => 1]);
+        $website = $this->makeUser();
+        $url = 'https://panel.example/subscribe?token=' . $website->token;
+
+        $this->message(143, '/bind ' . $url);
+        $this->assertNull($website->fresh()->telegram_id);
+
+        $this->message(143, '/rebind ' . $url);
+        $this->assertSame([$website->id], User::where('telegram_id', 143)->pluck('id')->all());
     }
 
     public function testTheTransitUrlStepSavesTheUrl()

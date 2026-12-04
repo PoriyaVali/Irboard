@@ -18,7 +18,7 @@ class TelegramBotController extends Controller
             abort(403, 'Invalid access token');
         }
 
-        $update = $request->all();
+        $update = $request->except('access_token');
 
         if (empty($update)) {
             return response()->json(['status' => 'empty']);

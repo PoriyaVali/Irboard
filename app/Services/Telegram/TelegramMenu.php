@@ -36,6 +36,15 @@ class TelegramMenu
         return $this->stale;
     }
 
+    public function forAccount(User $user, string $token): self
+    {
+        $menu = new self($user, $token);
+        if (isset($this->state['message_id'])) {
+            $menu->state['message_id'] = $this->state['message_id'];
+        }
+        return $menu;
+    }
+
     public function claimAction(string $data): bool
     {
         // Legacy messages without a session still pass through the business validators.

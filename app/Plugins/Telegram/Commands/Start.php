@@ -3,6 +3,7 @@ namespace App\Plugins\Telegram\Commands;
 use App\Plugins\Telegram\Telegram;
 use App\Models\User;
 use App\Models\InviteCode;
+use App\Services\Telegram\TelegramAccountBinding;
 
 class Start extends Telegram {
     public $command = '/start';
@@ -39,32 +40,10 @@ class Start extends Telegram {
     
     private function handleBind($chatId, $token) {
         $siteUser = User::where('token', $token)->first();
-        
-        if (!$siteUser) {
-            $this->telegramService->sendMessage($chatId, "❌ توکن نامعتبر است.");
-            $this->showWelcome($chatId);
-            return;
-        }
-        
-        // بررسی اتصال قبلی
-        if ($siteUser->telegram_id && $siteUser->telegram_id != $chatId) {
-            $this->telegramService->sendMessage($chatId, "❌ این اکانت قبلاً به تلگرام دیگری متصل شده است.");
-            $this->showWelcome($chatId);
-            return;
-        }
-        
-        // حذف اتصال قبلی این تلگرام
-        $currentUser = User::where('telegram_id', $chatId)->first();
-        if ($currentUser && $currentUser->id !== $siteUser->id) {
-            $currentUser->telegram_id = null;
-            $currentUser->save();
-        }
-        
-        // اتصال جدید
-        $siteUser->telegram_id = $chatId;
-        $siteUser->save();
-        
-        $this->telegramService->sendMessage($chatId, "✅ اتصال با موفقیت انجام شد!\n\n📧 ایمیل: {$siteUser->email}");
+        $error = $siteUser
+            ? TelegramAccountBinding::bind($siteUser, $chatId)
+            : '❌ توکن نامعتبر است.';
+        $this->telegramService->sendMessage($chatId, $error ?? '✅ اتصال با موفقیت انجام شد.');
         $this->showWelcome($chatId);
     }
     
