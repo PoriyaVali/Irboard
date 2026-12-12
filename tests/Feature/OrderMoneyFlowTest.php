@@ -6,6 +6,8 @@ use App\Models\Order;
 use App\Models\ReservedPlan;
 use App\Models\User;
 use App\Services\OrderService;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Tests\Feature\Concerns\PanelFixtures;
 use Tests\TestCase;
 
@@ -21,6 +23,53 @@ class OrderMoneyFlowTest extends TestCase
     {
         parent::setUp();
         $this->setUpPanel();
+    }
+
+    private function saveOrder(User $user, array $data)
+    {
+        $token = bin2hex(random_bytes(16));
+        Cache::put($token, $user->only(['id', 'email', 'is_admin', 'is_staff']), 60);
+        return $this->postJson('/api/v1/user/order/save', $data, ['authorization' => $token]);
+    }
+
+    public function testAnInsertExceptionRestoresTheWalletAndAllowsRetry()
+    {
+        $user = $this->makeUser(['balance' => 40000]);
+        $plan = $this->makePlan();
+        $data = ['plan_id' => $plan->id, 'period' => 'month_price'];
+        DB::statement("CREATE TRIGGER reject_order BEFORE INSERT ON v2_order BEGIN SELECT RAISE(ABORT, 'insert failed'); END");
+        $this->saveOrder($user, $data)->assertStatus(500);
+        $this->assertSame(0, DB::transactionLevel());
+        $this->assertSame(40000, (int) $user->fresh()->balance);
+        $this->assertSame(0, Order::count());
+
+        DB::statement('DROP TRIGGER reject_order');
+        $this->saveOrder($user, $data)->assertOk();
+        $this->saveOrder($user, $data)->assertStatus(500);
+        $this->assertSame(1, Order::count());
+        $this->assertSame(0, (int) $user->fresh()->balance);
+        $this->assertDatabaseHas('v2_order', ['balance_amount' => 40000, 'total_amount' => 60000]);
+    }
+
+    public function testFractionalDepositsCannotCreateAPendingOrder()
+    {
+        $user = $this->makeUser();
+        $data = ['plan_id' => 0, 'period' => 'deposit'];
+        $this->saveOrder($user, $data + ['deposit_amount' => '0.5'])->assertStatus(422);
+        $this->assertSame(0, Order::count());
+        $this->saveOrder($user, $data + ['deposit_amount' => '50000'])->assertOk();
+        $this->assertDatabaseHas('v2_order', ['total_amount' => 50000, 'type' => 9]);
+    }
+
+    public function testCouponAndMemberDiscountCannotMakeTheOrderNegative()
+    {
+        $user = $this->makeUser(['discount' => 20]);
+        $order = new Order();
+        $order->total_amount = 100000;
+        $order->discount_amount = 90000;
+        (new OrderService($order))->setVipDiscount($user);
+        $this->assertSame(0, $order->total_amount);
+        $this->assertSame(100000, $order->discount_amount);
     }
 
     /** A yearly plan bought a month ago, still running. */

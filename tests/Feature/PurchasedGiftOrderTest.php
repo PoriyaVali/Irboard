@@ -132,13 +132,16 @@ class PurchasedGiftOrderTest extends TestCase
 
     public function testFixedGiftCouponCheckoutAlsoDeliversTheOriginalTerms()
     {
-        [, $plan, , $coupon] = $this->paidGift();
+        [, $plan, $purchase, $coupon] = $this->paidGift();
+        Cache::put('exchange_rate', ['rate' => 75000, 'time' => time()], 900);
         $plan->update(['transfer_enable' => 1, 'group_id' => 9]);
         $recipient = $this->makeUser(['balance' => 10000]);
         $response = $this->withHeaders($this->auth($recipient))->postJson('/api/v1/user/order/save', [
             'plan_id' => $plan->id, 'period' => 'month_price', 'coupon_code' => $coupon->code,
         ])->assertOk();
         $order = Order::where('trade_no', $response->json('data'))->firstOrFail();
+        $this->assertSame(60000, (int) $purchase->exchange_rate);
+        $this->assertSame($purchase->exchange_rate, $order->exchange_rate);
         $this->withHeaders($this->auth($recipient))->postJson('/api/v1/user/order/checkout', ['trade_no' => $order->trade_no])->assertOk();
         $this->assertSame(100 * 1073741824, (int)$recipient->fresh()->transfer_enable);
         $this->assertSame(1, (int)$recipient->fresh()->group_id);
