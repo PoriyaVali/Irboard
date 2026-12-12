@@ -102,6 +102,97 @@ class OrderMoneyFlowTest extends TestCase
         return $order->fresh();
     }
 
+    public function testExhaustedPlanCannotSpendQueuedCancelledOrUnrelatedOrders()
+    {
+        $current = $this->makePlan();
+        $user = $this->makeActiveUser($current, ['u' => 100 * 1073741824, 'expired_at' => time() + 25 * 86400]);
+        $this->makeOrder($user, ['status' => 3, 'plan_id' => $current->id]);
+        $other = $this->makePlan(['year_price' => 12000000]);
+        foreach ([0, 2, null] as $status) {
+            $plan = $status === null ? $other : $current;
+            $prior = $this->makeOrder($user, ['status' => 3, 'plan_id' => $plan->id,
+                'period' => 'year_price', 'total_amount' => 12000000]);
+            if ($status !== null) {
+                ReservedPlan::create(['user_id' => $user->id, 'order_id' => $prior->id,
+                    'plan_id' => $plan->id, 'period' => 'year_price', 'status' => $status]);
+            }
+        }
+        $next = $this->makePlan(['month_price' => 150000]);
+        $result = $this->saveOrder($user, ['plan_id' => $next->id, 'period' => 'month_price'])->assertOk();
+        $order = Order::where('trade_no', $result->json('data'))->firstOrFail();
+        $this->assertSame(150000, (int)$order->total_amount);
+        $this->assertEmpty($order->refund_amount);
+        $this->assertEmpty($order->surplus_order_ids);
+    }
+
+    public function testTelegramCannotCreditFutureMonthsOfAnExhaustedNonResettingQuota()
+    {
+        $plan = $this->makePlan(['reset_traffic_method' => 2]);
+        $user = $this->makeActiveUser($plan, ['u' => 100 * 1073741824, 'expired_at' => time() + 300 * 86400]);
+        $this->makeOrder($user, ['status' => 3, 'plan_id' => $plan->id, 'period' => 'year_price', 'total_amount' => 1200000]);
+        $target = $this->makePlan(['month_price' => 150000]);
+        $result = (new \App\Services\Telegram\TelegramOrderService($user))->createPlanOrder($target->id, 'month');
+        $this->assertTrue($result['success']);
+        $order = $result['order'];
+        $this->assertSame(150000, (int)$order->total_amount);
+        $this->assertEmpty($order->refund_amount);
+    }
+
+    public function testOnlyActiveOneTimeOrderContributesToCredit()
+    {
+        $current = $this->makePlan(['onetime_price' => 100000]);
+        $user = $this->makeActiveUser($current, ['expired_at' => null, 'd' => 50 * 1073741824]);
+        $paid = $this->makeOrder($user, ['plan_id' => $current->id, 'status' => 3, 'period' => 'onetime_price']);
+        $this->makeOrder($user, ['plan_id' => $this->makePlan()->id, 'status' => 3,
+            'period' => 'onetime_price', 'total_amount' => 900000]);
+        $this->makeOrder($user, ['status' => 3, 'period' => 'deposit', 'type' => 9]);
+        $change = $this->newChangeOrder($user, $this->makePlan());
+        $this->assertSame(50000, (int)$change->total_amount);
+        $this->assertSame([$paid->id], $change->surplus_order_ids);
+    }
+
+    public function testActivatedReservationKeepsItsOwnCreditAndLeavesOtherReservationsAlone()
+    {
+        $current = $this->makePlan(['reset_traffic_method' => 2]);
+        $user = $this->makeActiveUser($current, ['expired_at' => time() + 1800]);
+        foreach ([1, 0, 2] as $status) {
+            $source = $this->makeOrder($user, ['status' => 3, 'plan_id' => $current->id, 'period' => 'year_price',
+                'total_amount' => 1200000, 'created_at' => time() - 400 * 86400]);
+            ReservedPlan::create(['user_id' => $user->id, 'order_id' => $source->id, 'plan_id' => $current->id,
+                'period' => 'year_price', 'status' => $status, 'activated_at' => $status === 1 ? time() - 3600 : null]);
+            if ($status === 1) $activeId = $source->id;
+        }
+        $change = $this->newChangeOrder($user, $this->makePlan());
+        $this->assertGreaterThan(0, $change->surplus_amount);
+        $this->assertSame([$activeId], $change->surplus_order_ids);
+        $this->assertSame(100000, (int)$change->total_amount + (int)$change->surplus_amount);
+    }
+
+    public function testDisablingPlanCreditPreservesOnlyExplicitAccountDiscount()
+    {
+        config(['v2board.surplus_enable' => 0]);
+        $current = $this->makePlan();
+        $user = $this->makeActiveUser($current, ['expired_at' => null, 'discount' => 10]);
+        $this->makeOrder($user, ['plan_id' => $current->id, 'status' => 3, 'period' => 'onetime_price']);
+        $change = $this->newChangeOrder($user, $this->makePlan());
+        $this->assertSame(90000, (int)$change->total_amount);
+        $this->assertSame(10000, (int)$change->discount_amount);
+        $this->assertEmpty($change->surplus_order_ids);
+    }
+
+    public function testLatePaymentCannotReuseCancelledChangeCredit()
+    {
+        [$current, $user] = $this->userOnYearlyPlan();
+        $order = $this->makeOrder($user, ['plan_id' => $this->makePlan()->id, 'type' => 3, 'status' => 2,
+            'total_amount' => 20000, 'surplus_amount' => 80000, 'surplus_order_ids' => '[1]']);
+        $service = new OrderService($order);
+        $this->assertTrue($service->paid('late'));
+        $this->assertTrue($service->paid('late'));
+        $this->assertSame(20000, (int)$user->fresh()->balance);
+        $this->assertSame($current->id, $user->fresh()->plan_id);
+        $this->assertSame(4, (int)$order->fresh()->status);
+    }
+
     public function testAPlanChangeThatWillQueueGetsNoSurplusCredit()
     {
         [, $user] = $this->userOnYearlyPlan();

@@ -266,98 +266,83 @@ class OrderService
     private function getSurplusValue(User $user, Order $order)
     {
         $currentPlan = $user->plan_id ? Plan::find($user->plan_id) : null;
-        if ($currentPlan && $currentPlan->custom_key) return;
+        if (!$currentPlan || $currentPlan->custom_key) return;
         if ($user->expired_at === NULL) {
             $this->getSurplusValueByOneTime($user, $order);
         } else {
-            $this->getSurplusValueByPeriod($user, $order);
+            $this->getSurplusValueByPeriod($user, $order, $currentPlan);
         }
     }
 
+
+    /** Only delivered orders for the active plan can fund a plan change. */
+    private function creditableOrders(User $user)
+    {
+        $reservations = ReservedPlan::where('user_id', $user->id);
+        $activatedAt = (clone $reservations)->whereColumn('order_id', 'v2_order.id')
+            ->where('status', 1)->select('activated_at')->limit(1);
+        $orders = Order::where('user_id', $user->id)
+            ->where('plan_id', $user->plan_id)
+            ->where('type', '!=', 8)
+            ->where('status', 3)
+            ->whereNotIn('id', $reservations->where('status', '!=', 1)->select('order_id'))
+            ->select('v2_order.*')->selectSub($activatedAt, 'activated_at');
+        CustomPlanService::constrainSurplus($orders, (int)$user->id);
+        return $orders;
+    }
 
     private function getSurplusValueByOneTime(User $user, Order $order)
     {
-        $oneTimeQuery = Order::where('user_id', $user->id)
-            ->where('type', '!=', 8)
-            ->where('period', 'onetime_price')
-            ->where('status', 3)
-            ->orderBy('id', 'DESC');
-        CustomPlanService::constrainSurplus($oneTimeQuery, (int)$user->id);
-        $lastOneTimeOrder = $oneTimeQuery->first();
-        if (!$lastOneTimeOrder) return;
-        $nowUserTraffic = $user->transfer_enable / 1073741824;
-        if ($nowUserTraffic == 0) return;
-        $paidTotalAmount = ($lastOneTimeOrder->total_amount + $lastOneTimeOrder->balance_amount);
-        if ($paidTotalAmount == 0) return;
-        $notUsedTraffic = $nowUserTraffic - (($user->u + $user->d) / 1073741824);
-        $remainingTrafficRatio = $notUsedTraffic / $nowUserTraffic;
-        $result = $remainingTrafficRatio * $paidTotalAmount;
-        $order->surplus_amount = max($result, 0);
-        // A digital product is not subscription time: never credited, never offset.
-        $orderModel = Order::where('user_id', $user->id)->where('type', '!=', 8)->where('period', '!=', 'reset_price')
-            ->where('period', '!=', ProductOrderService::PERIOD)->where('status', 3);
-        CustomPlanService::constrainSurplus($orderModel, (int)$user->id);
-        $order->surplus_order_ids = array_column($orderModel->get()->toArray(), 'id');
+        $source = $this->creditableOrders($user)->where('period', 'onetime_price')
+            ->orderByRaw('COALESCE(activated_at, paid_at, created_at) DESC')->orderByDesc('id')->first();
+        if (!$source || $user->transfer_enable <= 0) return;
+        $paid = (int)$source->total_amount + (int)$source->balance_amount;
+        $unused = max(0, $user->transfer_enable - max(0, $user->u + $user->d));
+        $credit = (int)floor($paid * $unused / $user->transfer_enable);
+        if ($credit <= 0) return;
+        $order->surplus_amount = $credit;
+        $order->surplus_order_ids = [$source->id];
     }
 
-    private function getSurplusValueByPeriod(User $user, Order $order)
+    private function getSurplusValueByPeriod(User $user, Order $order, ?Plan $plan = null)
     {
-        $query = Order::where('user_id', $user->id)
-            ->where('type', '!=', 8)
-            ->where('period', '!=', 'reset_price')
-            ->where('period', '!=', 'onetime_price')
-            ->where('period', '!=', 'deposit')
-            ->where('period', '!=', ProductOrderService::PERIOD)
-            ->where('status', 3);
-        // Total-quota tailored entitlements are not calendar-month credits.
-        // Keep older panels working before the additive schema is installed.
-        CustomPlanService::constrainSurplus($query, (int)$user->id);
-        $orders = $query->get()
-            ->toArray();
-        if (!$orders) return;
-        $orderAmountSum = 0;
-        $orderMonthSum = 0;
-        $lastValidateAt = null;
+        $plan ??= Plan::find($user->plan_id);
+        if (!$plan || $user->transfer_enable <= 0) return;
+        $orders = $this->creditableOrders($user)->whereIn('period', array_keys(self::STR_TO_TIME))
+            ->orderByRaw('COALESCE(activated_at, paid_at, created_at) DESC')->orderByDesc('id')->get();
+        $now = time();
+        $paid = $duration = 0;
+        $ids = [];
         foreach ($orders as $item) {
-            // Only calendar periods carry months; anything else is not credit.
-            $period = self::STR_TO_TIME[$item['period']] ?? null;
-            if (!$period) continue;
-            $orderEndTime = strtotime("+{$period} month", $item['created_at']);
-            if ($orderEndTime < time()) continue;
-            $lastValidateAt = $item['created_at'] > $lastValidateAt ? $item['created_at'] : $lastValidateAt;
-            $orderMonthSum += $period;
-            $orderAmountSum += $item['total_amount'] + $item['balance_amount'] + $item['surplus_amount'] - $item['refund_amount'];
+            $start = (int)($item->activated_at ?? $item->paid_at ?? $item->created_at);
+            // Use the same calendar as subscription fulfilment.
+            $seconds = $this->periodEnd($item->period, $start) - $start;
+            if ($start + $seconds <= $now) break;
+            $duration += $seconds;
+            $paid += $item->total_amount + $item->balance_amount + $item->surplus_amount - $item->refund_amount;
+            $ids[] = $item->id;
+            // Direct renewals can carry time forward. A new activation replaces it.
+            if (!$plan->carry_over_days || (int)$item->type !== 2 || $item->activated_at) break;
         }
-        if ($lastValidateAt === null) return;
-    
-        $expiredAtByOrder = strtotime("+{$orderMonthSum} month", $lastValidateAt);
-        $expiredAtByUser = $user->expired_at;
-        if ($expiredAtByOrder < time() || $expiredAtByUser < time()) return;
-        $orderSurplusSecond = $expiredAtByUser - time();
-        $orderRangeSecond = $expiredAtByOrder - $lastValidateAt;
-    
-        $totalTraffic = $user->transfer_enable;
-        $usedTraffic = ($user->u + $user->d);
-        if ($totalTraffic == 0) return;
-    
-        $remainingTrafficRatio = ($totalTraffic - $usedTraffic) / $totalTraffic;
-    
-        $avgPricePerSecond = $orderAmountSum / $orderRangeSecond;
-        if ($orderRangeSecond <= 31 * 86400) {
-            $remainingExpiredTimeRatio = $orderSurplusSecond / $orderRangeSecond;
-            $surplusRatio = min($remainingExpiredTimeRatio, $remainingTrafficRatio);
-            $orderSurplusAmount = $avgPricePerSecond * $orderSurplusSecond * $surplusRatio;
+        if ($duration <= 0 || $paid <= 0) return;
+        $remaining = min($duration, max(0, $user->expired_at - $now));
+        $traffic = max(0, $user->transfer_enable - max(0, $user->u + $user->d)) / $user->transfer_enable;
+        $reset = (int)($plan->reset_traffic_method ?? config('v2board.reset_traffic_method', 0));
+        if ($duration <= 31 * 86400) {
+            $value = $paid * ($remaining / $duration) * min($remaining / $duration, $traffic);
+        } elseif ($reset === 2) {
+            // A fixed total quota has no fresh allowances in future months.
+            $value = $paid * min($remaining / $duration, $traffic);
         } else {
-            $monthSeconds = 30 * 86400;
-            $firstMonthRemainSeconds = $orderSurplusSecond % $monthSeconds;
-            $surplusRatio = min($firstMonthRemainSeconds / $monthSeconds, $remainingTrafficRatio);
-            $laterMonthsSeconds = $orderSurplusSecond - $firstMonthRemainSeconds;
-            $orderSurplusAmount = $avgPricePerSecond * $monthSeconds * $surplusRatio +
-                                  $avgPricePerSecond * $laterMonthsSeconds;
+            $cycle = (in_array($reset, [3, 4], true) ? 365 : 30) * 86400;
+            // At a cycle boundary the current allowance still covers one full cycle.
+            $partial = $remaining > 0 ? (($remaining - 1) % $cycle) + 1 : 0;
+            $value = $paid * ($remaining - $partial + min($partial, $cycle * $traffic)) / $duration;
         }
-    
-        $order->surplus_amount = max($orderSurplusAmount, 0);
-        $order->surplus_order_ids = array_column($orders, 'id');
+        $credit = (int)floor(min($paid, $value));
+        if ($credit <= 0) return;
+        $order->surplus_amount = $credit;
+        $order->surplus_order_ids = $ids;
     }
 
     /**
@@ -392,7 +377,8 @@ class OrderService
                 DB::rollBack();
                 return true;
             }
-            $creditWallet = $status === 2 && (int)$fresh->balance_amount > 0;
+            // A cancelled quote no longer reserves the previous plan's value.
+            $creditWallet = $status === 2 && ((int)$fresh->balance_amount > 0 || (int)$fresh->surplus_amount > 0);
             if ($status === 2 && !$creditWallet && $fresh->coupon_id) {
                 // Cancellation released the customer's slot. Another order may
                 // have claimed it before the payment callback arrived.
@@ -561,15 +547,12 @@ class OrderService
         if ($timestamp < time()) {
             $timestamp = time();
         }
-        $months = match($str) {
-            'month_price' => 1,
-            'quarter_price' => 3,
-            'half_year_price' => 6,
-            'year_price' => 12,
-            'two_year_price' => 24,
-            'three_year_price' => 36,
-            default => 0,
-        };
+        return $this->periodEnd($str, $timestamp);
+    }
+
+    private function periodEnd($str, $timestamp)
+    {
+        $months = self::STR_TO_TIME[$str] ?? 0;
         $result = $timestamp;
         for ($i = 0; $i < $months; $i++) {
             $jDate = jdate($result);
