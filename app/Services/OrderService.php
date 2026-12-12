@@ -252,11 +252,8 @@ class OrderService
         }
 
         if (!$isCommission) return;
-        if ($inviter && $inviter->commission_rate) {
-            $order->commission_balance = $order->total_amount * ($inviter->commission_rate / 100);
-        } else {
-            $order->commission_balance = $order->total_amount * (config('v2board.invite_commission', 10) / 100);
-        }
+        $rate = $inviter->commission_rate ?? config('v2board.invite_commission', 10);
+        $order->commission_balance = $order->total_amount * ($rate / 100);
     }
 
     private function haveValidOrder(User $user)

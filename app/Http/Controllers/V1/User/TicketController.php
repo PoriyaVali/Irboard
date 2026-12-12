@@ -5,7 +5,6 @@ namespace App\Http\Controllers\V1\User;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\User\TicketSave;
 use App\Http\Requests\User\TicketWithdraw;
-use App\Jobs\SendTelegramJob;
 use App\Models\User;
 use App\Models\Plan;
 use App\Models\Order;
@@ -16,6 +15,7 @@ use App\Models\TicketMessage;
 use App\Utils\Dict;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 
 class TicketController extends Controller
 {
@@ -108,31 +108,14 @@ class TicketController extends Controller
         if (empty($request->input('id'))) {
             abort(500, __('Invalid parameter'));
         }
-        if (empty($request->input('message'))) {
+        if (!is_string($request->input('message')) || trim($request->input('message')) === '') {
             abort(500, __('Message cannot be empty'));
         }
-        $ticket = Ticket::where('id', $request->input('id'))
-            ->where('user_id', $request->user['id'])
-            ->first();
-        if (!$ticket) {
-            abort(500, __('Ticket does not exist'));
-        }
-        if ($ticket->status) {
-            abort(500, __('The ticket is closed and cannot be replied'));
-        }
-        if ($request->user['id'] == $this->getLastMessage($ticket->id)->user_id) {
-            abort(500, __('Please wait for the technical enginneer to reply'));
-        }
-        $ticketService = new TicketService();
-        if (
-			!$ticketService->reply(
-				$ticket,
-				$request->input('message'),
-				$request->user['id']
-			)
-		) {
-            abort(500, __('Ticket reply failed'));
-        }
+        $ticket = (new TicketService())->reply(
+            $request->input('id'),
+            $request->input('message'),
+            $request->user['id']
+        );
         $this->sendNotify($ticket, $request->input('message'), $request->user['id']);
         return response([
             'data' => true
@@ -158,13 +141,6 @@ class TicketController extends Controller
         return response([
             'data' => true
         ]);
-    }
-
-    private function getLastMessage($ticketId)
-    {
-        return TicketMessage::where('ticket_id', $ticketId)
-            ->orderBy('id', 'DESC')
-            ->first();
     }
 
     public function withdraw(TicketWithdraw $request)
@@ -222,6 +198,17 @@ class TicketController extends Controller
 
     private function sendNotify(Ticket $ticket, string $message, $userid = null)
 	{
+        if (!config('v2board.telegram_bot_enable', 0)) return;
+        try {
+            $this->notifyAdmins($ticket, $message, $userid);
+        } catch (\Throwable $e) {
+            // The ticket is already committed. A notification failure must not prompt a retry.
+            \Log::warning('Ticket notification failed', ['ticket_id' => $ticket->id, 'error' => get_class($e)]);
+        }
+    }
+
+    private function notifyAdmins(Ticket $ticket, string $message, $userid)
+    {
 		$telegramService = new TelegramService();
 		if (!empty($userid)) {
 			$user = User::find($userid);
@@ -232,22 +219,20 @@ class TicketController extends Controller
 				$u = $this->getFlowData($user->u); // 上传
 				$d = $this->getFlowData($user->d); // 下载
 				$expired_at = date("Y-m-d H:i:s", $user->expired_at); // 到期时间
-				if (isset($_SERVER['HTTP_X_REAL_IP'])) {
-				$ip_address = $_SERVER['HTTP_X_REAL_IP'];
-				} elseif (isset($_SERVER['HTTP_X_FORWARDED_FOR'])) {
-					$ip_address = explode(',', $_SERVER['HTTP_X_FORWARDED_FOR'])[0];
-				} else {
-					$ip_address = $_SERVER['REMOTE_ADDR'];
-				}
-
-				$api_url = "http://ip-api.com/json/{$ip_address}?fields=520191&lang=zh-CN";
-				$response = file_get_contents($api_url);
-				$user_location = json_decode($response, true);
-				if ($user_location && $user_location['status'] === 'success') {
-					$location =  $user_location['city'] . ", " . $user_location['country'];
-				} else {
-					$location =  "موقعیت کاربر قابل تشخیص نیست";
-				}
+                $ip_address = request()->ip();
+                $location = 'موقعیت کاربر قابل تشخیص نیست';
+                if (filter_var($ip_address, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
+                    try {
+                        $geo = Http::timeout(2)->get("http://ip-api.com/json/{$ip_address}", [
+                            'fields' => 'status,city,country',
+                        ])->json();
+                        if (($geo['status'] ?? null) === 'success' && isset($geo['city'], $geo['country'])) {
+                            $location = $geo['city'] . ', ' . $geo['country'];
+                        }
+                    } catch (\Illuminate\Http\Client\ConnectionException $e) {
+                        // Location is optional.
+                    }
+                }
 
 				$plan = Plan::where('id', $user->plan_id)->first();
 				$planName = $plan ? $plan->name : 'اطلاعات بسته یافت نشد'; // Check if plan data is available
