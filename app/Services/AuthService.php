@@ -6,6 +6,8 @@ use Firebase\JWT\JWT;
 use Firebase\JWT\Key;
 use App\Models\User;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Cache\RedisStore;
 use Illuminate\Support\Facades\Redis;
 use Illuminate\Http\Request;
@@ -85,29 +87,31 @@ class AuthService
         return null;
     }
 
-    public static function invalidateUserAuthCache($userId)
+    public static function authCacheKey(string $jwt): string
     {
-        Cache::put("auth_invalid_{$userId}", true, 3600);
+        return 'auth:session:' . hash('sha256', $jwt);
     }
 
     public static function decryptAuthData($jwt)
     {
+        if (!is_string($jwt) || $jwt === '') return false;
         try {
-            if (!Cache::has($jwt) || (($__u = Cache::get($jwt)) && Cache::has("auth_invalid_{$__u['id']}"))) {
-                $data = (array)JWT::decode($jwt, new Key(config('app.key'), 'HS256'));
+            $key = self::authCacheKey($jwt);
+            $cached = Cache::get($key);
+            if (is_array($cached) && isset($cached['id'])) return $cached;
+
+            $data = (array)JWT::decode($jwt, new Key(config('app.key'), 'HS256'));
+            if (!isset($data['id'], $data['session'])) return false;
+            // Serialize cache fills with logout so a revoked session cannot be cached again.
+            return self::sessionLock($data['id'])->block(5, function () use ($data, $key) {
                 if (!self::checkSession($data['id'], $data['session'])) return false;
-                $user = User::select([
-                    'id',
-                    'email',
-                    'is_admin',
-                    'is_staff'
-                ])
-                    ->find($data['id']);
+                $user = User::select(['id', 'email', 'is_admin', 'is_staff'])
+                    ->where('banned', 0)->find($data['id']);
                 if (!$user) return false;
-                Cache::put($jwt, $user->toArray(), 3600);
-                Cache::forget("auth_invalid_{$user->id}");
-            }
-            return Cache::get($jwt);
+                $identity = $user->toArray();
+                Cache::put($key, $identity, 3600);
+                return $identity;
+            });
         } catch (\Exception $e) {
             return false;
         }
@@ -168,10 +172,26 @@ class AuthService
         return self::sessionLock($this->user->id)->block(5, function () use ($sessionId) {
             $sessions = self::getSessionsFromRedis($this->user->id);
             if (isset($sessions[$sessionId]['auth_data'])) {
-                Cache::forget($sessions[$sessionId]['auth_data']);
+                Cache::forget(self::authCacheKey($sessions[$sessionId]['auth_data']));
             }
             unset($sessions[$sessionId]);
             return self::saveSessionsToRedis($this->user->id, $sessions);
+        });
+    }
+
+    public static function banUsers(Builder $scope): void
+    {
+        $scope->select('id')->chunkById(200, function ($batch) use ($scope) {
+            // Recheck ownership and roles under lock. Revoke only the accounts
+            // that still match, after the ban is visible to session lookups.
+            $users = DB::transaction(function () use ($scope, $batch) {
+                $users = (clone $scope)->whereKey($batch->modelKeys())->lockForUpdate()->get();
+                User::whereKey($users->modelKeys())->update(['banned' => 1]);
+                return $users;
+            });
+            foreach ($users as $user) {
+                (new self($user))->removeAllSession();
+            }
         });
     }
 
@@ -181,7 +201,7 @@ class AuthService
             $sessions = self::getSessionsFromRedis($this->user->id);
             foreach ($sessions as $meta) {
                 if (isset($meta['auth_data'])) {
-                    Cache::forget($meta['auth_data']);
+                    Cache::forget(self::authCacheKey($meta['auth_data']));
                 }
             }
             return self::deleteSessionsFromRedis($this->user->id);

@@ -2289,20 +2289,7 @@ class TelegramBotService
      */
     protected function transferCommission(int $chatId): void
     {
-        // Read and move under a row lock. The bot used the user it loaded at
-        // the start of the update, so tapping the button twice credited the
-        // same commission twice.
-        [$commission, $user] = \Illuminate\Support\Facades\DB::transaction(function () {
-            $user = \App\Models\User::lockForUpdate()->find($this->user->id);
-            $commission = $user ? ($user->commission_balance ?? 0) : 0;
-            if ($commission <= 0) {
-                return [0, $user];
-            }
-            $user->balance += $commission;
-            $user->commission_balance = 0;
-            $user->save();
-            return [$commission, $user];
-        });
+        [$commission, $user] = (new \App\Services\UserService())->transferCommission($this->user->id);
 
         if ($commission <= 0) {
             $this->sendMessage($chatId, "❌ موجودی کمیسیون شما صفر است.");

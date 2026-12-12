@@ -39,7 +39,7 @@ class CustomPlanOrderTest extends TestCase
     private function auth($user): array
     {
         $token = 'custom-test-' . bin2hex(random_bytes(16));
-        Cache::put($token, $user->only(['id', 'email', 'is_admin', 'is_staff']), 3600);
+        Cache::put(\App\Services\AuthService::authCacheKey($token), $user->only(['id', 'email', 'is_admin', 'is_staff']), 3600);
         return ['authorization' => $token];
     }
 

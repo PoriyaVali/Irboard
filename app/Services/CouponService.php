@@ -89,14 +89,16 @@ class CouponService
         $this->period = $period;
     }
 
-    public function checkLimitUseWithUser():bool
+    public static function hasRemainingUse(Coupon $coupon, int $userId): bool
     {
-        $usedCount = Order::where('coupon_id', $this->coupon->id)
-            ->where('user_id', $this->userId)
-            ->whereNotIn('status', [0, 2])
-            ->count();
-        if ($usedCount >= $this->coupon->limit_use_with_user) return false;
-        return true;
+        if ($coupon->limit_use_with_user === null) return true;
+        // Pending orders reserve a use until cancelled. Read current rows even
+        // when checkout established a snapshot before locking the coupon.
+        $orders = Order::where('coupon_id', $coupon->id)
+            ->where('user_id', $userId)
+            ->where('status', '!=', 2);
+        if (DB::transactionLevel() > 0) $orders->lockForUpdate();
+        return $orders->count() < $coupon->limit_use_with_user;
     }
 
     public function check()
@@ -130,7 +132,7 @@ class CouponService
             }
         }
         if ($this->coupon->limit_use_with_user !== NULL && $this->userId) {
-            if (!$this->checkLimitUseWithUser()) {
+            if (!self::hasRemainingUse($this->coupon, $this->userId)) {
                 abort(500, __('The coupon can only be used :limit_use_with_user per person', [
                     'limit_use_with_user' => $this->coupon->limit_use_with_user
                 ]));

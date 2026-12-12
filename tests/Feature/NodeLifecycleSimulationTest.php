@@ -100,7 +100,7 @@ class NodeLifecycleSimulationTest extends TestCase
     {
         if (!$this->adminToken) {
             $admin = $this->makeUser(['is_admin'=>1]); $this->adminToken = 'simulation-admin-' . bin2hex(random_bytes(8));
-            Cache::put($this->adminToken, $admin->only(['id','email','is_admin','is_staff']), 3600);
+            Cache::put(\App\Services\AuthService::authCacheKey($this->adminToken), $admin->only(['id','email','is_admin','is_staff']), 3600);
         }
         $this->postJson($this->adminPath('update'), array_replace(['id'=>$user->id,'email'=>$user->email,'banned'=>0,'is_admin'=>0,'is_staff'=>0],$attrs),
             ['authorization'=>$this->adminToken])->assertOk();

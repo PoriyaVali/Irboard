@@ -53,12 +53,21 @@ class StaffScopeTest extends TestCase
 
     public function testBanReachesOnlyTheResellersOwnCustomers()
     {
-        // It used to fail on a filter() the staff controller never had.
+        $admin = $this->makeUser(['invite_user_id' => $this->reseller->id, 'is_admin' => 1]);
+        $staff = $this->makeUser(['invite_user_id' => $this->reseller->id, 'is_staff' => 1]);
+        $auth = new AuthService($this->mine);
+        $jwt = $auth->generateAuthData(Request::create('/', 'POST'))['auth_data'];
+        $this->assertSame($this->mine->id, AuthService::decryptAuthData($jwt)['id']);
         $this->withHeaders($this->as())->postJson('/api/v1/staff/user/ban', [])->assertStatus(200);
         $this->assertSame(1, (int)$this->mine->fresh()->banned);
         $this->assertSame(0, (int)$this->theirs->fresh()->banned);
         $this->assertSame(0, (int)$this->nobodys->fresh()->banned);
         $this->assertSame(0, (int)$this->reseller->fresh()->banned);
+
+        $this->assertSame(0, (int)$admin->fresh()->banned);
+        $this->assertSame(0, (int)$staff->fresh()->banned);
+        $this->assertFalse(AuthService::decryptAuthData($jwt));
+        $this->assertSame([], $auth->getSessions());
 
         // A filter naming someone else's customer matches nobody.
         $this->withHeaders($this->as())->postJson('/api/v1/staff/user/ban', [

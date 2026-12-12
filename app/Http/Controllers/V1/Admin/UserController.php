@@ -197,14 +197,11 @@ class UserController extends Controller
             }
         }
 
-        if (isset($params['banned']) && (int)$params['banned'] === 1) {
-            $authService = new AuthService($user);
-            $authService->removeAllSession();
-        }
-
         try {
-            AuthService::invalidateUserAuthCache($user->id);
-            $user->update($params);
+            if (!$user->update($params)) abort(500, 'ذخیره ناموفق بود');
+            if ($user->wasChanged(['password', 'email', 'banned', 'is_admin', 'is_staff'])) {
+                (new AuthService($user))->removeAllSession();
+            }
             // If this edit moved the plan expiry or switched the plan, carry any
             // paid add-on grant to the new date, keeping the invariant that a
             // paid grant ends exactly when the plan it rides on does. Guarded so
@@ -358,18 +355,10 @@ class UserController extends Controller
 
     public function ban(Request $request)
     {
-        $sortType = in_array($request->input('sort_type'), ['ASC', 'DESC']) ? $request->input('sort_type') : 'DESC';
-        $sort = $request->input('sort') ? $request->input('sort') : 'created_at';
-        $builder = User::orderBy($sort, $sortType);
+        $builder = User::query();
         $this->filter($request, $builder);
         try {
-            $builder->each(function ($user){
-                $authService = new AuthService($user);
-                $authService->removeAllSession();
-            });
-            $builder->update([
-                'banned' => 1
-            ]);
+            AuthService::banUsers($builder);
         } catch (\Exception $e) {
             abort(500, 'پردازش ناموفق بود');
         }

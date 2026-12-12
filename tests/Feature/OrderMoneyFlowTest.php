@@ -28,7 +28,7 @@ class OrderMoneyFlowTest extends TestCase
     private function saveOrder(User $user, array $data)
     {
         $token = bin2hex(random_bytes(16));
-        Cache::put($token, $user->only(['id', 'email', 'is_admin', 'is_staff']), 60);
+        Cache::put(\App\Services\AuthService::authCacheKey($token), $user->only(['id', 'email', 'is_admin', 'is_staff']), 60);
         return $this->postJson('/api/v1/user/order/save', $data, ['authorization' => $token]);
     }
 

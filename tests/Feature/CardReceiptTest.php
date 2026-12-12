@@ -192,7 +192,7 @@ class CardReceiptTest extends TestCase
         DB::table('v2_card_payments')->where('id', $payment->id)->update(['status' => CardPayment::STATUS_CLAIMED, 'claimed_at' => time()]);
         $admin = $this->makeUser(['is_admin' => 1]);
         $token = 'reject-admin-' . bin2hex(random_bytes(8));
-        \Illuminate\Support\Facades\Cache::put($token, $admin->only(['id', 'email', 'is_admin', 'is_staff']), 3600);
+        \Illuminate\Support\Facades\Cache::put(\App\Services\AuthService::authCacheKey($token), $admin->only(['id', 'email', 'is_admin', 'is_staff']), 3600);
         $path = null;
         foreach (app('router')->getRoutes() as $route) {
             if ($route->getActionName() === 'App\\Http\\Controllers\\V1\\Admin\\CardPaymentController@reject') $path = '/' . $route->uri();

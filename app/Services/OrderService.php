@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Jobs\OrderHandleJob;
+use App\Models\Coupon;
 use App\Models\Order;
 use App\Models\Plan;
 use App\Models\User;
@@ -394,7 +395,20 @@ class OrderService
                 DB::rollBack();
                 return true;
             }
-            if ($status === 2 && ((int)$fresh->balance_amount > 0 || GiftOrderService::sourceForCoupon($fresh->coupon_id))) {
+            $creditWallet = $status === 2 && (int)$fresh->balance_amount > 0;
+            if ($status === 2 && !$creditWallet && $fresh->coupon_id) {
+                // Cancellation released the customer's slot. Another order may
+                // have claimed it before the payment callback arrived.
+                $coupon = Coupon::lockForUpdate()->find($fresh->coupon_id);
+                if (GiftOrderService::sourceForCoupon($fresh->coupon_id)) {
+                    $creditWallet = true;
+                } elseif ($coupon && !CouponService::hasRemainingUse($coupon, $fresh->user_id)) {
+                    // A wallet-only credit must not consume another coupon slot.
+                    $fresh->coupon_id = null;
+                    $creditWallet = true;
+                }
+            }
+            if ($creditWallet) {
                 $user = User::lockForUpdate()->find($fresh->user_id);
                 if (!$user) {
                     DB::rollBack();
@@ -418,10 +432,10 @@ class OrderService
             return false;
         }
 
-        foreach (['status', 'paid_at', 'callback_no'] as $key) {
+        foreach (['status', 'paid_at', 'callback_no', 'coupon_id'] as $key) {
             $order->{$key} = $fresh->{$key};
         }
-        $order->syncOriginalAttributes(['status', 'paid_at', 'callback_no']);
+        $order->syncOriginalAttributes(['status', 'paid_at', 'callback_no', 'coupon_id']);
 
         if (!$dispatch) return true;
         try {

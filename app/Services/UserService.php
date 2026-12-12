@@ -8,11 +8,44 @@ use App\Jobs\TrafficFetchJob;
 use App\Models\Order;
 use App\Models\Plan;
 use App\Models\User;
+use App\Utils\Helper;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Support\Facades\Cache;
 
 class UserService
 {
+    /** A null amount moves the entire available commission (Telegram). */
+    public function transferCommission(int $userId, ?int $amount = null): array
+    {
+        return DB::transaction(function () use ($userId, $amount) {
+            $user = User::lockForUpdate()->find($userId);
+            if (!$user) abort(500, __('The user does not exist'));
+            if ($user->banned) abort(403);
+            $available = (int)$user->commission_balance;
+            if ($amount === null && $available <= 0) return [0, $user];
+            $amount = $amount ?? $available;
+            if ($amount <= 0 || $amount > $available) abort(500, __('Insufficient commission balance'));
+
+            // Internal transfers are recorded as deposits and never earn referral fees.
+            $order = new Order();
+            $order->user_id = $user->id;
+            $order->plan_id = 0;
+            $order->period = 'deposit';
+            $order->trade_no = Helper::generateOrderNo();
+            $order->status = 3;
+            $order->total_amount = 0;
+            $order->surplus_amount = $amount;
+            $order->callback_no = 'انتقال پورسانت Commission transfer';
+            (new OrderService($order))->setOrderType($user);
+
+            $user->commission_balance -= $amount;
+            $user->balance += $amount;
+            if (!$order->save() || !$user->save()) abort(500, __('Transfer failed'));
+            return [$amount, $user];
+        });
+    }
+
     private function calcResetDayByMonthFirstDay()
     {
         $today = date('d');

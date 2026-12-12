@@ -8,6 +8,7 @@ use App\Http\Requests\Staff\UserUpdate;
 use App\Jobs\SendEmailJob;
 use App\Models\Plan;
 use App\Models\User;
+use App\Services\AuthService;
 use Illuminate\Http\Request;
 
 class UserController extends Controller
@@ -73,9 +74,9 @@ class UserController extends Controller
             unset($params['password']);
         }
         try {
-            $user->update($params);
-            if (isset($params['password'])) {
-                (new \App\Services\AuthService($user))->removeAllSession();
+            if (!$user->update($params)) abort(500, 'ذخیره ناموفق بود');
+            if ($user->wasChanged(['password', 'email', 'banned'])) {
+                (new AuthService($user))->removeAllSession();
             }
         } catch (\Exception $e) {
             abort(500, 'ذخیره ناموفق بود');
@@ -93,7 +94,8 @@ class UserController extends Controller
      */
     private function filter(Request $request, $builder)
     {
-        $builder->where('invite_user_id', $request->user['id']);
+        $builder->where('invite_user_id', $request->user['id'])
+            ->where('is_admin', 0)->where('is_staff', 0);
         $filters = $request->input('filter');
         if (!is_array($filters)) return;
         $keys = ['id', 'email', 'plan_id', 'banned', 'transfer_enable', 'd', 'expired_at', 'device_limit', 'remarks'];
@@ -145,14 +147,10 @@ class UserController extends Controller
 
     public function ban(Request $request)
     {
-        $sortType = in_array($request->input('sort_type'), ['ASC', 'DESC']) ? $request->input('sort_type') : 'DESC';
-        $sort = $request->input('sort') ? $request->input('sort') : 'created_at';
-        $builder = User::orderBy($sort, $sortType);
+        $builder = User::query();
         $this->filter($request, $builder);
         try {
-            $builder->update([
-                'banned' => 1
-            ]);
+            AuthService::banUsers($builder);
         } catch (\Exception $e) {
             abort(500, 'پردازش ناموفق بود');
         }

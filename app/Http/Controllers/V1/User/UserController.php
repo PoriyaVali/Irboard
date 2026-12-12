@@ -13,7 +13,6 @@ use App\Models\Plan;
 use App\Models\Ticket;
 use App\Models\User;
 use App\Services\AuthService;
-use App\Services\OrderService;
 use App\Services\UserService;
 use App\Utils\CacheKey;
 use App\Utils\Helper;
@@ -595,45 +594,7 @@ class UserController extends Controller
 
     public function transfer(UserTransfer $request)
     {
-        DB::beginTransaction();
-        // Check and move the money on a locked row. The check used to run on an
-        // unlocked read before the transaction, so a transfer submitted twice
-        // at once passed it twice: the commission went negative and the wallet
-        // was credited twice.
-        $user = User::lockForUpdate()->find($request->user['id']);
-        if (!$user) {
-            DB::rollBack();
-            abort(500, __('The user does not exist'));
-        }
-        if ($request->input('transfer_amount') > $user->commission_balance) {
-            DB::rollBack();
-            abort(500, __('Insufficient commission balance'));
-        }
-        $order = new Order();
-        $orderService = new OrderService($order);
-        $order->user_id = $request->user['id'];
-        $order->plan_id = 0;
-        $order->period = 'deposit';
-        $order->trade_no = Helper::generateOrderNo();
-        $order->total_amount = $request->input('transfer_amount');
-
-        $orderService->setOrderType($user);
-        // No setInvite(): this moves commission the user already earned into
-        // their wallet - it is not a sale. With an inviter attached, the
-        // order earned that inviter a commission on the commission.
-
-        $user->commission_balance = $user->commission_balance - $request->input('transfer_amount');
-        $user->balance = $user->balance + $request->input('transfer_amount');
-        $order->status = 3;
-        $order->total_amount = 0;
-        $order->surplus_amount = $request->input('transfer_amount');
-        $order->callback_no = 'انتقال پورسانت Commission transfer';
-        if (!$order->save()||!$user->save()) {
-            DB::rollback();
-            abort(500, __('Transfer failed'));
-        }
-
-        DB::commit();
+        (new UserService())->transferCommission($request->user['id'], (int)$request->input('transfer_amount'));
 
         return response([
             'data' => true
