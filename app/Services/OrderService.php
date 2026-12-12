@@ -222,7 +222,11 @@ class OrderService
         if ($user->discount) {
             $order->discount_amount = $order->discount_amount + ($order->total_amount * ($user->discount / 100));
         }
-        $order->total_amount = $order->total_amount - $order->discount_amount;
+        if ($order->discount_amount !== null) {
+            // Settle in whole tomans before splitting the payment between wallet and gateway.
+            $order->discount_amount = min((int) $order->total_amount, (int) round($order->discount_amount));
+            $order->total_amount -= $order->discount_amount;
+        }
     }
 
     public function setInvite(User $user):void

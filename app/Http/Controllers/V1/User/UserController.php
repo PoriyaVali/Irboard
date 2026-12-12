@@ -134,6 +134,7 @@ class UserController extends Controller
 
     public function removeActiveSession(Request $request)
     {
+        $request->validate(['session_id' => 'required|string']);
         $user = User::find($request->user['id']);
         if (!$user) {
             abort(500, __('The user does not exist'));
@@ -182,6 +183,7 @@ class UserController extends Controller
             abort(500, __('Save failed'));
         }
         $authService = new AuthService($user);
+        Cache::forget(AuthService::passwordLimitKey($user->email));
         $authService->removeAllSession();
         return response([
             'data' => true

@@ -15,6 +15,7 @@ class OrderSave extends FormRequest
     {
         return [
             'plan_id' => 'required|integer|min:0',
+            'deposit_amount' => 'exclude_unless:plan_id,0|required|integer|min:1|max:9999998',
             'is_gift' => 'sometimes|boolean',
             'period' => 'required|in:month_price,quarter_price,half_year_price,year_price,two_year_price,three_year_price,onetime_price,reset_price,deposit'
         ];

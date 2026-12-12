@@ -9,6 +9,7 @@ use App\Models\Payment;
 use App\Models\Plan;
 use App\Models\User;
 use App\Services\CouponService;
+use App\Services\ExchangeService;
 use App\Services\GiftOrderService;
 use App\Services\CustomPlanService;
 use App\Services\OrderService;
@@ -125,20 +126,23 @@ class OrderController extends Controller
             }
             if ($request->filled('coupon_code')) abort(422, __('Discount codes cannot be used to buy gifts'));
         }
+        // Fetching a new rate may require a network request. Do it before taking a row lock.
+        $rate = ExchangeService::getCurrentRate();
+        return DB::transaction(function () use ($request, $isGift, $rate) {
+            return $this->createOrder($request, $isGift, $rate);
+        }, 3);
+    }
+
+    private function createOrder(OrderSave $request, bool $isGift, int $rate)
+    {
+        // Serialize the pending-order check and wallet debit for this buyer.
+        $user = User::lockForUpdate()->findOrFail($request->user['id']);
         $userService = new UserService();
         if ($userService->isNotCompleteOrderByUserId($request->user['id'])) {
             abort(500, __('You have an unpaid or pending order, please try again later or cancel it'));
         }
         if ($request->input('plan_id') == 0) {
-            $amount = $request->input('deposit_amount');
-            if ($amount <= 0) {
-                abort(500, __('Failed to create order, deposit amount must be greater than 0'));
-            }
-            if ($amount >= 9999999 ) {
-                abort(500, __('Deposit amount too large, please contact the administrator'));
-            }
-            $user = User::find($request->user['id']);
-            DB::beginTransaction();
+            $amount = (int) $request->input('deposit_amount');
             $order = new Order();
             $orderService = new OrderService($order);
             $order->user_id = $request->user['id'];
@@ -149,15 +153,12 @@ class OrderController extends Controller
             
             $orderService->setOrderType($user);
             $orderService->setInvite($user);
-            $order->exchange_rate = \App\Services\ExchangeService::getCurrentRate();
+            $order->exchange_rate = $rate;
 
             if (!$order->save()) {
-                DB::rollback();
                 abort(500, __('Failed to create order'));
             }
-    
-            DB::commit();
-    
+
             return response([
                 'data' => $order->trade_no
             ]);
@@ -165,7 +166,6 @@ class OrderController extends Controller
         $planService = new PlanService($request->input('plan_id'));
 
         $plan = $planService->plan;
-        $user = User::find($request->user['id']);
 
         if (!$plan) {
             abort(500, __('Subscription plan does not exist'));
@@ -210,7 +210,6 @@ class OrderController extends Controller
             abort(500, 'حداکثر ۱۰ بسته رزرو مجاز است');
         }
 
-        DB::beginTransaction();
         $order = new Order();
         $orderService = new OrderService($order);
         $order->user_id = $request->user['id'];
@@ -225,16 +224,7 @@ class OrderController extends Controller
 
         if ($request->input('coupon_code')) {
             $couponService = new CouponService($request->input('coupon_code'));
-            try {
-                $couponUsed = $couponService->use($order);
-            } catch (\Throwable $e) {
-                // A refused coupon aborts; close the transaction first so it is
-                // not left open on a long-lived worker's connection.
-                DB::rollBack();
-                throw $e;
-            }
-            if (!$couponUsed) {
-                DB::rollBack();
+            if (!$couponService->use($order)) {
                 abort(500, __('Coupon failed'));
             }
             $order->coupon_id = $couponService->getId();
@@ -263,34 +253,20 @@ class OrderController extends Controller
         $useWallet = !in_array($useWallet, [false, 0, '0', 'false', 'no'], true);
 
         if ($useWallet && $user->balance > 0 && $order->total_amount > 0 && !$user->is_staff) {
-            $remainingBalance = $user->balance - $order->total_amount;
-            $userService = new UserService();
-            if ($remainingBalance > 0) {
-                if (!$userService->addBalance($order->user_id, - $order->total_amount)) {
-                    DB::rollBack();
-                    abort(500, __('Insufficient balance'));
-                }
-                $order->balance_amount = $order->total_amount;
-                $order->total_amount = 0;
-            } else {
-                if (!$userService->addBalance($order->user_id, - $user->balance)) {
-                    DB::rollBack();
-                    abort(500, __('Insufficient balance'));
-                }
-                $order->balance_amount = $user->balance;
-                $order->total_amount -= $user->balance;
+            $debit = min($user->balance, $order->total_amount);
+            if (!$userService->addBalance($user->id, -$debit)) {
+                abort(500, __('Insufficient balance'));
             }
+            $order->balance_amount = $debit;
+            $order->total_amount -= $debit;
         }
 
-        $order->exchange_rate = \App\Services\ExchangeService::getCurrentRate();
+        $order->exchange_rate = $order->exchange_rate ?? $rate;
         $orderService->setInvite($user);
 
         if (!$order->save()) {
-            DB::rollback();
             abort(500, __('Failed to create order'));
         }
-
-        DB::commit();
 
         return response([
             'data' => $order->trade_no

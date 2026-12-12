@@ -16,7 +16,7 @@ class AuthRegister extends FormRequest
         return [
             'invite_code' => 'nullable|string',
             'email' => 'required|email:strict',
-            'password' => 'required|min:8'
+            'password' => 'required|string|min:8'
         ];
     }
 

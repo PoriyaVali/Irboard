@@ -54,32 +54,18 @@ class AuthController extends Controller
         $email = $request->input('email');
         $password = $request->input('password');
 
-        if ((int)config('v2board.password_limit_enable', 1)) {
-            $passwordErrorCount = (int)Cache::get(AuthService::passwordLimitKey($email), 0);
-            if ($passwordErrorCount >= (int)config('v2board.password_limit_count', 5)) {
-                abort(500, __('There are too many password errors, please try again after :minute minutes.', [
-                    'minute' => config('v2board.password_limit_expire', 60)
-                ]));
-            }
-        }
-
         $user = User::where('email', $email)->first();
         if (!$user) {
             abort(500, __('Incorrect email or password'));
         }
-        if (!Helper::multiPasswordVerify(
-            $user->password_algo,
-            $user->password_salt,
-            $password,
-            $user->password)
-        ) {
-            if ((int)config('v2board.password_limit_enable')) {
-                Cache::put(
-                    AuthService::passwordLimitKey($email),
-                    (int)$passwordErrorCount + 1,
-                    60 * (int)config('v2board.password_limit_expire', 60)
-                );
-            }
+
+        $verdict = AuthService::checkPasswordWithLimit($user, $password);
+        if ($verdict === 'locked') {
+            abort(500, __('There are too many password errors, please try again after :minute minutes.', [
+                'minute' => config('v2board.password_limit_expire', 60)
+            ]));
+        }
+        if ($verdict !== null) {
             abort(500, __('Incorrect email or password'));
         }
 
@@ -190,6 +176,8 @@ class AuthController extends Controller
             abort(500, __('Reset failed'));
         }
         Cache::forget(CacheKey::get('EMAIL_VERIFY_CODE', $cacheKeyEmail));
+        Cache::forget($forgetRequestLimitKey);
+        Cache::forget(AuthService::passwordLimitKey($user->email));
         (new AuthService($user))->removeAllSession();
         return response([
             'data' => true
