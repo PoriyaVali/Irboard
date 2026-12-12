@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\Coupon;
 use App\Models\Order;
 use App\Models\User;
+use App\Services\OrderService;
 use App\Services\Telegram\TelegramBotService;
 use App\Services\Telegram\TelegramOrderService;
 use Illuminate\Support\Facades\DB;
@@ -27,6 +28,20 @@ class TelegramBotFixesTest extends TestCase
         $this->createInstallTables(['v2_bot_texts']);
         config(['v2board.telegram_bot_token' => 'test-token']);
         Http::fake(['*' => Http::response(['ok' => true, 'result' => ['message_id' => 1]], 200)]);
+    }
+
+    public function testCommissionButtonRecordsOnlyOneWalletTransfer()
+    {
+        $user = $this->makeUser(['telegram_id' => 9101, 'commission_balance' => 50000, 'balance' => 300]);
+        $this->tapButton($user, 'transfer_commission');
+        $this->tapButton($user, 'transfer_commission');
+        $this->assertSame(50300, (int)$user->fresh()->balance);
+        $this->assertSame(0, (int)$user->fresh()->commission_balance);
+        $orders = Order::where('user_id', $user->id)->get();
+        $this->assertCount(1, $orders);
+        $this->assertSame(50000, (int)$orders->first()->surplus_amount);
+        $this->assertSame(0, (int)$orders->first()->total_amount);
+        $this->assertNull($orders->first()->invite_user_id);
     }
 
     private function tapButton(User $user, string $data): void
@@ -125,6 +140,31 @@ class TelegramBotFixesTest extends TestCase
         $order = Order::where('trade_no', $result['trade_no'])->first();
         $user->update(['bot_step' => 'enter_coupon', 'bot_data' => json_encode(['trade_no' => $order->trade_no])]);
         return $order;
+    }
+
+    public function testPendingCouponReservesOneUseAndLatePaymentCannotReuseIt()
+    {
+        $user = $this->makeUser(['telegram_id' => 9102]);
+        $plan = $this->makePlan(['month_price' => 100000]);
+        $coupon = $this->coupon(['limit_use_with_user' => 1, 'limit_use' => 5]);
+        $order = $this->orderAwaitingCoupon($user, $plan);
+        $pending = $this->makeOrder($user, [
+            'plan_id' => $plan->id, 'coupon_id' => $coupon->id, 'total_amount' => 90000,
+        ]);
+
+        $this->message(9102, $coupon->code);
+        $this->assertNull($order->fresh()->coupon_id);
+        $this->assertSame(5, (int)$coupon->fresh()->limit_use);
+        $service = new OrderService($pending);
+        $this->assertTrue($service->cancel());
+        $user->refresh()->update(['bot_step' => 'enter_coupon', 'bot_data' => json_encode(['trade_no' => $order->trade_no])]);
+        $this->message(9102, $coupon->code);
+        $this->assertSame($coupon->id, (int)$order->fresh()->coupon_id);
+        $this->assertTrue($service->paid('late'));
+        $this->assertTrue($service->paid('late'));
+        $this->assertSame(4, (int)$pending->fresh()->status);
+        $this->assertNull($pending->fresh()->coupon_id);
+        $this->assertSame(90000, (int)$user->fresh()->balance);
     }
 
     public function testAFixedCouponTakesItsAmountNotThatManyPercent()

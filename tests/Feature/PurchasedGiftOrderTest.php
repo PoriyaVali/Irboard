@@ -34,7 +34,7 @@ class PurchasedGiftOrderTest extends TestCase
         // Exercise the real User middleware using its authenticated-session
         // cache path; tests never require a live Redis session server.
         $token = 'test-auth-' . bin2hex(random_bytes(16));
-        Cache::put($token, $user->only(['id', 'email', 'is_admin', 'is_staff']), 3600);
+        Cache::put(\App\Services\AuthService::authCacheKey($token), $user->only(['id', 'email', 'is_admin', 'is_staff']), 3600);
         return ['authorization' => $token];
     }
 

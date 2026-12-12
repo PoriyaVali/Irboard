@@ -47,7 +47,7 @@ class UserNetworkTest extends TestCase
     {
         $admin = $this->makeUser(['is_admin' => 1]);
         $token = 'net-admin-' . bin2hex(random_bytes(16));
-        Cache::put($token, $admin->only(['id', 'email', 'is_admin', 'is_staff']), 3600);
+        Cache::put(\App\Services\AuthService::authCacheKey($token), $admin->only(['id', 'email', 'is_admin', 'is_staff']), 3600);
         return ['authorization' => $token];
     }
 

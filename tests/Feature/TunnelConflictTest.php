@@ -34,7 +34,7 @@ class TunnelConflictTest extends TestCase
     private function auth(): array
     {
         $user = $this->makeUser(['is_admin' => 1]); $token = 'tunnel-test-' . bin2hex(random_bytes(16));
-        Cache::put($token, $user->only(['id', 'email', 'is_admin', 'is_staff']), 3600);
+        Cache::put(\App\Services\AuthService::authCacheKey($token), $user->only(['id', 'email', 'is_admin', 'is_staff']), 3600);
         return ['authorization' => $token];
     }
 

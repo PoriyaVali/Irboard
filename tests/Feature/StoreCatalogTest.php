@@ -38,7 +38,7 @@ class StoreCatalogTest extends TestCase
     {
         $user = $this->makeUser(['is_admin' => 1]);
         $token = 'store-' . bin2hex(random_bytes(16));
-        Cache::put($token, $user->only(['id', 'email', 'is_admin', 'is_staff']), 3600);
+        Cache::put(\App\Services\AuthService::authCacheKey($token), $user->only(['id', 'email', 'is_admin', 'is_staff']), 3600);
         return ['authorization' => $token];
     }
 
@@ -46,7 +46,7 @@ class StoreCatalogTest extends TestCase
     {
         $user = $this->makeUser();
         $token = 'store-u-' . bin2hex(random_bytes(16));
-        Cache::put($token, $user->only(['id', 'email', 'is_admin', 'is_staff']), 3600);
+        Cache::put(\App\Services\AuthService::authCacheKey($token), $user->only(['id', 'email', 'is_admin', 'is_staff']), 3600);
         return ['authorization' => $token];
     }
 

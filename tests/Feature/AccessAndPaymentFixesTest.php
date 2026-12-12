@@ -38,6 +38,51 @@ class AccessAndPaymentFixesTest extends TestCase
         return (new AuthService($user))->generateAuthData(Request::create('/', 'POST'))['auth_data'];
     }
 
+    public function testOnlySessionCacheEntriesCanAuthenticate()
+    {
+        $user = $this->makeUser();
+        Cache::put('fixture', $user->only(['id', 'email', 'is_admin', 'is_staff']), 60);
+        $this->assertFalse(AuthService::decryptAuthData('fixture'));
+        $this->assertFalse(AuthService::decryptAuthData(['fixture']));
+        $jwt = $this->authFor($user);
+        $user->update(['banned' => 1]);
+        $this->assertFalse(AuthService::decryptAuthData($jwt));
+    }
+
+    public function testRoleChangeRevokesEveryCachedSession()
+    {
+        $admin = $this->makeUser(['is_admin' => 1]);
+        $user = $this->makeUser(['is_staff' => 1]);
+        $tokens = [$this->authFor($user), $this->authFor($user)];
+        foreach ($tokens as $token) {
+            $this->assertSame(1, (int)AuthService::decryptAuthData($token)['is_staff']);
+        }
+        $route = app('router')->getRoutes()->getByAction(\App\Http\Controllers\V1\Admin\UserController::class . '@update');
+        $this->postJson('/' . $route->uri(), [
+            'id' => $user->id, 'email' => $user->email, 'banned' => 0, 'is_staff' => 0, 'is_admin' => 0,
+        ], ['authorization' => $this->authFor($admin)])->assertOk();
+        foreach ($tokens as $token) {
+            $this->assertFalse(AuthService::decryptAuthData($token));
+        }
+    }
+
+    public function testCommissionTransferRollsBackOnWalletWriteFailure()
+    {
+        $user = $this->makeUser(['commission_balance' => 100000]);
+        $this->withHeaders(['authorization' => $this->authFor($user)]);
+        DB::statement("CREATE TRIGGER reject_transfer BEFORE UPDATE OF commission_balance ON v2_user
+            BEGIN SELECT RAISE(ABORT, 'update failed'); END");
+        $this->postJson('/api/v1/user/transfer', ['transfer_amount' => 50000])->assertStatus(500);
+        $this->assertSame(0, DB::transactionLevel());
+        $this->assertSame(0, Order::where('user_id', $user->id)->count());
+        $this->assertSame(100000, (int)$user->fresh()->commission_balance);
+        $this->assertSame(0, (int)$user->fresh()->balance);
+        DB::statement('DROP TRIGGER reject_transfer');
+        $this->postJson('/api/v1/user/transfer', ['transfer_amount' => 50000])->assertOk();
+        $this->assertSame(50000, (int)$user->fresh()->commission_balance);
+        $this->assertSame(50000, (int)$user->fresh()->balance);
+    }
+
     private function staffPath(): string
     {
         return '/api/v1/staff/user/update';
