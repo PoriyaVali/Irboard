@@ -6,6 +6,7 @@ use Firebase\JWT\JWT;
 use Firebase\JWT\Key;
 use App\Models\User;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Cache\RedisStore;
 use Illuminate\Support\Facades\Redis;
 use Illuminate\Http\Request;
 
@@ -121,16 +122,25 @@ class AuthService
 
     private static function addSession($userId, $guid, $meta)
     {
-        $sessions = self::getSessionsFromRedis($userId);
-        $sessions[$guid] = $meta;
-        return self::saveSessionsToRedis($userId, $sessions);
+        return self::sessionLock($userId)->block(5, function () use ($userId, $guid, $meta) {
+            $sessions = self::getSessionsFromRedis($userId);
+            $sessions[$guid] = $meta;
+            return self::saveSessionsToRedis($userId, $sessions);
+        });
+    }
+
+    private static function sessionLock($userId)
+    {
+        // Every writer shares the lock on the same Redis connection as the session list.
+        $store = new RedisStore(Redis::getFacadeRoot(), '', 'session');
+        return $store->lock(CacheKey::get('USER_SESSIONS', $userId) . ':lock', 30);
     }
 
     // مستقیم از Redis DB 2 بخون (بدون Cache facade)
     private static function getSessionsFromRedis($userId)
     {
         $key = CacheKey::get("USER_SESSIONS", $userId);
-        $data = \Illuminate\Support\Facades\Redis::connection('session')->get($key);
+        $data = Redis::connection('session')->get($key);
         return $data ? unserialize($data) : [];
     }
 
@@ -138,14 +148,14 @@ class AuthService
     private static function saveSessionsToRedis($userId, $sessions)
     {
         $key = CacheKey::get("USER_SESSIONS", $userId);
-        return \Illuminate\Support\Facades\Redis::connection('session')->set($key, serialize($sessions));
+        return Redis::connection('session')->set($key, serialize($sessions));
     }
 
     // حذف از Redis DB 2
     private static function deleteSessionsFromRedis($userId)
     {
         $key = CacheKey::get("USER_SESSIONS", $userId);
-        return \Illuminate\Support\Facades\Redis::connection('session')->del($key);
+        return Redis::connection('session')->del($key);
     }
 
     public function getSessions()
@@ -155,27 +165,26 @@ class AuthService
 
     public function removeSession($sessionId)
     {
-        $sessions = self::getSessionsFromRedis($this->user->id);
-        // Forget the cached token as well, exactly as removeAllSession does.
-        // decryptAuthData() short-circuits on Cache::has($jwt) and never reaches
-        // checkSession(), so dropping the row on its own left that device
-        // working for the rest of the hour - a "sign this device out" button
-        // that did not sign anything out.
-        if (isset($sessions[$sessionId]['auth_data'])) {
-            Cache::forget($sessions[$sessionId]['auth_data']);
-        }
-        unset($sessions[$sessionId]);
-        return self::saveSessionsToRedis($this->user->id, $sessions);
+        return self::sessionLock($this->user->id)->block(5, function () use ($sessionId) {
+            $sessions = self::getSessionsFromRedis($this->user->id);
+            if (isset($sessions[$sessionId]['auth_data'])) {
+                Cache::forget($sessions[$sessionId]['auth_data']);
+            }
+            unset($sessions[$sessionId]);
+            return self::saveSessionsToRedis($this->user->id, $sessions);
+        });
     }
 
     public function removeAllSession()
     {
-        $sessions = self::getSessionsFromRedis($this->user->id);
-        foreach ($sessions as $guid => $meta) {
-            if (isset($meta['auth_data'])) {
-                Cache::forget($meta['auth_data']);
+        return self::sessionLock($this->user->id)->block(5, function () {
+            $sessions = self::getSessionsFromRedis($this->user->id);
+            foreach ($sessions as $meta) {
+                if (isset($meta['auth_data'])) {
+                    Cache::forget($meta['auth_data']);
+                }
             }
-        }
-        return self::deleteSessionsFromRedis($this->user->id);
+            return self::deleteSessionsFromRedis($this->user->id);
+        });
     }
 }

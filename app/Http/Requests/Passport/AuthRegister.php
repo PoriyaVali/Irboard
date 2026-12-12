@@ -14,6 +14,7 @@ class AuthRegister extends FormRequest
     public function rules()
     {
         return [
+            'invite_code' => 'nullable|string',
             'email' => 'required|email:strict',
             'password' => 'required|min:8'
         ];

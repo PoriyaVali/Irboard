@@ -30,7 +30,14 @@ def children(pid):
     try:
         return [int(p) for p in Path(f'/proc/{pid}/task/{pid}/children').read_text().split()]
     except FileNotFoundError:
-        return []
+        # The per-task children file is optional in Linux kernels. ps can
+        # still identify direct children from their parent PID in procfs.
+        result = subprocess.run(['ps', '--ppid', str(pid), '-o', 'pid='],
+                                capture_output=True, text=True)
+        if result.returncode == 1 and not result.stderr:
+            return []
+        result.check_returncode()
+        return [int(child) for child in result.stdout.split()]
 
 
 def start(source, case, max_requests):
