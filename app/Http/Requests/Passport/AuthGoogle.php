@@ -13,7 +13,10 @@ class AuthGoogle extends FormRequest
     public function rules()
     {
         return [
-            'code' => 'required|string',
+            'invite_code' => 'nullable|string',
+            'code' => 'required_without:error|string',
+            'error' => 'sometimes|string',
+            'redirect_uri' => 'sometimes|url',
         ];
     }
 
@@ -23,7 +26,7 @@ class AuthGoogle extends FormRequest
     public function messages()
     {
         return [
-            'code.required' => 'Google authorization code is required',
+            'code.required_without' => 'Google authorization code is required',
         ];
     }
 }

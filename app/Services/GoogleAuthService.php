@@ -23,6 +23,8 @@ class GoogleAuthService
      */
     public function getAuthorizationUrl(string $state = ''): string
     {
+        $this->requireConfiguration();
+
         $params = http_build_query(array_filter([
             'client_id'     => $this->clientId,
             'redirect_uri'  => $this->redirectUri,
@@ -41,6 +43,8 @@ class GoogleAuthService
      */
     public function getUserFromCode(string $code): ?array
     {
+        $this->requireConfiguration();
+
         // مرحله ۱: دریافت Access Token
         $tokenResponse = Http::asForm()->post('https://oauth2.googleapis.com/token', [
             'client_id'     => $this->clientId,
@@ -51,21 +55,32 @@ class GoogleAuthService
         ]);
 
         if (!$tokenResponse->successful()) {
-            Log::error('Google Token Error', $tokenResponse->json());
+            Log::warning('Google token exchange failed', ['status' => $tokenResponse->status()]);
             return null;
         }
 
         $accessToken = $tokenResponse->json('access_token');
+        if (!is_string($accessToken) || $accessToken === '') {
+            return null;
+        }
 
         // مرحله ۲: دریافت اطلاعات کاربر
         $userResponse = Http::withToken($accessToken)
             ->get('https://www.googleapis.com/oauth2/v2/userinfo');
 
         if (!$userResponse->successful()) {
-            Log::error('Google UserInfo Error', $userResponse->json());
+            Log::warning('Google userinfo failed', ['status' => $userResponse->status()]);
             return null;
         }
 
-        return $userResponse->json();
+        $profile = $userResponse->json();
+        return is_array($profile) ? $profile : null;
+    }
+
+    private function requireConfiguration(): void
+    {
+        if (!$this->clientId || !$this->clientSecret || !$this->redirectUri) {
+            throw new \RuntimeException('Google OAuth is not configured');
+        }
     }
 }

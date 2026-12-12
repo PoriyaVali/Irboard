@@ -839,6 +839,9 @@ jobs:
       - name: Staff reach only their own customers; a banned device stays banned; admins see each device's network
         run: vendor/bin/phpunit --no-coverage --fail-on-warning --fail-on-risky --filter 'StaffScopeTest|DeviceBanTest|UserNetworkTest'
 
+      - name: Google OAuth callbacks
+        run: vendor/bin/phpunit --no-coverage --fail-on-warning --fail-on-risky --filter GoogleAuthTest
+
       - name: Run tests (informational)
         continue-on-error: true
         run: |
