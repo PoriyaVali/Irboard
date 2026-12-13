@@ -60,10 +60,16 @@ def changes():
                     type: "form"
                 }), " ویرایش")), this.record && imnProtocolNames[this.record.type] && y.a.createElement(mMihomo, {key:this.record.type+"-context-"+this.record.id,record:this.record}, y.a.createElement("a", {"data-mihomo-edit":this.record.id}, y.a.createElement(m["a"], {type:"form"}), " ویرایش")))''', 1),
         ('ADD_MENU', '''                    }, y.a.createElement("a", null, this.getTypeTag("trusttunnel", "TrustTunnel")))))''', '''                    }, y.a.createElement("a", null, this.getTypeTag("trusttunnel", "TrustTunnel")))), Object.keys(imnProtocolNames).map(protocol=>y.a.createElement(p["a"].Item, {key:"mihomo-"+protocol},y.a.createElement(mMihomo,{key:protocol,protocol:protocol},y.a.createElement("a",{"data-mihomo-add":protocol},y.a.createElement(g["a"],{color:"#5B6FC7"},imnProtocolNames[protocol]))))))''', 1),
-        ('ADD_MENU_SCROLL', '''                    overlay: y.a.createElement(p["a"], null, y.a.createElement(p["a"].Item, null, y.a.createElement(mV2node, {''', '''                    overlay: y.a.createElement(p["a"], {style:{maxHeight:"65vh",overflowY:"auto"}}, y.a.createElement(p["a"].Item, null, y.a.createElement(mV2node, {''', 1),
+        # Hover emulation on touch screens can leave the trigger stuck after
+        # dismissing a drawer. Use the same click event for taps and keyboards.
+        ('ADD_MENU_SCROLL', '''                    overlay: y.a.createElement(p["a"], null, y.a.createElement(p["a"].Item, null, y.a.createElement(mV2node, {''', '''                    trigger: ["click"],
+                    overlay: y.a.createElement(p["a"], {style:{maxHeight:"min(65vh, calc(100vh - 144px))",overflowY:"auto",overscrollBehavior:"contain"}}, y.a.createElement(p["a"].Item, null, y.a.createElement(mV2node, {''', 1),
         ('ADD_TRIGGER', '''                }, y.a.createElement(l["a"], null, y.a.createElement(m["a"], {
                     type: "plus"
-                }))), y.a.createElement(s["a"], {''', '''                }, y.a.createElement(l["a"], {"data-mihomo-add-menu":true}, y.a.createElement(m["a"], {
+                }))), y.a.createElement(s["a"], {''', '''                }, y.a.createElement(l["a"], {
+                    "data-mihomo-add-menu":true, "aria-label":imnText("افزودن نود","Add node"), "aria-haspopup":"menu",
+                    htmlType:"button", style:{minWidth:44,height:44,margin:"-6px 0",verticalAlign:"middle",touchAction:"manipulation"}
+                }, y.a.createElement(m["a"], {
                     type: "plus"
                 }))), y.a.createElement(s["a"], {''', 1),
         ('ROW_NAME', '''}), y.a.createElement("span", null, e), /*__NODELOAD__*/''', '''}), imnProtocolNames[t.type] ? y.a.createElement(mMihomo,{record:t},y.a.createElement("a",{"data-mihomo-edit":t.id},e)) : y.a.createElement("span", null, e), /*__NODELOAD__*/''', 1),

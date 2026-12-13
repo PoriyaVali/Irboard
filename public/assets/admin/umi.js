@@ -109116,7 +109116,8 @@ function imnPortColumns(columns, nodes) {
                         padding: 15
                     }
                 }, y.a.createElement(d["a"], {
-/*__IMN_ADD_MENU_SCROLL_START__*/                    overlay: y.a.createElement(p["a"], {style:{maxHeight:"65vh",overflowY:"auto"}}, y.a.createElement(p["a"].Item, null, y.a.createElement(mV2node, {/*__IMN_ADD_MENU_SCROLL_END__*/
+/*__IMN_ADD_MENU_SCROLL_START__*/                    trigger: ["click"],
+                    overlay: y.a.createElement(p["a"], {style:{maxHeight:"min(65vh, calc(100vh - 144px))",overflowY:"auto",overscrollBehavior:"contain"}}, y.a.createElement(p["a"].Item, null, y.a.createElement(mV2node, {/*__IMN_ADD_MENU_SCROLL_END__*/
                         key: Math.random()
                     }, y.a.createElement("a", null, this.getTypeTag("v2node", "V2node")))), y.a.createElement(p["a"].Item, null, y.a.createElement(w["a"], {
                         key: Math.random()
@@ -109137,7 +109138,10 @@ function imnPortColumns(columns, nodes) {
                     }, y.a.createElement("a", null, this.getTypeTag("mdns", "MDNS")))), y.a.createElement(p["a"].Item, null, y.a.createElement(mTrusttunnel, {
                         key: Math.random()
 /*__IMN_ADD_MENU_START__*/                    }, y.a.createElement("a", null, this.getTypeTag("trusttunnel", "TrustTunnel")))), Object.keys(imnProtocolNames).map(protocol=>y.a.createElement(p["a"].Item, {key:"mihomo-"+protocol},y.a.createElement(mMihomo,{key:protocol,protocol:protocol},y.a.createElement("a",{"data-mihomo-add":protocol},y.a.createElement(g["a"],{color:"#5B6FC7"},imnProtocolNames[protocol]))))))/*__IMN_ADD_MENU_END__*/
-/*__IMN_ADD_TRIGGER_START__*/                }, y.a.createElement(l["a"], {"data-mihomo-add-menu":true}, y.a.createElement(m["a"], {
+/*__IMN_ADD_TRIGGER_START__*/                }, y.a.createElement(l["a"], {
+                    "data-mihomo-add-menu":true, "aria-label":imnText("افزودن نود","Add node"), "aria-haspopup":"menu",
+                    htmlType:"button", style:{minWidth:44,height:44,margin:"-6px 0",verticalAlign:"middle",touchAction:"manipulation"}
+                }, y.a.createElement(m["a"], {
                     type: "plus"
                 }))), y.a.createElement(s["a"], {/*__IMN_ADD_TRIGGER_END__*/
                     placeholder: "\u202b\u06a9\u0644\u0645\u0647 \u06a9\u0644\u06cc\u062f\u06cc \u0631\u0627 \u0628\u0631\u0627\u06cc \u062c\u0633\u062a\u062c\u0648 \u0648\u0627\u0631\u062f \u06a9\u0646\u06cc\u062f\u202c",

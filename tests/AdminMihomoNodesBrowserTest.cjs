@@ -88,6 +88,7 @@ async function openPage(lang = 'en', bundle = 'umi.js', auth = 'fixture-admin-to
     pages.add(page);
     await cdp.call('Page.enable', {}, sessionId);
     await cdp.call('Emulation.setDeviceMetricsOverride', { width: viewport.width, height: viewport.height, deviceScaleFactor: 1, mobile: viewport.width <= 768 }, sessionId);
+    if (viewport.touch) await cdp.call('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 5}, sessionId);
     if (viewport.userAgent) await cdp.call('Network.setUserAgentOverride', { userAgent: viewport.userAgent }, sessionId);
     await cdp.call('Page.navigate', { url: `${origin}/secure-fixture?lang=${lang}&bundle=${bundle}&token=${encodeURIComponent(auth)}#${route}` }, sessionId);
     if (route !== '/server/manage') { await page.wait('window.fixtureReady && document.querySelector("#main-container .ant-tabs-tab")'); return page; }
@@ -207,12 +208,59 @@ after(async () => {
         await fs.promises.rm(resolved, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
 });
-async function addMenu(page) {
-    const box = await page.evaluate('(()=>{const b=document.querySelector("[data-mihomo-add-menu]").getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2};})()');
-    await cdp.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 10, y: 10 }, page.sessionId);
-    await cdp.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x, y: box.y }, page.sessionId);
-    await page.wait('(()=>{const item=document.querySelector(".ant-dropdown:not(.ant-dropdown-hidden) [data-mihomo-add]");if(!item)return false;const menu=item.closest(".ant-dropdown"),box=menu.getBoundingClientRect();return box.width>100 && box.height>100 && Number(getComputedStyle(menu).opacity)>=.99;})()');
+const addButton = '[data-mihomo-add-menu]';
+const openMenu = '.ant-dropdown:not(.ant-dropdown-hidden) [data-mihomo-add]';
+async function activate(page, selector, touch = false) {
+    const point = await page.evaluate(`(() => {
+        const element = document.querySelector(${JSON.stringify(selector)});
+        const box = element.getBoundingClientRect();
+        const x = box.left + box.width / 2, y = box.top + box.height / 2;
+        const hit = element.contains(document.elementFromPoint(x, y));
+        const stack = hit ? [] : document.elementsFromPoint(x, y).slice(0, 6).map(el => el.tagName + '#' + el.id + '.' + el.className);
+        return {x, y, hit, stack};
+    })()`);
+    assert.ok(point.hit, selector + ' is covered or outside the viewport: ' + JSON.stringify(point));
+    const {x, y} = point;
+    if (touch) {
+        await cdp.call('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x, y}]}, page.sessionId);
+        await cdp.call('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []}, page.sessionId);
+    } else {
+        for (const type of ['mousePressed', 'mouseReleased']) {
+            await cdp.call('Input.dispatchMouseEvent', {type, x, y, button: 'left', clickCount: 1}, page.sessionId);
+        }
+    }
 }
+async function addMenu(page, touch = false) {
+    if (!await page.evaluate(`!!document.querySelector('${openMenu}')`)) await activate(page, addButton, touch);
+    await page.wait(`(()=>{const item=document.querySelector('${openMenu}');if(!item)return false;const menu=item.closest(".ant-dropdown"),box=menu.getBoundingClientRect();return box.width>100 && box.height>100 && Number(getComputedStyle(menu).opacity)>=.99;})()`);
+}
+test('touch opens, dismisses and reopens the node picker on phones and tablets', async () => {
+    for (const [width, height] of [[320, 568], [390, 844], [767, 720], [768, 1024], [820, 390], [1024, 768]]) {
+        if (width !== 320) portFixture();
+        const fa = width !== 768 && width !== 1024;
+        const page = await openPage(fa ? 'fa' : 'en', fa ? 'umi-fa.js' : 'umi.js', 'fixture-admin-token', {
+            width, height, touch: true,
+            userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36'
+        });
+        await page.wait('!document.querySelector(".ant-spin-spinning")');
+        assert.ok(await page.evaluate(`(() => {
+            const b = document.querySelector('${addButton}').getBoundingClientRect();
+            return b.width >= 44 && b.height >= 44 && b.left >= 0 && b.right <= innerWidth;
+        })()`), 'reachable tap target at width ' + width);
+        await addMenu(page, true);
+        await activate(page, addButton, true);
+        await page.wait(`!document.querySelector('${openMenu}')`);
+        await addMenu(page, true);
+        const item = '.ant-dropdown:not(.ant-dropdown-hidden) [data-mihomo-add="easytier"]';
+        await page.evaluate(`document.querySelector('${item}').scrollIntoView({block:"nearest"})`);
+        await activate(page, item, true);
+        await page.wait('document.querySelector("[data-mihomo-form=easytier]")');
+        await closeForm(page);
+        await page.wait(`!document.querySelector('${openMenu}')`);
+        await addMenu(page, true);
+        await page.close();
+    }
+});
 async function openForm(page, protocol) {
     await addMenu(page);
     await page.evaluate('document.querySelector(' + JSON.stringify('[data-mihomo-add="' + protocol + '"]').toString() + ').scrollIntoView({block:"nearest"})');

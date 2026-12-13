@@ -3,7 +3,7 @@
 
 <head>
     <link rel="stylesheet" href="/assets/admin/components.chunk.css?v={{$version}}">
-    <link rel="stylesheet" href="/assets/admin/umi.css?v={{$version}}">
+    <link rel="stylesheet" href="/assets/admin/umi.css?v={{$version}}-node-tap-1">
     <link rel="stylesheet" href="/assets/admin/custom.css?v={{$version}}">
     <link rel="stylesheet" href="/assets/admin/tailored-pricing.css?v={{$version}}-native-umi-1">
     <meta charset="utf-8">
@@ -43,7 +43,7 @@
     // so a genuinely different umi-fa.js build would still be picked up.
     window.adminLang = localStorage.getItem('admin_lang') || 'fa';
     var umiFile = window.adminLang === 'fa' ? 'umi-fa.js' : 'umi.js';
-    document.write('<script src="/assets/admin/' + umiFile + '?v={{$version}}-native-admin-forms-node-endpoints-3-serve-ips-1-products-1"><\/script>');
+    document.write('<script src="/assets/admin/' + umiFile + '?v={{$version}}-native-admin-forms-node-endpoints-3-serve-ips-1-products-1-node-tap-1"><\/script>');
 </script>
 </body>
 
