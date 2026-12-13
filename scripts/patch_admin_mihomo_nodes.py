@@ -101,7 +101,7 @@ def patch_text(text):
     marker = '        class q extends y.a.Component {'
     if block.count(marker) != 1:
         raise RuntimeError('Native node manager anchor changed')
-    source = FORM.read_text(encoding='utf-8')
+    source = FORM.with_name('admin_mihomo_profiles.js').read_text(encoding='utf-8') + '\n' + FORM.read_text(encoding='utf-8')
     block = block.replace(marker, fence('FORM', source) + marker)
     for key, original, updated, expected in changes():
         if block.count(original) != expected:

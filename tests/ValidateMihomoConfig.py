@@ -37,6 +37,15 @@ def main():
         if {p['type'] for p in extra} != {'http', 'socks5', 'mieru', 'shadowquic', 'sudoku', 'snell'}:
             raise SystemExit('Managed.json must contain the six managed protocols.')
         profiles = profiles + extra
+    # Irboard exports provider settings separately for V2bX. Only the
+    # subscriber side may become a client proxy.
+    gateways = args.profiles.with_name('subscribers.json')
+    if gateways.exists():
+        extra = json.loads(gateways.read_text())
+        if len(extra) != 7 or any(p.get('type') != 'socks5' or p.get('tls') is not True
+                                  or p.get('skip-cert-verify') is not False for p in extra):
+            raise SystemExit('Expected seven verified TLS gateway subscriptions.')
+        profiles.extend(extra)
     # VLESS over XHTTP with the node's settings mapped into xhttp-opts, from
     # XhttpSubscriptionTest.
     xhttp = args.profiles.with_name('Xhttp.json')

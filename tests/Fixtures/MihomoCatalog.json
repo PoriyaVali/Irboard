@@ -369,6 +369,7 @@
                 "required": false
             }
         },
+        "v2bx_gateway": false,
         "managed_server": false,
         "form": {
             "description": {
@@ -828,6 +829,7 @@
                 "required": false
             }
         },
+        "v2bx_gateway": false,
         "managed_server": true,
         "form": {
             "description": {
@@ -1312,6 +1314,7 @@
                 "required": false
             }
         },
+        "v2bx_gateway": false,
         "managed_server": true,
         "form": {
             "description": {
@@ -1770,6 +1773,7 @@
                 "required": false
             }
         },
+        "v2bx_gateway": false,
         "managed_server": true,
         "form": {
             "description": {
@@ -2320,6 +2324,7 @@
             "interface_name": {
                 "option": "interface-name",
                 "kind": "string",
+                "direct_only": true,
                 "label": {
                     "fa": "رابط خروجی کلاینت",
                     "en": "Client outgoing interface"
@@ -2334,6 +2339,7 @@
             "routing_mark": {
                 "option": "routing-mark",
                 "kind": "int",
+                "direct_only": true,
                 "label": {
                     "fa": "نشان مسیریابی کلاینت",
                     "en": "Client routing mark"
@@ -2362,6 +2368,7 @@
             "dialer_proxy": {
                 "option": "dialer-proxy",
                 "kind": "string",
+                "direct_only": true,
                 "label": {
                     "fa": "پراکسی واسط کلاینت",
                     "en": "Client dialer proxy"
@@ -2374,6 +2381,7 @@
                 "required": false
             }
         },
+        "v2bx_gateway": true,
         "managed_server": false,
         "form": {
             "description": {
@@ -2382,8 +2390,8 @@
             },
             "managed_description": null,
             "capability": {
-                "fa": "ابتدا سرویس یا شبکهٔ مقصد و اطلاعات کلاینت را بیرون V2bX آماده کنید و سپس پروفایل آن را اینجا وارد کنید. این نوع در حال حاضر ورودی سرور چندکاربرهٔ مدیریت‌شده ندارد؛ ذخیرهٔ این فرم به‌تنهایی سرور، حساب یا محدودیت سمت سرویس ایجاد نمی‌کند.",
-                "en": "Provision the destination service or network and client credentials outside V2bX first, then enter its profile here. This type currently has no managed multi-user server inbound; saving this form alone does not create its server, accounts or service-side limits."
+                "fa": "V2bX ورود کاربران و مصرف را با درگاه امن SOCKS5 مدیریت می‌کند. اطلاعات سرویس مقصد در پنل و روی سرور می‌ماند.",
+                "en": "V2bX manages logins and usage through a SOCKS5 gateway with TLS. Upstream credentials stay on the panel and server."
             },
             "endpoint": true,
             "defaults": {
@@ -2536,6 +2544,36 @@
                     },
                     "min": 0,
                     "max": 2147483647
+                },
+                "gateway": {
+                    "label": {
+                        "fa": "مدیریت کاربران با V2bX",
+                        "en": "Manage subscribers with V2bX"
+                    },
+                    "help": {
+                        "fa": "با فعال‌بودن درگاه، پنل ورود و مصرف هر کاربر را جداگانه مدیریت می‌کند. سرویس مقصد باید از قبل آماده باشد.",
+                        "en": "Use a gateway for individual access and traffic accounting. Prepare the upstream service first."
+                    }
+                },
+                "gateway_host": {
+                    "label": {
+                        "fa": "دامنهٔ سرور V2bX",
+                        "en": "V2bX server domain"
+                    },
+                    "help": {
+                        "fa": "دامنه‌ای که به سرور شما اشاره دارد. گواهی TLS برای همین دامنه لازم است.",
+                        "en": "Enter a domain pointing to your server. It needs a TLS certificate for this domain."
+                    }
+                },
+                "gateway_port": {
+                    "label": {
+                        "fa": "پورت درگاه",
+                        "en": "Gateway port"
+                    },
+                    "help": {
+                        "fa": "این پورت TCP را روی سرور باز کنید. برای هر نود پورت جداگانه انتخاب کنید.",
+                        "en": "Open this TCP port on the server. Use a separate port for each node."
+                    }
                 }
             },
             "sections": [
@@ -2599,6 +2637,45 @@
                         "en": "Change connection and client options only when needed."
                     }
                 }
+            ],
+            "gateway_fields": {
+                "private_key": {
+                    "label": {
+                        "fa": "کلید خصوصی اتصال WireGuard",
+                        "en": "WireGuard tunnel private key"
+                    },
+                    "help": {
+                        "fa": "کلید اتصال اختصاص‌یافته به درگاه را از فایل WireGuard بردارید. فقط V2bX از آن استفاده می‌کند.",
+                        "en": "Use the private key from the WireGuard profile assigned to the gateway. Only V2bX uses this key."
+                    }
+                },
+                "ip": {
+                    "label": {
+                        "fa": "IPv4 تونل",
+                        "en": "Tunnel IPv4"
+                    },
+                    "help": {
+                        "fa": "آدرس IPv4 درگاه در تونل را از فایل WireGuard بردارید.",
+                        "en": "Use the tunnel IPv4 assigned to the gateway in the WireGuard file."
+                    }
+                },
+                "ipv6": {
+                    "label": {
+                        "fa": "IPv6 تونل",
+                        "en": "Tunnel IPv6"
+                    },
+                    "help": {
+                        "fa": "اگر در فایل WireGuard آدرس IPv6 ندارید خالی بگذارید.",
+                        "en": "Leave blank if the WireGuard profile has no IPv6 address."
+                    }
+                }
+            },
+            "simple_fields": [
+                "ip",
+                "ipv6",
+                "private_key",
+                "public_key",
+                "pre_shared_key"
             ]
         }
     },
@@ -2966,6 +3043,7 @@
                 "required": false
             }
         },
+        "v2bx_gateway": false,
         "managed_server": true,
         "form": {
             "description": {
@@ -3426,6 +3504,7 @@
             "interface_name": {
                 "option": "interface-name",
                 "kind": "string",
+                "direct_only": true,
                 "label": {
                     "fa": "رابط خروجی کلاینت",
                     "en": "Client outgoing interface"
@@ -3440,6 +3519,7 @@
             "routing_mark": {
                 "option": "routing-mark",
                 "kind": "int",
+                "direct_only": true,
                 "label": {
                     "fa": "نشان مسیریابی کلاینت",
                     "en": "Client routing mark"
@@ -3468,6 +3548,7 @@
             "dialer_proxy": {
                 "option": "dialer-proxy",
                 "kind": "string",
+                "direct_only": true,
                 "label": {
                     "fa": "پراکسی واسط کلاینت",
                     "en": "Client dialer proxy"
@@ -3480,6 +3561,7 @@
                 "required": false
             }
         },
+        "v2bx_gateway": true,
         "managed_server": false,
         "form": {
             "description": {
@@ -3488,8 +3570,8 @@
             },
             "managed_description": null,
             "capability": {
-                "fa": "ابتدا سرویس یا شبکهٔ مقصد و اطلاعات کلاینت را بیرون V2bX آماده کنید و سپس پروفایل آن را اینجا وارد کنید. این نوع در حال حاضر ورودی سرور چندکاربرهٔ مدیریت‌شده ندارد؛ ذخیرهٔ این فرم به‌تنهایی سرور، حساب یا محدودیت سمت سرویس ایجاد نمی‌کند.",
-                "en": "Provision the destination service or network and client credentials outside V2bX first, then enter its profile here. This type currently has no managed multi-user server inbound; saving this form alone does not create its server, accounts or service-side limits."
+                "fa": "V2bX ورود کاربران و مصرف را با درگاه امن SOCKS5 مدیریت می‌کند. اطلاعات سرویس مقصد در پنل و روی سرور می‌ماند.",
+                "en": "V2bX manages logins and usage through a SOCKS5 gateway with TLS. Upstream credentials stay on the panel and server."
             },
             "endpoint": true,
             "defaults": {
@@ -3643,6 +3725,36 @@
                     },
                     "min": 0,
                     "max": 2147483647
+                },
+                "gateway": {
+                    "label": {
+                        "fa": "مدیریت کاربران با V2bX",
+                        "en": "Manage subscribers with V2bX"
+                    },
+                    "help": {
+                        "fa": "با فعال‌بودن درگاه، پنل ورود و مصرف هر کاربر را جداگانه مدیریت می‌کند. سرویس مقصد باید از قبل آماده باشد.",
+                        "en": "Use a gateway for individual access and traffic accounting. Prepare the upstream service first."
+                    }
+                },
+                "gateway_host": {
+                    "label": {
+                        "fa": "دامنهٔ سرور V2bX",
+                        "en": "V2bX server domain"
+                    },
+                    "help": {
+                        "fa": "دامنه‌ای که به سرور شما اشاره دارد. گواهی TLS برای همین دامنه لازم است.",
+                        "en": "Enter a domain pointing to your server. It needs a TLS certificate for this domain."
+                    }
+                },
+                "gateway_port": {
+                    "label": {
+                        "fa": "پورت درگاه",
+                        "en": "Gateway port"
+                    },
+                    "help": {
+                        "fa": "این پورت TCP را روی سرور باز کنید. برای هر نود پورت جداگانه انتخاب کنید.",
+                        "en": "Open this TCP port on the server. Use a separate port for each node."
+                    }
                 }
             },
             "sections": [
@@ -3706,6 +3818,64 @@
                         "en": "Change connection and client options only when needed."
                     }
                 }
+            ],
+            "gateway_fields": {
+                "tls": {
+                    "label": {
+                        "fa": "TLS سرویس GOST",
+                        "en": "GOST upstream TLS"
+                    },
+                    "help": {
+                        "fa": "این گزینه ارتباط V2bX با GOST را رمز می‌کند. اتصال TCP کاربر به درگاه همیشه TLS دارد.",
+                        "en": "Use TLS between V2bX and GOST. Subscriber TCP connections always use TLS."
+                    }
+                },
+                "password": {
+                    "label": {
+                        "fa": "رمز حساب GOST",
+                        "en": "GOST password"
+                    },
+                    "help": {
+                        "fa": "اگر سرویس GOST ورود می‌خواهد، رمز حساب درگاه را وارد کنید.",
+                        "en": "Enter the gateway account password if GOST requires authentication."
+                    }
+                },
+                "certificate": {
+                    "label": {
+                        "fa": "گواهی اتصال به GOST",
+                        "en": "GOST client certificate"
+                    },
+                    "help": {
+                        "fa": "برای mTLS متن گواهی PEM درگاه و کلید متناظر آن را وارد کنید.",
+                        "en": "For mutual TLS supply the gateway certificate as PEM and its matching key."
+                    }
+                },
+                "private_key": {
+                    "label": {
+                        "fa": "کلید گواهی GOST",
+                        "en": "GOST certificate key"
+                    },
+                    "help": {
+                        "fa": "برای mTLS کلید PEM گواهی اتصال به GOST را وارد کنید.",
+                        "en": "For mutual TLS paste the PEM key for the GOST client certificate."
+                    }
+                },
+                "username": {
+                    "label": {
+                        "fa": "نام کاربری سرویس مقصد",
+                        "en": "Upstream username"
+                    },
+                    "help": {
+                        "fa": "نام حساب سرویس مقصد را وارد کنید. پنل برای هر مشترک مشخصات جداگانه می‌سازد.",
+                        "en": "Use the account issued by the upstream service. Subscriber credentials are created separately."
+                    }
+                }
+            },
+            "simple_fields": [
+                "username",
+                "password",
+                "tls",
+                "sni"
             ]
         }
     },
@@ -3783,14 +3953,15 @@
                     "en": "SSH host keys"
                 },
                 "help": {
-                    "fa": "آرایهٔ کلیدهای عمومی میزبان سرور، هر کدام با قالب «ssh-ed25519 AAAA…»، مانند محتوای /etc/ssh/ssh_host_ed25519_key.pub یا یک خط ssh-keyscan. اگر host-key-algorithms خالی باشد، پنل آن را از نوع همین کلیدها می‌سازد تا سرور همان کلید را ارائه دهد. خالی، بررسی کلید میزبان را حذف می‌کند؛ این کلید ورود کلاینت نیست.",
-                    "en": "An array of server host public keys, each like \"ssh-ed25519 AAAA…\", such as /etc/ssh/ssh_host_ed25519_key.pub or one ssh-keyscan line. When host-key-algorithms is blank, the panel derives it from these key types so the server presents a pinned key. Leaving it blank disables host-key verification; these are not client login keys."
+                    "fa": "هر کلید عمومی تأییدشدهٔ سرور را در یک خط وارد کنید. خروجی ssh-keyscan را با مدیر SSH بررسی کنید. درگاه به کلید نیاز دارد. خالی گذاشتن آن در حالت مستقیم بررسی هویت میزبان را خاموش می‌کند. الگوریتم خودکار انتخاب می‌شود.",
+                    "en": "Paste one verified public host key per line. Confirm ssh-keyscan output with the SSH administrator. Gateways require a pin. Leaving it blank in direct mode disables host-key verification. Algorithms are detected automatically."
                 },
                 "section": "security",
                 "required": false,
+                "lines": true,
                 "placeholder": {
-                    "fa": "[\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA…\"]",
-                    "en": "[\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA…\"]"
+                    "fa": "ssh-ed25519 AAAA…",
+                    "en": "ssh-ed25519 AAAA…"
                 }
             },
             "host_key_algorithms": {
@@ -3842,6 +4013,7 @@
             "interface_name": {
                 "option": "interface-name",
                 "kind": "string",
+                "direct_only": true,
                 "label": {
                     "fa": "رابط خروجی کلاینت",
                     "en": "Client outgoing interface"
@@ -3856,6 +4028,7 @@
             "routing_mark": {
                 "option": "routing-mark",
                 "kind": "int",
+                "direct_only": true,
                 "label": {
                     "fa": "نشان مسیریابی کلاینت",
                     "en": "Client routing mark"
@@ -3884,6 +4057,7 @@
             "dialer_proxy": {
                 "option": "dialer-proxy",
                 "kind": "string",
+                "direct_only": true,
                 "label": {
                     "fa": "پراکسی واسط کلاینت",
                     "en": "Client dialer proxy"
@@ -3896,6 +4070,7 @@
                 "required": false
             }
         },
+        "v2bx_gateway": true,
         "managed_server": false,
         "form": {
             "description": {
@@ -3904,8 +4079,8 @@
             },
             "managed_description": null,
             "capability": {
-                "fa": "ابتدا سرویس یا شبکهٔ مقصد و اطلاعات کلاینت را بیرون V2bX آماده کنید و سپس پروفایل آن را اینجا وارد کنید. این نوع در حال حاضر ورودی سرور چندکاربرهٔ مدیریت‌شده ندارد؛ ذخیرهٔ این فرم به‌تنهایی سرور، حساب یا محدودیت سمت سرویس ایجاد نمی‌کند.",
-                "en": "Provision the destination service or network and client credentials outside V2bX first, then enter its profile here. This type currently has no managed multi-user server inbound; saving this form alone does not create its server, accounts or service-side limits."
+                "fa": "V2bX ورود کاربران و مصرف را با درگاه امن SOCKS5 مدیریت می‌کند. اطلاعات سرویس مقصد در پنل و روی سرور می‌ماند.",
+                "en": "V2bX manages logins and usage through a SOCKS5 gateway with TLS. Upstream credentials stay on the panel and server."
             },
             "endpoint": true,
             "defaults": {
@@ -4057,6 +4232,36 @@
                     },
                     "min": 0,
                     "max": 2147483647
+                },
+                "gateway": {
+                    "label": {
+                        "fa": "مدیریت کاربران با V2bX",
+                        "en": "Manage subscribers with V2bX"
+                    },
+                    "help": {
+                        "fa": "با فعال‌بودن درگاه، پنل ورود و مصرف هر کاربر را جداگانه مدیریت می‌کند. سرویس مقصد باید از قبل آماده باشد.",
+                        "en": "Use a gateway for individual access and traffic accounting. Prepare the upstream service first."
+                    }
+                },
+                "gateway_host": {
+                    "label": {
+                        "fa": "دامنهٔ سرور V2bX",
+                        "en": "V2bX server domain"
+                    },
+                    "help": {
+                        "fa": "دامنه‌ای که به سرور شما اشاره دارد. گواهی TLS برای همین دامنه لازم است.",
+                        "en": "Enter a domain pointing to your server. It needs a TLS certificate for this domain."
+                    }
+                },
+                "gateway_port": {
+                    "label": {
+                        "fa": "پورت درگاه",
+                        "en": "Gateway port"
+                    },
+                    "help": {
+                        "fa": "این پورت TCP را روی سرور باز کنید. برای هر نود پورت جداگانه انتخاب کنید.",
+                        "en": "Open this TCP port on the server. Use a separate port for each node."
+                    }
                 }
             },
             "sections": [
@@ -4116,6 +4321,35 @@
                         "en": "Change connection and client options only when needed."
                     }
                 }
+            ],
+            "gateway_fields": {
+                "private_key": {
+                    "label": {
+                        "fa": "کلید حساب SSH",
+                        "en": "SSH account key"
+                    },
+                    "help": {
+                        "fa": "اگر ورود با کلید است، کلید خصوصی حساب سرویس را از BEGIN تا END وارد کنید. حساب باید اجازهٔ TCP forwarding داشته باشد.",
+                        "en": "For key login paste the SSH account key from BEGIN to END. The account must permit TCP forwarding."
+                    }
+                },
+                "username": {
+                    "label": {
+                        "fa": "نام کاربری سرویس مقصد",
+                        "en": "Upstream username"
+                    },
+                    "help": {
+                        "fa": "نام حساب سرویس مقصد را وارد کنید. پنل برای هر مشترک مشخصات جداگانه می‌سازد.",
+                        "en": "Use the account issued by the upstream service. Subscriber credentials are created separately."
+                    }
+                }
+            },
+            "simple_fields": [
+                "username",
+                "password",
+                "private_key",
+                "private_key_passphrase",
+                "host_key"
             ]
         }
     },
@@ -4412,6 +4646,7 @@
                 "required": false
             }
         },
+        "v2bx_gateway": false,
         "managed_server": true,
         "form": {
             "description": {
@@ -5117,6 +5352,7 @@
                 "required": false
             }
         },
+        "v2bx_gateway": false,
         "managed_server": true,
         "form": {
             "description": {
@@ -5742,6 +5978,7 @@
                 "required": false
             }
         },
+        "v2bx_gateway": false,
         "managed_server": false,
         "form": {
             "description": {
@@ -6469,6 +6706,7 @@
             "interface_name": {
                 "option": "interface-name",
                 "kind": "string",
+                "direct_only": true,
                 "label": {
                     "fa": "رابط خروجی کلاینت",
                     "en": "Client outgoing interface"
@@ -6483,6 +6721,7 @@
             "routing_mark": {
                 "option": "routing-mark",
                 "kind": "int",
+                "direct_only": true,
                 "label": {
                     "fa": "نشان مسیریابی کلاینت",
                     "en": "Client routing mark"
@@ -6511,6 +6750,7 @@
             "dialer_proxy": {
                 "option": "dialer-proxy",
                 "kind": "string",
+                "direct_only": true,
                 "label": {
                     "fa": "پراکسی واسط کلاینت",
                     "en": "Client dialer proxy"
@@ -6523,6 +6763,7 @@
                 "required": false
             }
         },
+        "v2bx_gateway": true,
         "managed_server": false,
         "form": {
             "description": {
@@ -6531,8 +6772,8 @@
             },
             "managed_description": null,
             "capability": {
-                "fa": "ابتدا سرویس یا شبکهٔ مقصد و اطلاعات کلاینت را بیرون V2bX آماده کنید و سپس پروفایل آن را اینجا وارد کنید. این نوع در حال حاضر ورودی سرور چندکاربرهٔ مدیریت‌شده ندارد؛ ذخیرهٔ این فرم به‌تنهایی سرور، حساب یا محدودیت سمت سرویس ایجاد نمی‌کند.",
-                "en": "Provision the destination service or network and client credentials outside V2bX first, then enter its profile here. This type currently has no managed multi-user server inbound; saving this form alone does not create its server, accounts or service-side limits."
+                "fa": "V2bX ورود کاربران و مصرف را با درگاه امن SOCKS5 مدیریت می‌کند. اطلاعات سرویس مقصد در پنل و روی سرور می‌ماند.",
+                "en": "V2bX manages logins and usage through a SOCKS5 gateway with TLS. Upstream credentials stay on the panel and server."
             },
             "endpoint": true,
             "defaults": {
@@ -6687,6 +6928,36 @@
                     },
                     "min": 0,
                     "max": 2147483647
+                },
+                "gateway": {
+                    "label": {
+                        "fa": "مدیریت کاربران با V2bX",
+                        "en": "Manage subscribers with V2bX"
+                    },
+                    "help": {
+                        "fa": "با فعال‌بودن درگاه، پنل ورود و مصرف هر کاربر را جداگانه مدیریت می‌کند. سرویس مقصد باید از قبل آماده باشد.",
+                        "en": "Use a gateway for individual access and traffic accounting. Prepare the upstream service first."
+                    }
+                },
+                "gateway_host": {
+                    "label": {
+                        "fa": "دامنهٔ سرور V2bX",
+                        "en": "V2bX server domain"
+                    },
+                    "help": {
+                        "fa": "دامنه‌ای که به سرور شما اشاره دارد. گواهی TLS برای همین دامنه لازم است.",
+                        "en": "Enter a domain pointing to your server. It needs a TLS certificate for this domain."
+                    }
+                },
+                "gateway_port": {
+                    "label": {
+                        "fa": "پورت درگاه",
+                        "en": "Gateway port"
+                    },
+                    "help": {
+                        "fa": "این پورت TCP را روی سرور باز کنید. برای هر نود پورت جداگانه انتخاب کنید.",
+                        "en": "Open this TCP port on the server. Use a separate port for each node."
+                    }
                 }
             },
             "sections": [
@@ -6750,6 +7021,46 @@
                         "en": "Change connection and client options only when needed."
                     }
                 }
+            ],
+            "gateway_fields": {
+                "cert": {
+                    "label": {
+                        "fa": "گواهی اتصال OpenVPN",
+                        "en": "OpenVPN connection certificate"
+                    },
+                    "help": {
+                        "fa": "برای ورود با گواهی، متن cert را از فایل OpenVPN وارد کنید.",
+                        "en": "For certificate login paste the cert block from the OpenVPN profile."
+                    }
+                },
+                "key": {
+                    "label": {
+                        "fa": "کلید گواهی OpenVPN",
+                        "en": "OpenVPN certificate key"
+                    },
+                    "help": {
+                        "fa": "بخش key متناظر با گواهی اتصال را از فایل OpenVPN وارد کنید.",
+                        "en": "Paste the key block matching the certificate in the OpenVPN profile."
+                    }
+                },
+                "username": {
+                    "label": {
+                        "fa": "نام کاربری سرویس مقصد",
+                        "en": "Upstream username"
+                    },
+                    "help": {
+                        "fa": "نام حساب سرویس مقصد را وارد کنید. پنل برای هر مشترک مشخصات جداگانه می‌سازد.",
+                        "en": "Use the account issued by the upstream service. Subscriber credentials are created separately."
+                    }
+                }
+            },
+            "simple_fields": [
+                "proto",
+                "ca",
+                "username",
+                "password",
+                "cert",
+                "key"
             ]
         }
     },
@@ -6808,6 +7119,7 @@
             "state_dir": {
                 "option": "state-dir",
                 "kind": "string",
+                "direct_only": true,
                 "label": {
                     "fa": "مسیر وضعیت در کلاینت",
                     "en": "Client state directory"
@@ -6920,6 +7232,7 @@
             "interface_name": {
                 "option": "interface-name",
                 "kind": "string",
+                "direct_only": true,
                 "label": {
                     "fa": "رابط خروجی کلاینت",
                     "en": "Client outgoing interface"
@@ -6934,6 +7247,7 @@
             "routing_mark": {
                 "option": "routing-mark",
                 "kind": "int",
+                "direct_only": true,
                 "label": {
                     "fa": "نشان مسیریابی کلاینت",
                     "en": "Client routing mark"
@@ -6962,6 +7276,7 @@
             "dialer_proxy": {
                 "option": "dialer-proxy",
                 "kind": "string",
+                "direct_only": true,
                 "label": {
                     "fa": "پراکسی واسط کلاینت",
                     "en": "Client dialer proxy"
@@ -6974,6 +7289,7 @@
                 "required": false
             }
         },
+        "v2bx_gateway": true,
         "managed_server": false,
         "form": {
             "description": {
@@ -6982,8 +7298,8 @@
             },
             "managed_description": null,
             "capability": {
-                "fa": "ابتدا سرویس یا شبکهٔ مقصد و اطلاعات کلاینت را بیرون V2bX آماده کنید و سپس پروفایل آن را اینجا وارد کنید. این نوع در حال حاضر ورودی سرور چندکاربرهٔ مدیریت‌شده ندارد؛ ذخیرهٔ این فرم به‌تنهایی سرور، حساب یا محدودیت سمت سرویس ایجاد نمی‌کند.",
-                "en": "Provision the destination service or network and client credentials outside V2bX first, then enter its profile here. This type currently has no managed multi-user server inbound; saving this form alone does not create its server, accounts or service-side limits."
+                "fa": "V2bX ورود کاربران و مصرف را با درگاه امن SOCKS5 مدیریت می‌کند. اطلاعات سرویس مقصد در پنل و روی سرور می‌ماند.",
+                "en": "V2bX manages logins and usage through a SOCKS5 gateway with TLS. Upstream credentials stay on the panel and server."
             },
             "endpoint": false,
             "defaults": {
@@ -7135,6 +7451,36 @@
                     },
                     "min": 0,
                     "max": 2147483647
+                },
+                "gateway": {
+                    "label": {
+                        "fa": "مدیریت کاربران با V2bX",
+                        "en": "Manage subscribers with V2bX"
+                    },
+                    "help": {
+                        "fa": "با فعال‌بودن درگاه، پنل ورود و مصرف هر کاربر را جداگانه مدیریت می‌کند. سرویس مقصد باید از قبل آماده باشد.",
+                        "en": "Use a gateway for individual access and traffic accounting. Prepare the upstream service first."
+                    }
+                },
+                "gateway_host": {
+                    "label": {
+                        "fa": "دامنهٔ سرور V2bX",
+                        "en": "V2bX server domain"
+                    },
+                    "help": {
+                        "fa": "دامنه‌ای که به سرور شما اشاره دارد. گواهی TLS برای همین دامنه لازم است.",
+                        "en": "Enter a domain pointing to your server. It needs a TLS certificate for this domain."
+                    }
+                },
+                "gateway_port": {
+                    "label": {
+                        "fa": "پورت درگاه",
+                        "en": "Gateway port"
+                    },
+                    "help": {
+                        "fa": "این پورت TCP را روی سرور باز کنید. برای هر نود پورت جداگانه انتخاب کنید.",
+                        "en": "Open this TCP port on the server. Use a separate port for each node."
+                    }
                 }
             },
             "sections": [
@@ -7198,6 +7544,23 @@
                         "en": "Change connection and client options only when needed."
                     }
                 }
+            ],
+            "gateway_fields": {
+                "auth_key": {
+                    "label": {
+                        "fa": "کلید عضویت درگاه",
+                        "en": "Gateway registration key"
+                    },
+                    "help": {
+                        "fa": "برای عضویت درگاه، کلید ثبت Tailscale یا Headscale را وارد کنید. نام دستگاه خودکار ساخته می‌شود.",
+                        "en": "Enter a Tailscale or Headscale registration key for the gateway. Its hostname is generated automatically."
+                    }
+                }
+            },
+            "simple_fields": [
+                "auth_key",
+                "control_url",
+                "exit_node"
             ]
         }
     },
@@ -7230,6 +7593,7 @@
             "state_dir": {
                 "option": "state-dir",
                 "kind": "string",
+                "direct_only": true,
                 "label": {
                     "fa": "مسیر وضعیت در کلاینت",
                     "en": "Client state directory"
@@ -7258,6 +7622,7 @@
             "planet": {
                 "option": "planet",
                 "kind": "string",
+                "direct_only": true,
                 "label": {
                     "fa": "فایل Planet در کلاینت ZeroTier",
                     "en": "ZeroTier client planet file"
@@ -7555,6 +7920,7 @@
             "interface_name": {
                 "option": "interface-name",
                 "kind": "string",
+                "direct_only": true,
                 "label": {
                     "fa": "رابط خروجی کلاینت",
                     "en": "Client outgoing interface"
@@ -7569,6 +7935,7 @@
             "routing_mark": {
                 "option": "routing-mark",
                 "kind": "int",
+                "direct_only": true,
                 "label": {
                     "fa": "نشان مسیریابی کلاینت",
                     "en": "Client routing mark"
@@ -7597,6 +7964,7 @@
             "dialer_proxy": {
                 "option": "dialer-proxy",
                 "kind": "string",
+                "direct_only": true,
                 "label": {
                     "fa": "پراکسی واسط کلاینت",
                     "en": "Client dialer proxy"
@@ -7609,6 +7977,7 @@
                 "required": false
             }
         },
+        "v2bx_gateway": true,
         "managed_server": false,
         "form": {
             "description": {
@@ -7617,8 +7986,8 @@
             },
             "managed_description": null,
             "capability": {
-                "fa": "ابتدا سرویس یا شبکهٔ مقصد و اطلاعات کلاینت را بیرون V2bX آماده کنید و سپس پروفایل آن را اینجا وارد کنید. این نوع در حال حاضر ورودی سرور چندکاربرهٔ مدیریت‌شده ندارد؛ ذخیرهٔ این فرم به‌تنهایی سرور، حساب یا محدودیت سمت سرویس ایجاد نمی‌کند.",
-                "en": "Provision the destination service or network and client credentials outside V2bX first, then enter its profile here. This type currently has no managed multi-user server inbound; saving this form alone does not create its server, accounts or service-side limits."
+                "fa": "V2bX ورود کاربران و مصرف را با درگاه امن SOCKS5 مدیریت می‌کند. اطلاعات سرویس مقصد در پنل و روی سرور می‌ماند.",
+                "en": "V2bX manages logins and usage through a SOCKS5 gateway with TLS. Upstream credentials stay on the panel and server."
             },
             "endpoint": false,
             "defaults": {
@@ -7770,6 +8139,36 @@
                     },
                     "min": 0,
                     "max": 2147483647
+                },
+                "gateway": {
+                    "label": {
+                        "fa": "مدیریت کاربران با V2bX",
+                        "en": "Manage subscribers with V2bX"
+                    },
+                    "help": {
+                        "fa": "با فعال‌بودن درگاه، پنل ورود و مصرف هر کاربر را جداگانه مدیریت می‌کند. سرویس مقصد باید از قبل آماده باشد.",
+                        "en": "Use a gateway for individual access and traffic accounting. Prepare the upstream service first."
+                    }
+                },
+                "gateway_host": {
+                    "label": {
+                        "fa": "دامنهٔ سرور V2bX",
+                        "en": "V2bX server domain"
+                    },
+                    "help": {
+                        "fa": "دامنه‌ای که به سرور شما اشاره دارد. گواهی TLS برای همین دامنه لازم است.",
+                        "en": "Enter a domain pointing to your server. It needs a TLS certificate for this domain."
+                    }
+                },
+                "gateway_port": {
+                    "label": {
+                        "fa": "پورت درگاه",
+                        "en": "Gateway port"
+                    },
+                    "help": {
+                        "fa": "این پورت TCP را روی سرور باز کنید. برای هر نود پورت جداگانه انتخاب کنید.",
+                        "en": "Open this TCP port on the server. Use a separate port for each node."
+                    }
                 }
             },
             "sections": [
@@ -7833,6 +8232,31 @@
                         "en": "Change connection and client options only when needed."
                     }
                 }
+            ],
+            "gateway_fields": {
+                "network": {
+                    "label": {
+                        "fa": "شناسهٔ شبکهٔ ZeroTier",
+                        "en": "ZeroTier network ID"
+                    },
+                    "help": {
+                        "fa": "شناسهٔ ۱۶ رقمی هگزادسیمال را وارد کنید. پس از اتصال، عضویت دستگاه درگاه را در کنترلر تأیید کنید.",
+                        "en": "Enter the 16-digit hexadecimal network ID. Authorize the gateway on the controller when it joins."
+                    }
+                },
+                "identity_secret": {
+                    "label": {
+                        "fa": "بازیابی هویت درگاه",
+                        "en": "Restore gateway identity"
+                    },
+                    "help": {
+                        "fa": "برای ساخت هویت خودکار خالی بگذارید. فقط برای بازیابی هویت قبلی درگاه مقدار وارد کنید.",
+                        "en": "Leave blank to create an identity automatically. Supply a secret only to restore an existing gateway."
+                    }
+                }
+            },
+            "simple_fields": [
+                "network"
             ]
         }
     },
@@ -7930,19 +8354,21 @@
                     "en": "Network peers"
                 },
                 "help": {
-                    "fa": "آرایهٔ نشانی URI همتاهای موجود شبکه را وارد کنید، مثلاً tcp://node.example.com:11010. حداقل یک peers یا listeners لازم است، مگر no-listener را صریحاً خاموش کرده باشید.",
-                    "en": "Enter an array of existing peer URIs, for example tcp://node.example.com:11010. Supply peers or listeners unless no-listener is explicitly disabled."
+                    "fa": "نشانی هر همتای موجود را در یک خط وارد کنید. برای درگاه حداقل یک همتا لازم است.",
+                    "en": "Enter one existing peer URI per line. A gateway requires at least one peer."
                 },
                 "section": "connection",
                 "required": false,
+                "lines": true,
                 "placeholder": {
-                    "fa": "[\"tcp://node.example.com:11010\"]",
-                    "en": "[\"tcp://node.example.com:11010\"]"
+                    "fa": "tcp://node.example.com:11010",
+                    "en": "tcp://node.example.com:11010"
                 }
             },
             "listeners": {
                 "option": "listeners",
                 "kind": "json",
+                "direct_only": true,
                 "label": {
                     "fa": "ورودی‌های EasyTier",
                     "en": "EasyTier listeners"
@@ -7975,6 +8401,7 @@
             "mapped_listeners": {
                 "option": "mapped-listeners",
                 "kind": "json",
+                "direct_only": true,
                 "label": {
                     "fa": "ورودی‌های نگاشت‌شدهٔ EasyTier",
                     "en": "Mapped EasyTier listeners"
@@ -8011,6 +8438,7 @@
             "proxy_networks": {
                 "option": "proxy-networks",
                 "kind": "json",
+                "direct_only": true,
                 "label": {
                     "fa": "شبکه‌های Proxy در EasyTier",
                     "en": "EasyTier proxy networks"
@@ -8043,6 +8471,7 @@
             "state_dir": {
                 "option": "state-dir",
                 "kind": "string",
+                "direct_only": true,
                 "label": {
                     "fa": "مسیر وضعیت در کلاینت",
                     "en": "Client state directory"
@@ -8085,6 +8514,7 @@
             "enable_exit_node": {
                 "option": "enable-exit-node",
                 "kind": "bool",
+                "direct_only": true,
                 "label": {
                     "fa": "ارائهٔ exit node در EasyTier",
                     "en": "Provide an EasyTier exit node"
@@ -8324,6 +8754,7 @@
             "interface_name": {
                 "option": "interface-name",
                 "kind": "string",
+                "direct_only": true,
                 "label": {
                     "fa": "رابط خروجی کلاینت",
                     "en": "Client outgoing interface"
@@ -8338,6 +8769,7 @@
             "routing_mark": {
                 "option": "routing-mark",
                 "kind": "int",
+                "direct_only": true,
                 "label": {
                     "fa": "نشان مسیریابی کلاینت",
                     "en": "Client routing mark"
@@ -8366,6 +8798,7 @@
             "dialer_proxy": {
                 "option": "dialer-proxy",
                 "kind": "string",
+                "direct_only": true,
                 "label": {
                     "fa": "پراکسی واسط کلاینت",
                     "en": "Client dialer proxy"
@@ -8378,6 +8811,7 @@
                 "required": false
             }
         },
+        "v2bx_gateway": true,
         "managed_server": false,
         "form": {
             "description": {
@@ -8386,8 +8820,8 @@
             },
             "managed_description": null,
             "capability": {
-                "fa": "ابتدا سرویس یا شبکهٔ مقصد و اطلاعات کلاینت را بیرون V2bX آماده کنید و سپس پروفایل آن را اینجا وارد کنید. این نوع در حال حاضر ورودی سرور چندکاربرهٔ مدیریت‌شده ندارد؛ ذخیرهٔ این فرم به‌تنهایی سرور، حساب یا محدودیت سمت سرویس ایجاد نمی‌کند.",
-                "en": "Provision the destination service or network and client credentials outside V2bX first, then enter its profile here. This type currently has no managed multi-user server inbound; saving this form alone does not create its server, accounts or service-side limits."
+                "fa": "V2bX ورود کاربران و مصرف را با درگاه امن SOCKS5 مدیریت می‌کند. اطلاعات سرویس مقصد در پنل و روی سرور می‌ماند.",
+                "en": "V2bX manages logins and usage through a SOCKS5 gateway with TLS. Upstream credentials stay on the panel and server."
             },
             "endpoint": false,
             "defaults": {
@@ -8539,6 +8973,36 @@
                     },
                     "min": 0,
                     "max": 2147483647
+                },
+                "gateway": {
+                    "label": {
+                        "fa": "مدیریت کاربران با V2bX",
+                        "en": "Manage subscribers with V2bX"
+                    },
+                    "help": {
+                        "fa": "با فعال‌بودن درگاه، پنل ورود و مصرف هر کاربر را جداگانه مدیریت می‌کند. سرویس مقصد باید از قبل آماده باشد.",
+                        "en": "Use a gateway for individual access and traffic accounting. Prepare the upstream service first."
+                    }
+                },
+                "gateway_host": {
+                    "label": {
+                        "fa": "دامنهٔ سرور V2bX",
+                        "en": "V2bX server domain"
+                    },
+                    "help": {
+                        "fa": "دامنه‌ای که به سرور شما اشاره دارد. گواهی TLS برای همین دامنه لازم است.",
+                        "en": "Enter a domain pointing to your server. It needs a TLS certificate for this domain."
+                    }
+                },
+                "gateway_port": {
+                    "label": {
+                        "fa": "پورت درگاه",
+                        "en": "Gateway port"
+                    },
+                    "help": {
+                        "fa": "این پورت TCP را روی سرور باز کنید. برای هر نود پورت جداگانه انتخاب کنید.",
+                        "en": "Open this TCP port on the server. Use a separate port for each node."
+                    }
                 }
             },
             "sections": [
@@ -8602,6 +9066,12 @@
                         "en": "Change connection and client options only when needed."
                     }
                 }
+            ],
+            "gateway_fields": [],
+            "simple_fields": [
+                "network_name",
+                "network_secret",
+                "peers"
             ]
         }
     }

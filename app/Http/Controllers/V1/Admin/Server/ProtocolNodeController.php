@@ -4,6 +4,7 @@ namespace App\Http\Controllers\V1\Admin\Server;
 
 use App\Http\Controllers\Controller;
 use App\Protocols\Mihomo\Outbound;
+use App\Protocols\Mihomo\Gateway;
 use App\Protocols\Mihomo\ManagedServer;
 use App\Protocols\Mihomo\ProtocolRegistry;
 use Illuminate\Http\Request;
@@ -45,6 +46,7 @@ abstract class ProtocolNodeController extends Controller
             'tags' => 'nullable|array|max:20', 'tags.*' => 'required|string|max:100',
             'sort' => 'required|integer|between:0,2147483647', 'show' => 'required|boolean',
         ];
+        if (Gateway::supports($this->type)) $rules['gateway_host'] = 'sometimes|nullable|string|max:253';
         if (ManagedServer::supports($this->type)) $rules['managed'] = 'sometimes|boolean';
         foreach ($fields as $column => $field) $rules[$column] = 'sometimes|nullable|' . [
             'string' => 'string|max:65535', 'int' => 'integer', 'bool' => 'boolean', 'json' => 'array',
@@ -52,6 +54,10 @@ abstract class ProtocolNodeController extends Controller
         $unknown = array_diff(array_keys($request->except('user')), array_keys($rules));
         if ($unknown) throw ValidationException::withMessages([reset($unknown) => 'این فیلد متعلق به این پروتکل نیست.']);
         $params = $request->validate($rules);
+        if (array_key_exists('gateway_host', $params) && !Schema::hasColumn(ProtocolRegistry::table($this->type), 'gateway_host')) {
+            abort_if(!empty($params['gateway_host']), 503, 'ابتدا به‌روزرسانی پایگاه دادهٔ پنل را اجرا کنید.');
+            unset($params['gateway_host']);
+        }
         if (ManagedServer::supports($this->type)) abort_unless(Schema::hasColumn(ProtocolRegistry::table($this->type), 'managed'), 503, 'ابتدا به‌روزرسانی پایگاه دادهٔ پنل را اجرا کنید.');
         abort_if(strlen(json_encode($params)) > 131072, 422, 'تنظیمات بیش از حد بزرگ است.');
         $params['group_id'] = array_map('strval', $params['group_id']);
@@ -65,6 +71,11 @@ abstract class ProtocolNodeController extends Controller
             $node = isset($params['id']) ? ($rows[$params['id']] ?? null) : new $model();
             abort_unless($node, 404);
             unset($params['id']);
+            // Switching back in place could publish the gateway's private key or
+            // provider password. A direct profile must have its own credentials.
+            if ($node->gateway_host && array_key_exists('gateway_host', $params) && !$params['gateway_host']) {
+                throw ValidationException::withMessages(['gateway_host' => 'برای اتصال مستقیم یک پروفایل جدا بسازید تا اطلاعات خصوصی درگاه منتشر نشود.']);
+            }
             // Equal ports represent the default listener. Preserve a distinct NAT
             // mapping and any explicit override supplied with the edit.
             $linked = ManagedServer::supports($this->type) && $node->managed && !$node->parent_id && (int)$node->server_port === (int)$node->port;
@@ -85,6 +96,7 @@ abstract class ProtocolNodeController extends Controller
             } while (count($affected) !== $count);
             foreach (array_intersect_key($data, $affected) as $rowId => $row) {
                 $effective = Outbound::inherit($this->type, $row, $data);
+                Gateway::validate($this->type, $effective);
                 ManagedServer::validate($this->type, $effective);
                 ManagedServer::validateRoutes($effective);
                 $settings = ProtocolRegistry::options($this->type, $effective);

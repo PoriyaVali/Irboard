@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Protocols\Mihomo\Gateway;
 use App\Protocols\Mihomo\Outbound;
 use App\Protocols\Mihomo\ProtocolRegistry as Registry;
 use App\Services\ServerService;
@@ -51,6 +52,83 @@ class MihomoNodesTest extends TestCase
             'name' => 'native ' . $type, 'group_id' => ['1'], 'route_id' => [], 'parent_id' => null,
             'tags' => ['fixture'], 'rate' => 1, 'sort' => 0, 'show' => true,
         ], $attrs);
+    }
+
+    public function testGatewayPayloadsAndSubscriberIsolation(): void
+    {
+        config(['v2board.server_token' => 'managed-test-key']);
+        $headers = $this->auth();
+        $user = $this->makeUser(['group_id' => 1, 'uuid' => '00c68113-03c2-42cb-9f3c-976fe2b0eb94', 'expired_at' => time() + 3600]);
+        $user->transfer_enable = 100000;
+        $user->save();
+        $contracts = [];
+        foreach (Gateway::TYPES as $i => $type) {
+            $port = 4401 + $i;
+            $attrs = ['gateway_host' => 'edge.example.org', 'server_port' => $port];
+            if ($type === 'tailscale') $attrs += ['hostname' => null, 'auth_key' => 'fictional-key'];
+            if ($type === 'wireguard') $attrs['allowed_ips'] = ['10.0.0.0/8'];
+            $node = $this->node($type, $attrs);
+            $this->withHeaders($headers)->postJson($this->path($type, 'save'), $node)->assertOk()->assertJsonPath('id', 1);
+            $api = '/api/v1/server/UniProxy/config?token=managed-test-key&node_type=' . $type . '&node_id=1';
+            $this->getJson(str_replace('/config?', '/user?', $api))->assertOk()->assertJsonFragment(['uuid' => $user->uuid]);
+            $contracts[$type] = $this->getJson($api)->assertOk()->assertJsonPath('server_port', $port)
+                ->assertJsonPath('tls', true)->assertJsonPath('username', '{{uuid}}')->assertJsonPath('password', '{{uuid}}')
+                ->assertJsonPath('gateway.type', Registry::all()[$type]['mihomo_type'])->json();
+            $this->withHeaders($headers)->postJson($this->path($type, 'save'), ['id' => 1, 'gateway_host' => null] + $node)->assertStatus(422);
+            $this->withHeaders($headers)->postJson($this->path($type, 'save'), $this->node($type, ['parent_id' => 1]))->assertStatus(422);
+        }
+        $this->assertSame(['10.0.0.0/8'], $contracts['wireguard']['gateway']['peers'][0]['allowed-ips']);
+        $this->assertNotEmpty($contracts['ssh']['gateway']['host-key-algorithms']);
+        $this->assertTrue($contracts['easytier']['gateway']['no-listener']);
+        $this->assertSame('irboard-1', $contracts['tailscale']['gateway']['hostname']);
+        $adminRows = (new ServerService())->getAllProtocolNodes();
+        $this->assertCount(count(Gateway::TYPES), $adminRows);
+        foreach ($adminRows as $row) {
+            $this->assertTrue(\App\Services\LocalNodePorts::servedByV2bx($row));
+            $this->assertSame(['tcp'], \App\Services\LocalNodePorts::protocols($row));
+            $target = \App\Services\NodePortTargets::fromServers([$row])[0];
+            $this->assertSame(['edge.example.org', (string)$row['server_port'], 'tcp'], [$target['host'], $target['port'], $target['transport']]);
+        }
+        $nodes = (new ServerService())->getAvailableServers($user);
+        $this->assertCount(count(Gateway::TYPES), $nodes);
+        foreach ($nodes as $row) {
+            $this->assertTrue($row['managed']);
+            $this->assertSame(1, $row['is_online']);
+            $this->assertSame('edge.example.org', $row['host']);
+            $this->assertSame($contracts[$row['type']]['server_port'], $row['port']);
+            $this->assertSame(['name' => $row['name'], 'type' => 'socks5', 'server' => $row['host'], 'port' => $row['port'],
+                'username' => $user->uuid, 'password' => $user->uuid, 'tls' => true, 'skip-cert-verify' => false,
+                'udp' => $row['type'] !== 'ssh'], $row['mihomo']);
+            $this->assertEmpty(array_intersect_key($row, Registry::all()[$row['type']]['fields']));
+        }
+        $this->assertStringNotContainsString('fictional-', json_encode($nodes));
+        $this->assertStringNotContainsString('192.0.2.10', json_encode($nodes));
+        $user->d = $user->transfer_enable;
+        $user->save();
+        foreach (Gateway::TYPES as $type) {
+            $this->getJson('/api/v1/server/UniProxy/user?token=managed-test-key&node_type=' . $type . '&node_id=1')
+                ->assertOk()->assertJsonMissing(['uuid' => $user->uuid]);
+        }
+        if ($dir = getenv('IRBOARD_GATEWAY_CONTRACT_DIR')) {
+            if (!is_dir($dir)) mkdir($dir, 0700, true);
+            file_put_contents($dir . '/gateways.json', json_encode($contracts, JSON_THROW_ON_ERROR));
+            file_put_contents($dir . '/subscribers.json', json_encode(array_column($nodes, 'mihomo'), JSON_THROW_ON_ERROR));
+        }
+    }
+
+    public function testGatewayRejectsUnsafeUpstreamSettings(): void
+    {
+        $headers = $this->auth();
+        foreach ([
+            ['wireguard', ['gateway_host' => 'https://edge.example.org']],
+            ['ssh', ['host_key' => []]], ['ssh', ['username' => '{{uuid}}']],
+            ['ssh', ['server_port' => null]], ['tailscale', ['hostname' => 'gateway', 'control_url' => 'http://controller.example.org']],
+            ['zerotier', ['state_dir' => '/tmp/external']], ['easytier', ['listeners' => ['tcp://0.0.0.0:10000']]],
+            ['gostrelay', ['dialer_proxy' => 'DIRECT']],
+        ] as [$type, $attrs]) {
+            $node = $this->node($type, $attrs + ['gateway_host' => 'edge.example.org', 'server_port' => 443]);
+            $this->withHeaders($headers)->postJson($this->path($type, 'save'), $node)->assertStatus(422);
+        }
     }
 
     /**
