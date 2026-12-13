@@ -108103,7 +108103,109 @@ function imnNativeHelp(React, tree, protocol, owner) {
                 serverRoute: i
             }
         })(wV2node);
-/*__IMN_FORM_START__*//* Native React node editor. Uses the same Umi/DVA imports, Ant Design controls,
+/*__IMN_FORM_START__*//* Local, data-only import for the Umi drawer. Never interpret shell hooks,
+ * follow file references, or guess between multiple remote endpoints. */
+function imnEndpoint(value) {
+    var pair = /^(?:\[([a-f0-9:.]+)\]|([^\s\/:@?#]+)):(\d{1,5})$/i.exec(value.trim());
+    return pair && +pair[3] > 0 && +pair[3] <= 65535 ? {host: pair[1] || pair[2], port: +pair[3]} : null;
+}
+
+function imnProfile(type, text) {
+    function fail(line) {
+        // Never echo a line of the profile: it may contain a private key.
+        throw new Error(imnText('تنظیم نامعتبر، تکراری یا پشتیبانی‌نشده در خط ', 'Invalid, duplicate or unsupported setting at line ') + line);
+    }
+    function assign(target, key, value, line) {
+        if (Object.prototype.hasOwnProperty.call(target, key) || value === '') fail(line);
+        target[key] = value;
+    }
+    function list(value) { return value.split(',').map(part => part.trim()).filter(Boolean); }
+    function number(value, line) {
+        if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) fail(line);
+        return Number(value);
+    }
+    if (!text || text.length > 131072 || text.includes('\0')) throw new Error(imnText('فایل متنی حداکثر ۱۲۸ کیلوبایت وارد کنید.', 'Use a text profile up to 128 KiB.'));
+    var lines = text.replace(/^\uFEFF/, '').split(/\r?\n/), out = {};
+    if (type === 'wireguard') {
+        var section = '', peers = [], peer;
+        lines.forEach((raw, index) => {
+            var line = index + 1, entry = raw.split('#')[0].trim();
+            if (!entry || entry.startsWith(';')) return;
+            if (/^\[interface\]$/i.test(entry) && !section) { section = 'interface'; return; }
+            if (/^\[peer\]$/i.test(entry) && section) {
+                section = 'peer'; peer = {}; peers.push(peer); return;
+            }
+            var parts = /^([a-z]+)\s*=\s*(.+)$/i.exec(entry);
+            if (!parts || !section) fail(line);
+            var key = parts[1].toLowerCase(), value = parts[2].trim();
+            if (section === 'interface') {
+                if (key === 'address') list(value).forEach(ip => assign(out, ip.includes(':') ? 'ipv6' : 'ip', ip, line));
+                else if (key === 'privatekey') assign(out, 'private_key', value, line);
+                else if (key === 'mtu') assign(out, 'mtu', number(value, line), line);
+                else if (key === 'dns') { assign(out, 'dns', list(value), line); out.remote_dns_resolve = true; }
+                else fail(line);
+            } else if (key === 'endpoint') {
+                var endpoint = imnEndpoint(value);
+                if (!endpoint) fail(line);
+                assign(peer, 'server', endpoint.host, line); peer.port = endpoint.port;
+            } else if (key === 'publickey') assign(peer, 'public-key', value, line);
+            else if (key === 'presharedkey') assign(peer, 'pre-shared-key', value, line);
+            else if (key === 'allowedips') assign(peer, 'allowed-ips', list(value), line);
+            else if (key === 'persistentkeepalive') {
+                var interval = number(value, line);
+                if (out.persistent_keepalive != null && out.persistent_keepalive !== interval) fail(line);
+                out.persistent_keepalive = interval;
+            } else fail(line);
+        });
+        if (!out.private_key || !(out.ip || out.ipv6) || !peers.length ||
+            peers.some(p => !p.server || !p['public-key'] || !p['allowed-ips'] || !p['allowed-ips'].length)) {
+            throw new Error(imnText('آدرس، کلید خصوصی و اطلاعات کامل هر همتا لازم است.', 'Provide an address, private key and complete peer entries.'));
+        }
+        if (peers.length > 1) return Object.assign(out, {peers: peers, host: '', port: null});
+        out.host = peer.server; out.port = peer.port; out.public_key = peer['public-key'];
+        if (peer['pre-shared-key']) out.pre_shared_key = peer['pre-shared-key'];
+        out.allowed_ips = peer['allowed-ips'];
+        return out;
+    }
+    if (type !== 'openvpn') fail(1);
+    for (var i = 0; i < lines.length; i++) {
+        var entry = lines[i].trim(), line = i + 1;
+        if (!entry || /^[#;]/.test(entry)) continue;
+        var block = /^<(ca|cert|key|tls-auth|tls-crypt|tls-crypt-v2|auth-user-pass)>$/i.exec(entry);
+        if (block) {
+            var name = block[1].toLowerCase(), contents = [];
+            while (++i < lines.length && lines[i].trim().toLowerCase() !== '</' + name + '>') contents.push(lines[i]);
+            if (i === lines.length) fail(line);
+            if (name === 'auth-user-pass') {
+                if (contents.length !== 2) fail(line);
+                assign(out, 'username', contents[0], line); assign(out, 'password', contents[1], line);
+            } else assign(out, name.replace(/-/g, '_'), contents.join('\n').trim(), line);
+            continue;
+        }
+        var words = entry.replace(/\s+[#;].*$/, '').split(/\s+/), directive = words.shift().toLowerCase();
+        if (['client','tls-client','nobind','persist-key','persist-tun','auth-nocache','pull'].includes(directive) && !words.length) continue;
+        if (['verb','resolv-retry'].includes(directive) && words.length === 1) continue;
+        if (directive === 'auth-user-pass' && !words.length) continue;
+        if (directive === 'remote-cert-tls' && words.length === 1 && words[0] === 'server') continue;
+        if (directive === 'remote') {
+            if (!words.length || words.length > 3) fail(line);
+            assign(out, 'host', words[0].replace(/^\[(.+)\]$/, '$1'), line);
+            if (words[1]) assign(out, 'port', number(words[1], line), line);
+            if (words[2] && out.proto !== words[2]) assign(out, 'proto', words[2], line);
+        } else if (words.length === 1) {
+            var field = directive.replace(/-/g, '_');
+            if (field === 'proto' && out.proto === words[0]) continue;
+            if (['proto','dev','cipher','auth','data_ciphers_fallback','key_direction','comp_lzo'].includes(field)) assign(out, field, words[0], line);
+            else if (['port','ping','ping_restart','tran_window','tun_mtu'].includes(field)) assign(out, field === 'tun_mtu' ? 'mtu' : field, number(words[0], line), line);
+            else if (field === 'data_ciphers') assign(out, field, words[0].split(':'), line);
+            else fail(line);
+        } else fail(line);
+    }
+    if (!out.host || !out.ca || (!!out.cert !== !!out.key)) throw new Error(imnText('یک مقصد، CA داخلی و در صورت استفاده، جفت گواهی و کلید لازم است.', 'Expected one remote, embedded CA and a matching certificate/key pair if used.'));
+    return out;
+}
+
+/* Native React node editor. Uses the same Umi/DVA imports, Ant Design controls,
  * server drawer and action footer as the existing node editors. */
 var imnProtocolNames = {
     ssr: 'ShadowsocksR', socks5: 'SOCKS5', http: 'HTTP / HTTPS', snell: 'Snell',
@@ -108149,6 +108251,7 @@ async function imnMutation(owner, type, action, body) {
     finally { owner.imnBusy = false; }
 }
 function imnAddress(row) {
+    if (row.gateway_host) return row.gateway_host + ':' + row.server_port;
     if (row.host) return String(row.host) + (row.port ? ':' + row.port : row.port_range ? ':' + row.port_range : '');
     return row.network || row.hostname || row.network_name || imnProtocolNames[row.type] || '';
 }
@@ -108171,7 +108274,7 @@ class MihomoNodeDrawer extends y.a.Component {
         if (this.controller) this.controller.abort();
         var session = {token: imnToken(), scope: imnScope()}; this.session = session; this.controller = new AbortController();
         clearInterval(this.timer); this.timer = setInterval(() => { if (!this.current(session)) this.close(); }, 250);
-        this.setState({visible: true, busy: true, error: '', errors: {}, server: null, catalog: null, drafts: {}, advanced: false});
+        this.setState({visible: true, busy: true, imported: false, error: '', errors: {}, server: null, catalog: null, drafts: {}, advanced: false});
         try {
             var data = await imnApi('protocols', undefined, session, this.controller); if (!this.current(session)) return;
             var type = this.props.record ? this.props.record.type : this.props.protocol;
@@ -108184,6 +108287,10 @@ class MihomoNodeDrawer extends y.a.Component {
                 group_id: [], route_id: [], tags: [], parent_id: null, show: false, sort: 0, managed: false
             }, imnCopy((definition.form || {}).defaults || {}));
             server.type = type;
+            if (definition.v2bx_gateway) {
+                server.gateway = this.props.record ? !!server.gateway_host : true;
+                if (!this.props.record) server.server_port = 443;
+            }
             // Keep the external draft separate. Never prefill it with the managed
             // Sudoku master key or a saved subscriber template.
             if (server.managed) Object.keys(definition.fields).forEach(column => {
@@ -108191,14 +108298,70 @@ class MihomoNodeDrawer extends y.a.Component {
             });
             server.group_id = (server.group_id || []).map(String); server.route_id = (server.route_id || []).map(String);
             var linked = definition.managed_server && server.managed && !server.parent_id;
-            var advanced = !!this.props.record && !linked && Object.keys(definition.fields).some(column =>
+            var advanced = definition.v2bx_gateway ? !!(type === 'wireguard' && server.peers && server.peers.length) :
+                !!this.props.record && !linked && Object.keys(definition.fields).some(column =>
                 this.sectionOf(column, server, definition) === 'advanced' && server[column] != null);
-            this.setState({catalog: data.protocols, server: server, drafts: {}, busy: false, advanced: advanced, autoPort: linked && Number(server.port) === Number(server.server_port)});
+            this.setState({catalog: data.protocols, server: server, drafts: {}, busy: false, advanced: advanced, manualGatewayPort: false, autoPort: linked && Number(server.port) === Number(server.server_port)});
         } catch (error) { if (this.current(session)) this.setState({busy: false, error: error.message}); }
     }
     definition() { return this.state.catalog[this.state.server.type]; }
     // Only a managed root node runs a V2bX listener; external services and relays have no service port.
     listens(server) { return !!(this.definition().managed_server && !server.parent_id && server.managed); }
+    gateway(server) { return !!(this.definition().v2bx_gateway && server.gateway && !server.parent_id); }
+    gatewayPorts(server) {
+        var host = String(server.gateway_host || '').trim().toLowerCase();
+        return new Set(this.props.nodes.filter(row =>
+            (row.gateway_host || row.managed) && !row.parent_id && host && imnPortProtocols(row).includes('tcp') &&
+            String(row.gateway_host || row.host || '').toLowerCase() === host &&
+            !(server.type === row.type && Number(server.id) === Number(row.id))
+        ).map(row => Number(row.server_port || row.port)));
+    }
+    suggestedPort(server) {
+        var used = this.gatewayPorts(server), port = 443;
+        if (used.has(port)) {
+            port = 8443;
+            while (used.has(port) && port <= 65535) port++;
+        }
+        return port <= 65535 ? port : null;
+    }
+    suggestName(server) {
+        var hint = server.gateway && server.gateway_host || server.host || server.network_name || server.network ||
+            server.hostname || (server.peers && server.peers[0] && server.peers[0].server);
+        if (!hint && server.type === 'tailscale' && (server.auth_key || server.control_url)) return imnProtocolNames[server.type];
+        return hint && hint.trim() ? (imnProtocolNames[server.type] + ' · ' + hint.trim()).slice(0, 255) : '';
+    }
+    async readProfile(file) {
+        var session = this.session;
+        if (!session || !file || this.state.busy) return;
+        this.setState({busy: true, error: ''});
+        try {
+            if (file.size > 131072) throw new Error(imnText('حداکثر حجم فایل ۱۲۸ کیلوبایت است.', 'Files must be at most 128 KiB.'));
+            var text = await file.text();
+            if (!this.current(session)) return;
+            var previous = this.state.server, definition = this.definition(), values = imnProfile(previous.type, text);
+            var server = Object.assign({}, previous), defaults = definition.form.defaults;
+            // Keep publication and access choices, but never mix profiles.
+            Object.keys(definition.fields).forEach(key => { delete server[key]; });
+            Object.keys(defaults).forEach(key => { if (definition.fields[key]) server[key] = defaults[key]; });
+            Object.assign(server, {host: '', port: defaults.port}, values);
+            if (!previous.name || previous.name === this.suggestName(previous)) server.name = this.suggestName(server);
+            this.setState({server: server, busy: false, drafts: {}, errors: {}, advanced: !!values.peers, imported: true});
+        } catch (error) {
+            if (this.current(session)) this.setState({busy: false, imported: false, error: error.message});
+        }
+    }
+    profileInput(server) {
+        if (server.id || server.parent_id || !['wireguard', 'openvpn'].includes(server.type)) return null;
+        var ext = server.type === 'wireguard' ? '.conf' : '.ovpn';
+        return y.a.createElement('div', {key: 'import', className: 'form-group'},
+            y.a.createElement('label', {className: 'ant-btn', style: {maxWidth: '100%', cursor: 'pointer'}},
+                imnText('ورود از فایل ', 'Import profile ') + ext,
+                y.a.createElement('input', {type: 'file', accept: ext, hidden: true, disabled: this.state.busy, 'data-mihomo-import': true,
+                    onChange: event => { var file = event.target.files[0]; event.target.value = ''; this.readProfile(file); }})),
+            y.a.createElement('small', {className: 'form-text text-muted', role: 'status', 'data-mihomo-import-status': true},
+                this.state.imported ? imnText('فایل خوانده شد. پیش از ثبت، مقادیر را بررسی کنید.', 'Imported. Review the fields before saving.') :
+                    imnText('فایل در مرورگر خوانده می‌شود و تنظیمات سرویس را جایگزین می‌کند.', 'Read locally in the browser. Replaces the upstream settings.')));
+    }
     usesRange(server) {
         var source = this.source(server);
         return server.type === 'mieru' && !source.managed && !!source.port_range;
@@ -108216,6 +108379,9 @@ class MihomoNodeDrawer extends y.a.Component {
         if (column === 'obfs_opts' && this.simpleSnell(server)) return 'connection';
         var field = (definition || this.definition()).fields[column];
         if (server.managed && this.automatic(field)) return null;
+        if (server.gateway && (field.direct_only || column === 'no_listener')) return null;
+        if (server.type === 'wireguard' && server.peers && server.peers.length &&
+            ['public_key', 'pre_shared_key', 'reserved', 'allowed_ips'].includes(column)) return null;
         if (column === 'private_key_passphrase' && !server.private_key) return null;
         // Limit this to protocols with an explicit TLS switch. QUIC also uses SNI.
         if (['http', 'socks5', 'gostrelay'].includes(server.type) && !server.tls &&
@@ -108235,7 +108401,33 @@ class MihomoNodeDrawer extends y.a.Component {
     common(key, value) {
         this.setState(state => {
             var server = Object.assign({}, state.server, {[key]: value}), errors = Object.assign({}, state.errors);
+            var pair = null;
             delete errors[key];
+            if (this.definition().v2bx_gateway) {
+                if (key === 'gateway') {
+                    if (value) {
+                        server.server_port = this.suggestedPort(server);
+                        delete errors.parent_id;
+                    } else {
+                        server.server_port = (this.props.record || {}).server_port || null;
+                        delete errors.gateway_host; delete errors.server_port;
+                    }
+                }
+                if (key === 'host' || key === 'gateway_host') {
+                    pair = imnEndpoint(value);
+                    if (pair) {
+                        server[key] = pair.host;
+                        var port = key === 'host' ? 'port' : 'server_port';
+                        server[port] = pair.port; delete errors[port];
+                    } else if (key === 'gateway_host' && !server.id && !state.manualGatewayPort) {
+                        server.server_port = this.suggestedPort(server);
+                        delete errors.server_port;
+                    }
+                }
+                if (!server.id && key !== 'name' && (!server.name || server.name === this.suggestName(state.server))) {
+                    server.name = this.suggestName(server); delete errors.name;
+                }
+            }
             if (key === 'managed') Object.keys(this.definition().fields).forEach(column => {
                 if (this.automatic(this.definition().fields[column])) delete errors[column];
             });
@@ -108259,7 +108451,8 @@ class MihomoNodeDrawer extends y.a.Component {
                 drafts = Object.assign({}, drafts);
                 delete drafts.obfs_opts;
             }
-            return {server: server, autoPort: autoPort, drafts: drafts, errors: errors, error: ''};
+            return {server: server, autoPort: autoPort, drafts: drafts, errors: errors, error: '',
+                manualGatewayPort: key === 'gateway' ? false : state.manualGatewayPort || key === 'server_port' || !!(key === 'gateway_host' && pair)};
         });
     }
     json(column, text) {
@@ -108274,6 +108467,13 @@ class MihomoNodeDrawer extends y.a.Component {
         });
     }
     guide(key) {
+        if (this.gateway(this.state.server)) {
+            var guides = this.definition().form.gateway_fields || {};
+            if (Object.prototype.hasOwnProperty.call(guides, key)) return Object.assign({}, this.definition().fields[key], guides[key]);
+            if (key === 'server_port') return this.definition().form.common.gateway_port;
+            if (key === 'host') return {label: imnText('آدرس سرویس مقصد', 'Upstream host'), help: imnText('آدرس سرویس بیرونی را وارد کنید. پورت همراه آدرس خودکار جدا می‌شود.', 'Enter the upstream host. A pasted host and port are split automatically.')};
+            if (key === 'port') return {label: imnText('پورت مقصد', 'Upstream port'), help: imnText('پورت سرویس مقصد را از تنظیمات همان سرویس بگیرید.', 'Use the port assigned by the upstream service.')};
+        }
         if (key === 'sni' && this.state.server.type === 'shadowquic' && this.listens(this.state.server)) return {
             label: imnText('دامنهٔ مقصد QUIC برای JLS', 'JLS upstream hostname'),
             help: imnText('برای ساخت دستور راه‌اندازی، دامنهٔ یک سرویس QUIC مستقل روی پورت ۴۴۳ را وارد کنید. اگر مقصد را روی سرور تنظیم می‌کنید، این قسمت اختیاری است.', 'Enter a separate QUIC hostname on port 443 to generate the setup command. Leave blank for manual upstream setup.'),
@@ -108320,6 +108520,7 @@ class MihomoNodeDrawer extends y.a.Component {
     }
     toggle(key) {
         return y.a.createElement('div', null, y.a.createElement(f['a'], Object.assign({}, this.controlProps(key), {
+            disabled: this.state.busy || !!(key === 'gateway' && this.props.record && this.props.record.gateway_host),
             checked: !!this.state.server[key], checkedChildren: imnText('فعال', 'On'), unCheckedChildren: imnText('غیرفعال', 'Off'),
             onChange: value => this.common(key, value)
         })));
@@ -108329,6 +108530,16 @@ class MihomoNodeDrawer extends y.a.Component {
         if (column === 'obfs_opts' && this.simpleSnell(this.state.server)) {
             control = this.input(column, {placeholder: 'www.example.com', value: value && value.host || '',
                 onChange: event => this.common(column, Object.assign({}, value, {mode: 'shadow-tls', version: 3, host: event.target.value}))});
+        } else if (field.lines) {
+            control = y.a.createElement(s['a'].TextArea, Object.assign({}, this.controlProps(column), {
+                rows: 2, dir: 'ltr', autoComplete: 'off', spellCheck: false, placeholder: imnLocale(field.placeholder),
+                value: Object.prototype.hasOwnProperty.call(this.state.drafts, column) ? this.state.drafts[column] : (value || []).join('\n'),
+                onChange: event => {
+                    var text = event.target.value, entries = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+                    this.common(column, entries.length ? entries : null);
+                    this.setState(state => ({drafts: Object.assign({}, state.drafts, {[column]: text})}));
+                }
+            }));
         } else if (field.kind === 'bool') {
             control = this.select(column, [
                 {value: '', label: imnText('پیش‌فرض پروتکل', 'Protocol default')},
@@ -108350,13 +108561,14 @@ class MihomoNodeDrawer extends y.a.Component {
                 dir: 'ltr', min: field.min, max: field.max, step: field.kind === 'int' ? 1 : undefined,
                 onChange: event => this.common(column, field.kind === 'int' ? (event.target.value === '' ? null : Number(event.target.value)) : event.target.value)});
         }
-        return this.field(column, control, {required: field.required || (field.required_external && !this.state.server.managed)});
+        return this.field(column, control, {required: field.required ||
+            (this.gateway(this.state.server) && (column === 'host_key' || (column === 'peers' && this.state.server.type === 'easytier'))) || (field.required_external && !this.state.server.managed)});
     }
     parents() {
         var server = this.state.server, rows = this.props.nodes.filter(row => row.type === server.type), blocked = new Set([Number(server.id)]);
         var changed = true;
         while (changed) { changed = false; rows.forEach(row => { if (blocked.has(Number(row.parent_id)) && !blocked.has(Number(row.id))) { blocked.add(Number(row.id)); changed = true; } }); }
-        return rows.filter(row => !blocked.has(Number(row.id)));
+        return rows.filter(row => !row.gateway_host && !blocked.has(Number(row.id)));
     }
     section(key, title, help, content) {
         return y.a.createElement('section', {key: key, 'data-mihomo-section': key, style: {marginBottom: 20}},
@@ -108365,6 +108577,9 @@ class MihomoNodeDrawer extends y.a.Component {
     }
     protocolSection(key) {
         var definition = this.definition(), server = this.state.server, columns = Object.keys(definition.fields).filter(column => this.sectionOf(column, server) === key);
+        if (definition.v2bx_gateway && !this.state.advanced) {
+            columns = columns.filter(column => definition.form.simple_fields.includes(column));
+        }
         if (this.listens(server) && !this.state.advanced) {
             columns = columns.filter(column => (column === 'obfs_opts' && this.simpleSnell(server)) ||
                 (column === 'sni' && server.type === 'shadowquic'));
@@ -108372,6 +108587,10 @@ class MihomoNodeDrawer extends y.a.Component {
         if (!columns.length || server.parent_id) return null;
         var section = ((definition.form || {}).sections || []).find(section => section.key === key) || {};
         var help = this.listens(server) && section.managed_help ? section.managed_help : section.help;
+        if (this.gateway(server) && key === 'credentials') return this.section(key,
+            imnText('حساب سرویس مقصد', 'Upstream account'),
+            imnText('V2bX با این حساب به سرویس وصل می‌شود. مشخصات ورود کاربران خودکار است.', 'V2bX connects with this account. Subscriber login details are generated automatically.'),
+            columns.map(column => this.protocolField(column)));
         return this.section(key, imnLocale(section.label, imnText('تنظیمات پروتکل', 'Protocol settings')), imnLocale(help), columns.map(column => this.protocolField(column)));
     }
     validate() {
@@ -108385,20 +108604,20 @@ class MihomoNodeDrawer extends y.a.Component {
         if (!overlay && !String(server.host || '').trim()) errors.host = required;
         if (!overlay && server.host && /[\s\x00-\x1f/]/.test(server.host)) errors.host = imnText('فقط دامنه یا IP وارد کنید؛ بدون https:// یا مسیر.', 'Enter only a domain or IP, without https:// or a path.');
         ['port', 'server_port'].forEach(key => {
-            if (key === 'server_port' && !this.listens(server)) return;
+            if (key === 'server_port' && !this.listens(server) && !this.gateway(server)) return;
             // A managed node listens on its connection port unless told otherwise.
             if (key === 'port' && this.usesRange(server)) return;
-            var needed = key === 'port' && !overlay;
+            var needed = key === 'port' ? !overlay : this.gateway(server);
             if ((server[key] == null || server[key] === '') && !needed) return;
             if (!Number.isInteger(Number(server[key])) || Number(server[key]) < 1 || Number(server[key]) > 65535) errors[key] = imnText('یک پورت معتبر بین ۱ و ۶۵۵۳۵ وارد کنید.', 'Enter a port from 1 to 65535.');
         });
         if (!server.parent_id) {
             Object.keys(definition.fields).forEach(column => {
                 var field = definition.fields[column], value = server[column];
-                if (server.managed && this.automatic(field)) return;
+                if ((server.managed && this.automatic(field)) || (this.gateway(server) && field.direct_only)) return;
                 if ((field.required || (field.required_external && !server.managed)) && (value == null || value === '')) errors[column] = required;
                 if (field.kind === 'int' && value != null && value !== '' && (!Number.isInteger(Number(value)) || (field.min != null && value < field.min) || (field.max != null && value > field.max))) errors[column] = imnText('یک عدد صحیح در بازهٔ مشخص‌شده وارد کنید.', 'Enter an integer within the stated range.');
-                if (!(column === 'obfs_opts' && this.simpleSnell(server)) && Object.prototype.hasOwnProperty.call(this.state.drafts, column) && this.state.drafts[column].trim()) {
+                if (!field.lines && !(column === 'obfs_opts' && this.simpleSnell(server)) && Object.prototype.hasOwnProperty.call(this.state.drafts, column) && this.state.drafts[column].trim()) {
                     try { var parsed = JSON.parse(this.state.drafts[column]); if (!parsed || typeof parsed !== 'object') throw new Error('shape'); }
                     catch (_) { errors[column] = imnText('یک آرایه یا شیء JSON معتبر وارد کنید.', 'Enter a valid JSON array or object.'); }
                 }
@@ -108412,6 +108631,15 @@ class MihomoNodeDrawer extends y.a.Component {
                 var bounds = /^(\d{1,5})-(\d{1,5})$/.exec(server.port_range);
                 if (!bounds || +bounds[1] < 1 || +bounds[2] > 65535 || +bounds[2] < +bounds[1]) errors.port_range = imnText('بازهٔ معتبر وارد کنید، مانند 22000-22010.', 'Enter a valid range such as 22000-22010.');
             }
+            if (this.gateway(server)) {
+                if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(server.gateway_host || '')) errors.gateway_host = imnText('دامنهٔ عمومی سرور را وارد کنید.', 'Enter the public server domain.');
+                if (this.gatewayPorts(server).has(+server.server_port)) errors.server_port = imnText('نود دیگری روی این دامنه همین پورت را دارد.', 'Another node on this domain already uses this port.');
+                if (server.type === 'ssh' && !(server.host_key || []).length) errors.host_key = required;
+                if (server.type === 'tailscale' && server.control_url && !/^https:\/\/[^/\s]+/.test(server.control_url)) errors.control_url = imnText('نشانی HTTPS کنترلر را وارد کنید.', 'Use an HTTPS controller URL.');
+            }
+            if (server.type === 'wireguard' && !overlay && !server.public_key) errors.public_key = required;
+            if (server.type === 'zerotier' && !/^[0-9a-f]{16}$/i.test(server.network || '')) errors.network = imnText('شناسهٔ شبکه باید ۱۶ رقم هگزادسیمال باشد.', 'Use the 16-digit hexadecimal network ID.');
+            if (server.type === 'easytier' && !(server.peers || []).length && (this.gateway(server) || (!(server.listeners || []).length && server.no_listener !== false))) errors.peers = required;
             if (server.type === 'ssh' && !server.password && !server.private_key) errors.password = imnText('رمز عبور یا کلید خصوصی SSH را وارد کنید.', 'Enter the SSH password or private key.');
             if (['wireguard', 'masque'].indexOf(server.type) >= 0 && server.network !== 'h3-l4proxy' && !server.ip && !server.ipv6) errors.ip = imnText('IPv4 یا IPv6 تخصیص‌یافتهٔ کلاینت را وارد کنید.', 'Enter the client IPv4 or IPv6 address assigned by the service.');
             if (server.type === 'openvpn' && !(server.username && server.password) && !(server.cert && server.key)) errors.username = imnText('نام کاربری و رمز، یا گواهی و کلید کلاینت را تکمیل کنید.', 'Provide username/password or a client certificate/key pair.');
@@ -108423,6 +108651,8 @@ class MihomoNodeDrawer extends y.a.Component {
         this.setState({errors: errors, error: message || imnText('بخش‌های مشخص‌شده را اصلاح کنید.', 'Correct the highlighted fields.'), advanced: this.state.advanced ||
             (this.listens(this.state.server) && Object.keys(errors).some(key => !['host', 'name', 'rate', 'port', 'group_id', 'show', 'managed'].includes(key) &&
                 !(key === 'obfs_opts' && this.simpleSnell(this.state.server)) && !(key === 'sni' && this.state.server.type === 'shadowquic'))) ||
+            (this.definition().v2bx_gateway && Object.keys(errors).some(key => ['tags', 'sort', 'route_id', 'parent_id'].includes(key) ||
+                (fields[key] && !this.definition().form.simple_fields.includes(key)))) ||
             Object.keys(errors).some(key => fields[key] && this.sectionOf(key, this.state.server) === 'advanced')}, () => {
             var element = first && document.getElementById('imn-' + this.state.server.type + '-' + first);
             if (element) { element.scrollIntoView({block: 'center'}); element.focus(); }
@@ -108441,12 +108671,22 @@ class MihomoNodeDrawer extends y.a.Component {
         if (server.type === 'ssh' && !server.private_key) payload.private_key_passphrase = null;
         if (this.usesRange(server)) payload.port = null;
         if (server.type === 'mieru' && this.listens(server)) payload.port_range = null;
+        if (this.gateway(server)) {
+            payload.gateway_host = server.gateway_host.trim();
+            Object.keys(definition.fields).forEach(column => {
+                if (definition.fields[column].direct_only) {
+                    if (server.id && server[column] != null) payload[column] = null;
+                    else delete payload[column];
+                }
+            });
+            if (server.type === 'easytier') payload.no_listener = true;
+        } else if (definition.v2bx_gateway && !server.id) payload.server_port = null;
         if (definition.managed_server) payload.managed = !!server.managed;
         ['port', 'server_port', 'parent_id'].forEach(key => { payload[key] = payload[key] === '' || payload[key] == null ? null : Number(payload[key]); });
         payload.host = payload.host || null; payload.rate = Number(payload.rate); payload.sort = Number(payload.sort); payload.show = !!payload.show;
         this.setState({busy: true, error: '', errors: {}});
         // Decided before close(), which takes the catalog away.
-        var created = this.listens(server) && !server.id;
+        var created = (this.listens(server) && !server.id) || (this.gateway(server) && payload.gateway_host !== (this.props.record || {}).gateway_host);
         try {
             var saved = await imnApi(server.type + '/save', payload, session, this.controller, true); if (!this.current(session)) return;
             this.props.dispatch({type: 'serverManage/getNodes'}); this.close();
@@ -108465,7 +108705,7 @@ class MihomoNodeDrawer extends y.a.Component {
     // A new node V2bX will run: say what is left to do, with the ID V2bX asks for.
     setupCommand(server, id) {
         // Only use a browser origin, fixed protocol identifiers and validated DNS labels.
-        if (!['http', 'socks5', 'shadowquic', 'snell', 'sudoku', 'mieru'].includes(server.type) ||
+        if (!['http', 'socks5', 'shadowquic', 'snell', 'sudoku', 'mieru', 'wireguard', 'gostrelay', 'ssh', 'openvpn', 'tailscale', 'zerotier', 'easytier'].includes(server.type) ||
             !/^[1-9][0-9]*$/.test(String(id)) || !/^https?:[/][/][a-z0-9.:[\]-]+$/i.test(location.origin)) return '';
         if (location.protocol !== 'https:' && !['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)) return '';
         var cmd = 'V2bX configure --panel ' + location.origin + ' --nodes ' + server.type + ':' + id +
@@ -108486,6 +108726,7 @@ class MihomoNodeDrawer extends y.a.Component {
                 y.a.createElement('p', null, imnText('برای راه‌اندازی اولیه، در ویزارد v2bx configure این نود را اضافه کنید', 'Add this node once with v2bx configure'), ' ', y.a.createElement('code', {dir: 'ltr'}, server.type + ':' + id)),
                 cmd && y.a.createElement('p', null, imnText('یا برای ساخت فایل جداگانه، کلید پنل را در فایل خصوصی ‎/etc/V2bX/panel.key بگذارید و دستور زیر را روی سرور اجرا کنید. فایل را پیش از فعال‌سازی بررسی کنید. تنظیمات اصلی تغییر نمی‌کند.', 'Alternatively, store the panel key privately in /etc/V2bX/panel.key and run this on the server. Review the separate file before activation. The active config is unchanged.')),
                 cmd && y.a.createElement('textarea', {readOnly: true, dir: 'ltr', rows: 5, style: {width: '100%'}, value: cmd, onFocus: e => e.target.select()}),
+                server.gateway_host && y.a.createElement('p', null, imnText('نسخهٔ درگاه‌دار فورک V2bX و گواهی TLS برای این آدرس لازم است.', 'Use the gateway-enabled V2bX fork and a TLS certificate for this domain.'), ' ', y.a.createElement('code', {dir: 'ltr'}, imnAddress(server))),
                 server.type === 'shadowquic' && y.a.createElement('p', null, imnText('مقصد JLS باید سرویس QUIC مستقل و فعال باشد. در صورت تغییر مقصد، تنظیم سرور را هم به‌روز کنید.', 'Use a separate working QUIC endpoint for JLS. Update the server when this upstream changes.')),
                 y.a.createElement('p', null, imnText('پس از اتصال V2bX و بررسی وضعیت، نمایش در اشتراک را روشن کنید.', 'Check the V2bX connection before enabling subscription visibility.')))
         });
@@ -108501,12 +108742,26 @@ class MihomoNodeDrawer extends y.a.Component {
             }, imnText('راهنمای راه‌اندازی نود ذخیره‌شده', 'Setup for saved node')),
             server.tls && y.a.createElement('div', null, imnText('برای گواهی خودکار، دامنه‌ای وارد کنید که به سرور اشاره دارد.', 'Use a domain pointing to this server for automatic certificates.')));
     }
+    gatewaySummary(server) {
+        var locked = !!(this.props.record && this.props.record.gateway_host);
+        return y.a.createElement('div', {className: 'alert alert-info', 'data-mihomo-listener': true, dir: imnText('rtl', 'ltr')},
+            y.a.createElement('strong', {dir: 'ltr'}, 'V2bX · SOCKS5 + TLS · TCP ' + (server.server_port || '—')),
+            y.a.createElement('div', null, imnLocale(this.definition().form.capability)),
+            server.udp && y.a.createElement('div', null, imnText('TLS فقط مسیر TCP را رمز می‌کند. UDP را می‌توانید در تنظیمات پیشرفته ببندید.', 'TLS covers TCP only. You can turn off UDP in advanced settings.')),
+            !locked && server.id && y.a.createElement('div', {className: 'alert alert-warning'}, imnText(
+                'کاربران قبلی ممکن است اطلاعات اتصال مستقیم را داشته باشند. پیش از تغییر حالت، دسترسی قبلی را در سرویس مقصد عوض کنید.',
+                'Earlier subscribers may still have the direct credentials. Rotate them upstream before switching modes.')),
+            locked && y.a.createElement('div', null, imnText('برای جلوگیری از انتشار اطلاعات این درگاه، اتصال مستقیم را در نود جداگانه بسازید.', 'Create a separate direct profile to keep these credentials private.')),
+            locked && y.a.createElement(l['a'], {htmlType: 'button', size: 'small', 'data-mihomo-setup': true,
+                onClick: () => this.nextSteps(this.props.record, server.id, true)}, imnText('راهنمای راه‌اندازی', 'Setup for saved node')));
+    }
     body() {
         var server = this.state.server; if (!server) return null;
         var definition = this.definition(), form = definition.form || {}, source = this.source(server);
         var overlay = ['tailscale', 'zerotier', 'easytier'].indexOf(server.type) >= 0 || (server.type === 'wireguard' && source.peers && source.peers.length);
-        var quick = this.listens(server) && !this.state.advanced;
-        var advanced = this.listens(server) || Object.keys(definition.fields).some(column => this.sectionOf(column, server) === 'advanced');
+        var external = definition.v2bx_gateway && !server.parent_id;
+        var quick = (external || this.listens(server)) && !this.state.advanced;
+        var advanced = external || this.listens(server) || Object.keys(definition.fields).some(column => this.sectionOf(column, server) === 'advanced');
         return y.a.createElement('form', {'data-mihomo-form': server.type, onSubmit: event => this.save(event), noValidate: true, style: {overflowWrap: 'anywhere'}},
             y.a.createElement('p', {className: 'text-muted', 'data-mihomo-description': true, dir: imnText('rtl', 'ltr'), style: {lineHeight: 1.8, textAlign: imnText('right', 'left')}}, imnLocale(this.listens(server) && form.managed_description ? form.managed_description : form.description)),
             this.section('general', imnText('مشخصات و دسترسی', 'Node details and access'), imnText('نام قابل‌نمایش و گروه کاربرانی را تعیین کنید که اجازهٔ استفاده از این نود دارند.', 'Choose the display name and the subscriber groups allowed to use this node.'), [
@@ -108514,8 +108769,15 @@ class MihomoNodeDrawer extends y.a.Component {
                 this.field('group_id', this.select('group_id', this.props.groups.map(group => ({value: String(group.id), label: group.name})), {mode: 'multiple', 'data-mihomo-groups': true}), {required: true}),
                 !quick && this.field('tags', this.select('tags', [], {mode: 'tags', tokenSeparators: [',']}))
             ]),
-            this.section('endpoint', imnText('اتصال و مدیریت نود', 'Connection and node management'), quick ? imnText('آدرس را وارد کنید. نام خالی برای نود جدید خودکار پر می‌شود.', 'Enter the address to suggest a name for a new node.') : imnLocale(form.capability), [
-                !quick && this.field('parent_id', this.select('parent_id', [{value: '', label: imnText('بدون والد', 'No parent')}].concat(this.parents().map(row => ({value: row.id, label: row.name + ' (#' + row.id + ')'}))), {value: server.parent_id || '', onChange: value => this.common('parent_id', value === '' ? null : Number(value))})),
+            this.section('endpoint', imnText('اتصال و مدیریت نود', 'Connection and node management'), external ? '' : quick ? imnText('آدرس را وارد کنید. نام خالی برای نود جدید خودکار پر می‌شود.', 'Enter the address to suggest a name for a new node.') : imnLocale(form.capability), [
+                external && this.field('gateway', this.toggle('gateway')),
+                external && !server.gateway && y.a.createElement('div', {key: 'direct', role: 'status', className: 'alert alert-warning', 'data-mihomo-direct': true},
+                    imnText('در اتصال مستقیم، اطلاعات سرویس در اشتراک گروه‌های انتخابی قرار می‌گیرد و V2bX مصرف را ثبت نمی‌کند.', 'Direct profiles share the upstream credentials with selected groups. V2bX cannot account for this traffic.')),
+                this.gateway(server) && this.field('gateway_host', this.input('gateway_host', {maxLength: 253, placeholder: 'edge.example.com'}), {required: true}),
+                this.gateway(server) && this.field('server_port', this.input('server_port', {type: 'number', min: 1, max: 65535}), {required: true}),
+                this.gateway(server) && y.a.createElement('div', {key: 'gateway-info'}, this.gatewaySummary(server)),
+                this.profileInput(server),
+                !quick && !this.gateway(server) && this.field('parent_id', this.select('parent_id', [{value: '', label: imnText('بدون والد', 'No parent')}].concat(this.parents().map(row => ({value: row.id, label: row.name + ' (#' + row.id + ')'}))), {value: server.parent_id || '', onChange: value => this.common('parent_id', value === '' ? null : Number(value))})),
                 !server.parent_id && definition.managed_server && this.field('managed', this.toggle('managed')),
                 !server.parent_id && definition.managed_server && this.props.record && !!this.props.record.managed !== !!server.managed &&
                     y.a.createElement('div', {key: 'mode-change', className: 'alert alert-warning', role: 'status', 'data-mihomo-mode-change': true},
@@ -108530,7 +108792,7 @@ class MihomoNodeDrawer extends y.a.Component {
             ]),
             this.listens(server) && y.a.createElement('p', {'data-mihomo-auth': true, dir: imnText('rtl', 'ltr')},
                 imnText('پنل و V2bX احراز هویت هر کاربر را خودکار انجام می‌دهند.', 'The panel and V2bX manage each subscriber’s credentials automatically.')),
-            quick && this.listenerSummary(server),
+            quick && !external && this.listenerSummary(server),
             this.protocolSection('connection'), this.protocolSection('credentials'), this.protocolSection('security'),
             !server.parent_id && advanced && y.a.createElement(y.a.Fragment, null,
                 y.a.createElement(l['a'], {'data-mihomo-advanced': true, htmlType: 'button', 'aria-expanded': this.state.advanced, style: {marginBottom: 16}, onClick: () => this.setState({advanced: !this.state.advanced})}, imnText('تنظیمات پیشرفتهٔ پروتکل', 'Advanced protocol settings'), y.a.createElement(m['a'], {type: this.state.advanced ? 'up' : 'down'})),
@@ -108579,6 +108841,7 @@ function imnPortSpec(row) {
     return port >= 1 && port <= 65535 ? String(port) : null;
 }
 function imnPortProtocols(row) {
+    if (row.gateway_host) return ['tcp'];
     if (row.type === 'mieru') {
         var transport = String(row.transport || '').trim().toUpperCase();
         return transport === 'TCP' ? ['tcp'] : transport === 'UDP' ? ['udp'] : ['tcp', 'udp'];
@@ -108601,7 +108864,7 @@ function imnEndpointResult(row, report, now) {
     var normalizeHost = value => String(value || '').trim().replace(/^\[|\]$/g, '').toLowerCase();
     // MDNS is checked on its DNS listener (server_port), the address its
     // resolvers query; every other type on the client's port.
-    var host = normalizeHost(row.host), raw = row.type === 'mdns' ? row.server_port :
+    var host = normalizeHost(row.gateway_host || row.host), raw = row.gateway_host || row.type === 'mdns' ? row.server_port :
         row.type === 'mieru' && String(row.port_range || '').trim() ? row.port_range : row.port;
     var port = raw != null && String(raw).trim() !== '' && Number.isInteger(Number(raw)) && Number(raw) >= 1 && Number(raw) <= 65535 ?
         String(Number(raw)) : String(row.port_range || raw || '').trim().replace(/\s*-\s*/g, '-');

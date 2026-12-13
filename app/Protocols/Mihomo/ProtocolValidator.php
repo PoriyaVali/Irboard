@@ -42,8 +42,8 @@ class ProtocolValidator
     private static function clientCertificate(string $certificate, string $key): void
     {
         if ($certificate === '' && $key === '') return;
-        $readable = strpos($certificate, '-----BEGIN CERTIFICATE-----') !== false && @openssl_x509_read($certificate);
-        $loaded = @openssl_pkey_get_private($key);
+        $readable = stripos(ltrim($certificate), 'file://') !== 0 && strpos($certificate, '-----BEGIN CERTIFICATE-----') !== false && @openssl_x509_read($certificate);
+        $loaded = strpos($key, '-----BEGIN ') !== false && stripos(ltrim($key), 'file://') !== 0 ? @openssl_pkey_get_private($key) : false;
         $details = $loaded ? openssl_pkey_get_details($loaded) : [];
         $kind = $details['type'] ?? null;
         $pkcs8 = '';
@@ -146,6 +146,9 @@ class ProtocolValidator
                 if (!empty($settings[$field]) && !in_array(strtoupper($settings[$field]), ['AES-128-GCM','AES-192-GCM','AES-256-GCM','AES-128-CBC','AES-192-CBC','AES-256-CBC','AES-CBC','CHACHA20-POLY1305'], true)) self::fail($field, 'روش رمزگذاری OpenVPN پشتیبانی نمی‌شود.');
             }
             if (!empty($settings['auth']) && !in_array(strtoupper($settings['auth']), ['MD5','SHA1','SHA-1','SHA256','SHA384','SHA512'], true)) self::fail('auth', 'روش احراز هویت OpenVPN معتبر نیست.');
+            foreach (['ca', 'cert', 'key'] as $field) {
+                if (!empty($settings[$field]) && (strpos($settings[$field], '-----BEGIN ') === false || stripos(ltrim($settings[$field]), 'file://') === 0)) self::fail($field, 'محتوای PEM را وارد کنید.');
+            }
             if (!@openssl_x509_read($settings['ca'])) self::fail('ca', 'گواهی CA با قالب PEM معتبر نیست.');
             if (!empty($settings['cert'])) {
                 if (!@openssl_x509_read($settings['cert']) || !@openssl_pkey_get_private($settings['key'] ?? '')) self::fail('cert', 'گواهی و کلید کلاینت معتبر نیست.');

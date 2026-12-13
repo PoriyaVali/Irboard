@@ -231,6 +231,9 @@ async function activate(page, selector, touch = false) {
     }
 }
 async function addMenu(page, touch = false) {
+    // The node table mounts before its initial request has finished. AntD
+    // deliberately blocks the entire toolbar while the loading mask is up.
+    await page.wait('!document.querySelector("#main-container .ant-spin-spinning, #main-container .ant-spin-blur")');
     if (!await page.evaluate(`!!document.querySelector('${openMenu}')`)) await activate(page, addButton, touch);
     await page.wait(`(()=>{const item=document.querySelector('${openMenu}');if(!item)return false;const menu=item.closest(".ant-dropdown"),box=menu.getBoundingClientRect();return box.width>100 && box.height>100 && Number(getComputedStyle(menu).opacity)>=.99;})()`);
 }
@@ -316,11 +319,11 @@ test('all fifteen protocol choices open normal forms from the existing + menu in
             assert.ok(await page.evaluate('Array.from(document.querySelectorAll("[data-mihomo-form] [name]")).some(e=>!["name","rate","host","port","server_port","parent_id","sort","show"].includes(e.name))'), type + ' has ordinary protocol fields');
             if (!['tailscale', 'zerotier', 'easytier'].includes(type)) {
                 assert.ok(await page.evaluate('Boolean(document.querySelector("[data-mihomo-form] [name=host]"))'));
-                // New drafts of V2bX-capable types start managed; other types never run a V2bX listener.
-                assert.equal(await page.evaluate('Boolean(document.querySelector("[data-mihomo-listener]"))'), Boolean(state.protocols[type].managed_server), type + ' listener summary');
+                // Existing direct profiles are preserved. New supported nodes default to V2bX.
+                assert.equal(await page.evaluate('Boolean(document.querySelector("[data-mihomo-listener]"))'), Boolean(state.protocols[type].managed_server || state.protocols[type].v2bx_gateway), type + ' listener summary');
             }
             assert.equal(await page.evaluate('document.querySelector("[data-mihomo-advanced]").getAttribute("aria-expanded")'), 'false');
-            const controls = await page.evaluate('(()=>{const form=document.querySelector("[data-mihomo-form]");return {plain:Array.from(form.querySelectorAll("input:not([type=hidden]),textarea")).filter(e=>!e.closest(".ant-select")&&!e.classList.contains("ant-input")).map(e=>e.name),help:Array.from(form.querySelectorAll("[data-mihomo-field]")).filter(e=>e.getBoundingClientRect().height>0).map(e=>({field:e.dataset.mihomoField,label:(e.querySelector("label")||{}).textContent||"",help:(e.querySelector("[data-mihomo-help]")||{}).textContent||""})),sections:Array.from(form.querySelectorAll("[data-mihomo-section]")).filter(e=>e.getBoundingClientRect().height>0).map(e=>e.textContent.trim()),footer:!!document.querySelector(".ant-drawer-open .v2board-drawer-action .ant-btn-primary[data-mihomo-save]")};})()');
+            const controls = await page.evaluate('(()=>{const form=document.querySelector("[data-mihomo-form]");return {plain:Array.from(form.querySelectorAll("input:not([type=hidden]):not([type=file]),textarea")).filter(e=>!e.closest(".ant-select")&&!e.classList.contains("ant-input")).map(e=>e.name),help:Array.from(form.querySelectorAll("[data-mihomo-field]")).filter(e=>e.getBoundingClientRect().height>0).map(e=>({field:e.dataset.mihomoField,label:(e.querySelector("label")||{}).textContent||"",help:(e.querySelector("[data-mihomo-help]")||{}).textContent||""})),sections:Array.from(form.querySelectorAll("[data-mihomo-section]")).filter(e=>e.getBoundingClientRect().height>0).map(e=>e.textContent.trim()),footer:!!document.querySelector(".ant-drawer-open .v2board-drawer-action .ant-btn-primary[data-mihomo-save]")};})()');
             assert.deepEqual(controls.plain, [], type + ' uses the bundled AntD inputs');
             assert.ok(controls.help.length >= 7, type + ' exposes ordinary field guidance');
             for (const field of controls.help) {
@@ -477,9 +480,112 @@ test('the V2bX listening port is offered only for a managed root node, and SSH e
     assert.equal(await listening(), true);
     await closeForm(page);
     await openForm(page, 'ssh');
+    assert.equal(await listening(), true);
+    await page.toggle('gateway', false);
     assert.equal(await listening(), false);
+    assert.equal(await page.evaluate('!!document.querySelector("[data-mihomo-direct]")'), true);
     assert.match(await page.evaluate('document.querySelector("[data-mihomo-section=security]").textContent'), /SSH server verification/);
-    assert.match(await page.evaluate('document.querySelector("[data-mihomo-field=host_key] textarea").placeholder'), /^\["ssh-ed25519 /);
+    assert.match(await page.evaluate('document.querySelector("[data-mihomo-field=host_key] textarea").placeholder'), /^ssh-ed25519 /);
+});
+
+test('all seven gateway drafts use separate ports, fixed credentials and minimal controls', async () => {
+    const page = await openPage();
+    for (const [type, fields] of Object.entries({
+        wireguard: {private_key: 'private', public_key: 'public', ip: '10.0.0.2'},
+        gostrelay: {username: 'user', password: 'pass'},
+        ssh: {username: 'user', password: 'secret', host_key: 'ssh-ed25519 first\nssh-rsa second'},
+        openvpn: {ca: 'embedded', username: 'name', password: 'pass'},
+        tailscale: {auth_key: 'secret', control_url: 'https://control.example.test'},
+        zerotier: {network: '1234567890abcdef'},
+        easytier: {network_name: 'overlay', network_secret: 'secret', peers: 'tcp://peer.test:11010\nudp://peer2.test:11010'}
+    })) {
+        await draft(page, type);
+        assert.equal(await page.fieldValue('gateway'), true);
+        if (type === 'wireguard') assert.match(await page.evaluate('document.querySelector("[data-mihomo-help=private_key]").textContent'), /Only V2bX/);
+        if (type === 'gostrelay') assert.doesNotMatch(await page.evaluate('document.querySelector("[data-mihomo-help=password]").textContent'), /client subscription/);
+        assert.equal(await page.fieldValue('server_port'), '443');
+        assert.equal(await page.fieldValue('route_id'), null);
+        assert.equal(await page.fieldValue('host_key_algorithms'), null);
+        const listenPort = 3443 + state.nodes.length;
+        await page.set('gateway_host', 'gw.example.test:' + listenPort);
+        assert.equal(await page.fieldValue('server_port'), String(listenPort));
+        for (const [key, value] of Object.entries(fields)) await page.set(key, value);
+        const count = state.nodes.length + 1;
+        await page.click('[data-mihomo-save]');
+        await page.wait('document.querySelector("[data-mihomo-next-steps] textarea")');
+        const cmd = await page.evaluate('document.querySelector("[data-mihomo-next-steps] textarea").value');
+        assert.ok(cmd.includes('--nodes ' + type + ':1 ') && !cmd.includes('secret'));
+        await saved(page, count);
+        const payload = state.requests.filter(r => r.action === 'save').at(-1).payload;
+        assert.equal(payload.gateway_host, 'gw.example.test');
+        assert.equal(payload.server_port, listenPort);
+        assert.ok(!('gateway' in payload) && !('managed' in payload));
+        if (payload.host) assert.equal(payload.port, 1443);
+        if (fields.host_key) assert.deepEqual(payload.host_key, fields.host_key.split('\n'));
+        if (fields.peers) assert.deepEqual(payload.peers, fields.peers.split('\n'));
+    }
+});
+
+test('gateway edits keep credentials private, direct profiles stay direct and ports avoid collisions', async () => {
+    state.nodes = [
+        nativeNode({id: 5, type: 'ssh', name: 'Gateway', host: 'server.example.test', port: 22, managed: true,
+            gateway_host: 'edge.example.test', server_port: 443, username: 'upstream', host_key: ['ssh-ed25519 sample'], password: 'pass'}),
+        nativeNode({id: 9, type: 'gostrelay', name: 'Existing direct profile', host: 'legacy.example.test', port: 8443})
+    ];
+    const page = await openPage();
+    await page.click('#main-container [data-mihomo-edit="5"]');
+    await page.wait('document.querySelector("[data-mihomo-form=ssh]")');
+    await page.toggle('gateway', false);
+    assert.equal(await page.fieldValue('gateway'), true);
+    assert.equal(await page.fieldValue('host_key'), 'ssh-ed25519 sample');
+    assert.equal(await page.fieldValue('server_port'), '443');
+    await closeForm(page);
+    await page.click('#main-container [data-mihomo-edit="9"]');
+    await page.wait('document.querySelector("[data-mihomo-form=gostrelay]")');
+    assert.equal(await page.fieldValue('gateway'), false);
+    assert.equal(await page.fieldValue('gateway_host'), null);
+    await closeForm(page);
+    await draft(page,'gostrelay');
+    await page.set('gateway_host','edge.example.test');
+    assert.equal(await page.fieldValue('server_port'),'8443');
+    await page.set('server_port','443');
+    await page.click('[data-mihomo-save]');
+    await page.wait('document.querySelector("[data-mihomo-error=server_port]")');
+    await page.set('server_port','7443');
+    await page.set('gateway_host','other.example.test');
+    assert.equal(await page.fieldValue('server_port'),'7443');
+    assert.equal(state.requests.filter(r=>r.action==='save').length,0);
+});
+
+test('local profile imports reject hooks and replace only connection settings', async () => {
+    const page = await openPage('fa', 'umi-fa.js');
+    const upload = async text => page.evaluate(`(()=>{const input=document.querySelector('[data-mihomo-import]');const d=new DataTransfer();d.items.add(new File([${JSON.stringify(text)}],"profile.conf"));input.files=d.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    await openForm(page, 'wireguard');
+    await page.set('gateway_host', 'edge.example.test');
+    assert.match(await page.fieldValue('name'), /edge\.example\.test/);
+    await page.set('name', 'Custom name');
+    await selectGroup(page);
+    const wg = '[Interface]\nPrivateKey = private\nAddress=10.1.1.1/24\n[Peer]\nEndpoint=[2001:db8::1]:5151\nPublicKey=public\nAllowedIPs=10.0.0.0/8\n';
+    await upload(wg + 'PostUp = never-run');
+    await page.wait('document.querySelector("[data-mihomo-form]").parentNode.querySelector("[role=alert]")');
+    assert.equal(await page.fieldValue('private_key'), '');
+    await upload(wg);
+    await page.wait('document.querySelector("[name=host]").value==="2001:db8::1"');
+    assert.equal(await page.fieldValue('port'), '5151');
+    assert.equal(await page.fieldValue('name'), 'Custom name');
+    assert.equal(await page.fieldValue('gateway_host'), 'edge.example.test');
+    await page.click('[data-mihomo-save]'); await saved(page, 1);
+    const payload = state.requests.filter(r=>r.action==='save').at(-1).payload;
+    assert.deepEqual(payload.allowed_ips,['10.0.0.0/8']);
+    await openForm(page, 'openvpn');
+    await upload('client\nremote vpn.example.test 2345\nproto udp\nremote-cert-tls server\n<ca>\nCA test\n</ca>\n<auth-user-pass>\nexample\nsecret\n</auth-user-pass>');
+    await page.wait('document.querySelector("[name=host]").value==="vpn.example.test"');
+    assert.equal(await page.fieldValue('ca'), 'CA test');
+    assert.equal(await page.fieldValue('password'), 'secret');
+    await upload('client\nremote new.example.test\n<ca>\nnew CA\n</ca>');
+    await page.wait('document.querySelector("[name=host]").value==="new.example.test"');
+    assert.equal(await page.fieldValue('password'), '');
+    assert.equal(await page.fieldValue('port'), '1194');
 });
 
 test('managed username and password defaults work for all four login-based protocols', async () => {

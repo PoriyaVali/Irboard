@@ -89,7 +89,7 @@ class LocalNodePorts
             $ref = ($server['type'] ?? '?') . '#' . ($server['id'] ?? '?');
             $reporter = $reporterIps[$ref] ?? null;
             $here = ($reporter !== null && isset($local[self::normalizeIp($reporter)]))
-                || self::hostIsLocal((string)($server['host'] ?? ''), $local, $resolve, $resolved);
+                || self::hostIsLocal((string)($server['gateway_host'] ?? $server['host'] ?? ''), $local, $resolve, $resolved);
             if (!$here) continue;
             $spec = self::portSpec($server);
             if ($spec === null) continue;
@@ -140,6 +140,7 @@ class LocalNodePorts
     /** The protocols this node listens with. */
     public static function protocols(array $server): array
     {
+        if (!empty($server['gateway_host'])) return ['tcp'];
         $type = (string)($server['type'] ?? '');
         if ($type === 'mieru') {
             $transport = strtoupper(trim((string)($server['transport'] ?? '')));

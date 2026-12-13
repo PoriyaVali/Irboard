@@ -800,6 +800,7 @@ CREATE TABLE `v2_server_snell` (
 
 DROP TABLE IF EXISTS `v2_server_wireguard`;
 CREATE TABLE `v2_server_wireguard` (
+  `gateway_host` varchar(253) DEFAULT NULL,
   `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
   `name` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
   `group_id` text COLLATE utf8mb4_unicode_ci NOT NULL,
@@ -888,6 +889,7 @@ CREATE TABLE `v2_server_shadowquic` (
 
 DROP TABLE IF EXISTS `v2_server_gostrelay`;
 CREATE TABLE `v2_server_gostrelay` (
+  `gateway_host` varchar(253) DEFAULT NULL,
   `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
   `name` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
   `group_id` text COLLATE utf8mb4_unicode_ci NOT NULL,
@@ -927,6 +929,7 @@ CREATE TABLE `v2_server_gostrelay` (
 
 DROP TABLE IF EXISTS `v2_server_ssh`;
 CREATE TABLE `v2_server_ssh` (
+  `gateway_host` varchar(253) DEFAULT NULL,
   `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
   `name` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
   `group_id` text COLLATE utf8mb4_unicode_ci NOT NULL,
@@ -1081,6 +1084,7 @@ CREATE TABLE `v2_server_masque` (
 
 DROP TABLE IF EXISTS `v2_server_openvpn`;
 CREATE TABLE `v2_server_openvpn` (
+  `gateway_host` varchar(253) DEFAULT NULL,
   `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
   `name` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
   `group_id` text COLLATE utf8mb4_unicode_ci NOT NULL,
@@ -1133,6 +1137,7 @@ CREATE TABLE `v2_server_openvpn` (
 
 DROP TABLE IF EXISTS `v2_server_tailscale`;
 CREATE TABLE `v2_server_tailscale` (
+  `gateway_host` varchar(253) DEFAULT NULL,
   `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
   `name` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
   `group_id` text COLLATE utf8mb4_unicode_ci NOT NULL,
@@ -1168,6 +1173,7 @@ CREATE TABLE `v2_server_tailscale` (
 
 DROP TABLE IF EXISTS `v2_server_zerotier`;
 CREATE TABLE `v2_server_zerotier` (
+  `gateway_host` varchar(253) DEFAULT NULL,
   `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
   `name` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
   `group_id` text COLLATE utf8mb4_unicode_ci NOT NULL,
@@ -1213,6 +1219,7 @@ CREATE TABLE `v2_server_zerotier` (
 
 DROP TABLE IF EXISTS `v2_server_easytier`;
 CREATE TABLE `v2_server_easytier` (
+  `gateway_host` varchar(253) DEFAULT NULL,
   `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
   `name` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
   `group_id` text COLLATE utf8mb4_unicode_ci NOT NULL,

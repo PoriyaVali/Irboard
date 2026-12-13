@@ -147,6 +147,16 @@ function endpoint(row, state = 'open', reason = 'connected') {
     const port = row.type === 'mdns' ? row.server_port : row.port;
     return { node: row.type + '#' + row.id, host: row.host, port: String(port), transport: 'tcp', state, reason, updated_at: row.updated_at || 0 };
 }
+test('gateway health checks follow the public TCP listener for all seven upstream types', () => {
+    const f = fixture();
+    for (const type of ['wireguard', 'gostrelay', 'ssh', 'openvpn', 'tailscale', 'zerotier', 'easytier']) {
+        const node = f.row(type, 1, {gateway_host: 'edge.example.test', server_port: 4443, managed: true});
+        const client = endpoint({...node, host: node.gateway_host, port: node.server_port});
+        assert.equal(f.result(node, endpointReport(f, [client])).state, 'open', type);
+        assert.equal(f.result(node, endpointReport(f, [endpoint(node)])).state, 'unknown', type);
+        assert.equal(f.result(node, f.report([f.entry(type + '#1', 'tcp', true, '4443')])).state, 'open', type);
+    }
+});
 test('empty local firewall results no longer make every remote node unknown', () => {
     const f = fixture(), open = f.row(), closed = f.row('anytls', 4, { host: 'other.example.test', port: 2087 });
     const report = endpointReport(f, [endpoint(open), endpoint(closed, 'closed', 'refused')]);

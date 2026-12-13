@@ -42,8 +42,32 @@ class AdminForm
                         'managed_help' => self::text('تنظیمات اتصال و گزینه‌های کلاینت را فقط در صورت نیاز تغییر دهید.', 'Change connection and client options only when needed.')],
                 ],
             ];
+            if (Gateway::supports($type)) {
+                $definition['form']['gateway_fields'] = self::gatewayFields($type);
+                $definition['form']['simple_fields'] = [
+                    'wireguard' => ['ip', 'ipv6', 'private_key', 'public_key', 'pre_shared_key'],
+                    'gostrelay' => ['username', 'password', 'tls', 'sni'],
+                    'ssh' => ['username', 'password', 'private_key', 'private_key_passphrase', 'host_key'],
+                    'openvpn' => ['proto', 'ca', 'username', 'password', 'cert', 'key'],
+                    'tailscale' => ['auth_key', 'control_url', 'exit_node'],
+                    'zerotier' => ['network'],
+                    'easytier' => ['network_name', 'network_secret', 'peers'],
+                ][$type];
+                $definition['form']['common'] += [
+                    'gateway' => self::item('مدیریت کاربران با V2bX', 'Manage subscribers with V2bX',
+                        'با فعال‌بودن درگاه، پنل ورود و مصرف هر کاربر را جداگانه مدیریت می‌کند. سرویس مقصد باید از قبل آماده باشد.',
+                        'Use a gateway for individual access and traffic accounting. Prepare the upstream service first.'),
+                    'gateway_host' => self::item('دامنهٔ سرور V2bX', 'V2bX server domain',
+                        'دامنه‌ای که به سرور شما اشاره دارد. گواهی TLS برای همین دامنه لازم است.',
+                        'Enter a domain pointing to your server. It needs a TLS certificate for this domain.'),
+                    'gateway_port' => self::item('پورت درگاه', 'Gateway port',
+                        'این پورت TCP را روی سرور باز کنید. برای هر نود پورت جداگانه انتخاب کنید.',
+                        'Open this TCP port on the server. Use a separate port for each node.'),
+                ];
+            }
             foreach ($definition['fields'] as $column => &$field) {
                 $option = $field['option'];
+                if (Gateway::supports($type) && in_array($column, Gateway::LOCAL_FIELDS, true)) $field['direct_only'] = true;
                 // A missing entry is an implementation error, not raw option
                 // text or a generic hint silently shown to administrators.
                 if (!isset($copy[$option])) throw new \LogicException('Missing administrator guidance: ' . $option);
@@ -75,6 +99,14 @@ class AdminForm
                     $field['help'] = self::text('شیء JSON استتار. در حالت مدیریت با V2bX فقط ShadowTLS نسخهٔ ۳ کاربران را از هم جدا می‌کند: {"mode":"shadow-tls","version":3,"host":"دامنهٔ یک سایت TLS 1.3"} بدون password. برای سرویس بیرونی، mode می‌تواند http، tls، shadow-tls، restls یا jls باشد.', 'The obfuscation JSON object. When V2bX manages users, only ShadowTLS v3 tells them apart: {"mode":"shadow-tls","version":3,"host":"a TLS 1.3 site"} without a password. For an external service, mode may be http, tls, shadow-tls, restls or jls.');
                     $field['placeholder'] = self::text('{"mode":"shadow-tls","version":3,"host":"www.example.com"}', '{"mode":"shadow-tls","version":3,"host":"www.example.com"}');
                 }
+                if (($type === 'ssh' && $column === 'host_key') || ($type === 'easytier' && $column === 'peers')) {
+                    $field['lines'] = true;
+                    $sample = $type === 'ssh' ? 'ssh-ed25519 AAAA…' : 'tcp://node.example.com:11010';
+                    $field['placeholder'] = self::text($sample, $sample);
+                    $field['help'] = $type === 'ssh'
+                        ? self::text('هر کلید عمومی تأییدشدهٔ سرور را در یک خط وارد کنید. خروجی ssh-keyscan را با مدیر SSH بررسی کنید. درگاه به کلید نیاز دارد. خالی گذاشتن آن در حالت مستقیم بررسی هویت میزبان را خاموش می‌کند. الگوریتم خودکار انتخاب می‌شود.', 'Paste one verified public host key per line. Confirm ssh-keyscan output with the SSH administrator. Gateways require a pin. Leaving it blank in direct mode disables host-key verification. Algorithms are detected automatically.')
+                        : self::text('نشانی هر همتای موجود را در یک خط وارد کنید. برای درگاه حداقل یک همتا لازم است.', 'Enter one existing peer URI per line. A gateway requires at least one peer.');
+                }
                 if ($field['kind'] === 'json' && !isset($field['placeholder'])) {
                     $field['placeholder'] = self::text(self::jsonPlaceholder($type, $option), self::jsonPlaceholder($type, $option));
                 }
@@ -87,6 +119,47 @@ class AdminForm
         }
         unset($definition);
         return $catalog;
+    }
+
+    /** In gateway mode the subscriber never receives the service profile. */
+    private static function gatewayFields(string $type): array
+    {
+        $guides = [
+            'wireguard' => [
+                'private_key' => self::item('کلید خصوصی اتصال WireGuard', 'WireGuard tunnel private key',
+                    'کلید اتصال اختصاص‌یافته به درگاه را از فایل WireGuard بردارید. فقط V2bX از آن استفاده می‌کند.',
+                    'Use the private key from the WireGuard profile assigned to the gateway. Only V2bX uses this key.'),
+                'ip' => self::item('IPv4 تونل', 'Tunnel IPv4', 'آدرس IPv4 درگاه در تونل را از فایل WireGuard بردارید.', 'Use the tunnel IPv4 assigned to the gateway in the WireGuard file.'),
+                'ipv6' => self::item('IPv6 تونل', 'Tunnel IPv6', 'اگر در فایل WireGuard آدرس IPv6 ندارید خالی بگذارید.', 'Leave blank if the WireGuard profile has no IPv6 address.'),
+            ],
+            'gostrelay' => [
+                'tls' => self::item('TLS سرویس GOST', 'GOST upstream TLS', 'این گزینه ارتباط V2bX با GOST را رمز می‌کند. اتصال TCP کاربر به درگاه همیشه TLS دارد.', 'Use TLS between V2bX and GOST. Subscriber TCP connections always use TLS.'),
+                'password' => self::item('رمز حساب GOST', 'GOST password', 'اگر سرویس GOST ورود می‌خواهد، رمز حساب درگاه را وارد کنید.', 'Enter the gateway account password if GOST requires authentication.'),
+                'certificate' => self::item('گواهی اتصال به GOST', 'GOST client certificate', 'برای mTLS متن گواهی PEM درگاه و کلید متناظر آن را وارد کنید.', 'For mutual TLS supply the gateway certificate as PEM and its matching key.'),
+                'private_key' => self::item('کلید گواهی GOST', 'GOST certificate key', 'برای mTLS کلید PEM گواهی اتصال به GOST را وارد کنید.', 'For mutual TLS paste the PEM key for the GOST client certificate.'),
+            ],
+            'ssh' => [
+                'private_key' => self::item('کلید حساب SSH', 'SSH account key', 'اگر ورود با کلید است، کلید خصوصی حساب سرویس را از BEGIN تا END وارد کنید. حساب باید اجازهٔ TCP forwarding داشته باشد.', 'For key login paste the SSH account key from BEGIN to END. The account must permit TCP forwarding.'),
+            ],
+            'openvpn' => [
+                'cert' => self::item('گواهی اتصال OpenVPN', 'OpenVPN connection certificate', 'برای ورود با گواهی، متن cert را از فایل OpenVPN وارد کنید.', 'For certificate login paste the cert block from the OpenVPN profile.'),
+                'key' => self::item('کلید گواهی OpenVPN', 'OpenVPN certificate key', 'بخش key متناظر با گواهی اتصال را از فایل OpenVPN وارد کنید.', 'Paste the key block matching the certificate in the OpenVPN profile.'),
+            ],
+            'tailscale' => [
+                'auth_key' => self::item('کلید عضویت درگاه', 'Gateway registration key', 'برای عضویت درگاه، کلید ثبت Tailscale یا Headscale را وارد کنید. نام دستگاه خودکار ساخته می‌شود.', 'Enter a Tailscale or Headscale registration key for the gateway. Its hostname is generated automatically.'),
+            ],
+            'zerotier' => [
+                'network' => self::item('شناسهٔ شبکهٔ ZeroTier', 'ZeroTier network ID', 'شناسهٔ ۱۶ رقمی هگزادسیمال را وارد کنید. پس از اتصال، عضویت دستگاه درگاه را در کنترلر تأیید کنید.', 'Enter the 16-digit hexadecimal network ID. Authorize the gateway on the controller when it joins.'),
+                'identity_secret' => self::item('بازیابی هویت درگاه', 'Restore gateway identity', 'برای ساخت هویت خودکار خالی بگذارید. فقط برای بازیابی هویت قبلی درگاه مقدار وارد کنید.', 'Leave blank to create an identity automatically. Supply a secret only to restore an existing gateway.'),
+            ],
+            'easytier' => [],
+        ][$type];
+        if (in_array($type, ['gostrelay', 'ssh', 'openvpn'], true)) {
+            $guides['username'] = self::item('نام کاربری سرویس مقصد', 'Upstream username',
+                'نام حساب سرویس مقصد را وارد کنید. پنل برای هر مشترک مشخصات جداگانه می‌سازد.',
+                'Use the account issued by the upstream service. Subscriber credentials are created separately.');
+        }
+        return $guides;
     }
 
     private static function managedDescription(string $type): array
@@ -182,6 +255,9 @@ class AdminForm
 
     private static function capability(string $type): array
     {
+        if (Gateway::supports($type)) return self::text(
+            'V2bX ورود کاربران و مصرف را با درگاه امن SOCKS5 مدیریت می‌کند. اطلاعات سرویس مقصد در پنل و روی سرور می‌ماند.',
+            'V2bX manages logins and usage through a SOCKS5 gateway with TLS. Upstream credentials stay on the panel and server.');
         if (ManagedServer::supports($type)) {
             if ($type === 'shadowquic') return self::text('برای ساخت سرور، V2bX نسخهٔ 1.12.0 یا جدیدتر با هستهٔ mihomo را نصب و ID نود اصلی را ثبت کنید و پورت UDP را باز کنید؛ کاربران از پنل دریافت می‌شوند. V2bX کاوشگرها را به سایتی که در SNI نود آمده (پورت ۴۴۳) می‌فرستد، پس SNI را دامنهٔ سایتی با QUIC (HTTP/3) بگذارید؛ MihomoOptions.JLSUpstream سرور می‌تواند سایت دیگری تعیین کند.', 'To provision the server, install V2bX 1.12.0 or later with the mihomo core, register the root node ID and open its UDP port; the panel supplies users. V2bX hands probers to the site named in the node SNI on port 443, so set the SNI to a domain whose site serves QUIC (HTTP/3); the server MihomoOptions.JLSUpstream can name another.');
             if ($type === 'sudoku') return self::text('برای ساخت سرور، V2bX نسخهٔ 1.12.0 یا جدیدتر با هستهٔ mihomo را نصب و ID نود اصلی را ثبت کنید؛ کاربران، مصرف و محدودیت‌ها از پنل می‌آیند. کلاینت باید mihomo نسخهٔ 1.19.33 یا جدیدتر باشد؛ فرمت Sudoku در این نسخه عوض شد. V2bX کاوشگرها را به سایت پوششی خودش می‌برد. TLS ندارد؛ برای http-mask-tls یک CDN یا پراکسی TLS جلوی نود لازم است.', 'To provision the server, install V2bX 1.12.0 or later with the mihomo core and register the root node ID; the panel supplies users, usage and limits. Clients need Mihomo v1.19.33 or later, which changed the Sudoku wire format. V2bX hands probers to its own cover site. The node has no TLS: http-mask-tls needs a CDN or TLS proxy in front of it.');

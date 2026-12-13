@@ -794,6 +794,7 @@ jobs:
           node --check public/assets/admin/umi-fa.js
           node --check scripts/admin_tailored_pricing.js
           node --test tests/AdminTailoredPricingBrowserTest.cjs
+          node --check scripts/admin_mihomo_profiles.js
           node --check scripts/admin_mihomo_form.js
           node --test tests/AdminNodePortsTest.cjs
           node --check scripts/admin_native_node_help.js
@@ -805,6 +806,7 @@ jobs:
         env:
           IRBOARD_NODE_CONTRACT_DIR: ${{ runner.temp }}/mihomo-contract
           IRBOARD_MIHOMO_CONTRACT_DIR: ${{ runner.temp }}/mihomo-contract
+          IRBOARD_GATEWAY_CONTRACT_DIR: ${{ runner.temp }}/mihomo-contract
         run: vendor/bin/phpunit --no-coverage --fail-on-warning --fail-on-risky --filter 'AdminFormMetadataTest|MihomoNodesTest|MihomoSubscriptionTest|SshKeysTest|MieruTrafficPatternTest|XhttpSubscriptionTest|ServedNodeContractTest|SingboxPickerGroupTest|AppConfigDocumentTest|LocalNodePortsTest|NodePortTargetsTest|NodeAddressResolverTest|MirrorSubscribeHeadersTest'
 
       - name: Simulate node traffic, limits, bans and reporting with real Redis

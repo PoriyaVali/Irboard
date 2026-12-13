@@ -1229,6 +1229,7 @@ CREATE TABLE IF NOT EXISTS `v2_server_snell` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `v2_server_wireguard` (
+  `gateway_host` varchar(253) DEFAULT NULL,
   `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
   `name` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
   `group_id` text COLLATE utf8mb4_unicode_ci NOT NULL,
@@ -1315,6 +1316,7 @@ CREATE TABLE IF NOT EXISTS `v2_server_shadowquic` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `v2_server_gostrelay` (
+  `gateway_host` varchar(253) DEFAULT NULL,
   `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
   `name` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
   `group_id` text COLLATE utf8mb4_unicode_ci NOT NULL,
@@ -1353,6 +1355,7 @@ CREATE TABLE IF NOT EXISTS `v2_server_gostrelay` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `v2_server_ssh` (
+  `gateway_host` varchar(253) DEFAULT NULL,
   `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
   `name` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
   `group_id` text COLLATE utf8mb4_unicode_ci NOT NULL,
@@ -1503,6 +1506,7 @@ CREATE TABLE IF NOT EXISTS `v2_server_masque` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `v2_server_openvpn` (
+  `gateway_host` varchar(253) DEFAULT NULL,
   `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
   `name` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
   `group_id` text COLLATE utf8mb4_unicode_ci NOT NULL,
@@ -1554,6 +1558,7 @@ CREATE TABLE IF NOT EXISTS `v2_server_openvpn` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `v2_server_tailscale` (
+  `gateway_host` varchar(253) DEFAULT NULL,
   `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
   `name` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
   `group_id` text COLLATE utf8mb4_unicode_ci NOT NULL,
@@ -1588,6 +1593,7 @@ CREATE TABLE IF NOT EXISTS `v2_server_tailscale` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `v2_server_zerotier` (
+  `gateway_host` varchar(253) DEFAULT NULL,
   `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
   `name` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
   `group_id` text COLLATE utf8mb4_unicode_ci NOT NULL,
@@ -1632,6 +1638,7 @@ CREATE TABLE IF NOT EXISTS `v2_server_zerotier` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `v2_server_easytier` (
+  `gateway_host` varchar(253) DEFAULT NULL,
   `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
   `name` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
   `group_id` text COLLATE utf8mb4_unicode_ci NOT NULL,
@@ -1770,3 +1777,17 @@ CREATE TABLE IF NOT EXISTS `v2_product_delivery` (
   KEY `idx_user` (`user_id`),
   KEY `idx_status` (`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='what a paid product order delivered';
+
+ALTER TABLE `v2_server_wireguard` ADD COLUMN `gateway_host` varchar(253) DEFAULT NULL;
+
+ALTER TABLE `v2_server_gostrelay` ADD COLUMN `gateway_host` varchar(253) DEFAULT NULL;
+
+ALTER TABLE `v2_server_ssh` ADD COLUMN `gateway_host` varchar(253) DEFAULT NULL;
+
+ALTER TABLE `v2_server_openvpn` ADD COLUMN `gateway_host` varchar(253) DEFAULT NULL;
+
+ALTER TABLE `v2_server_tailscale` ADD COLUMN `gateway_host` varchar(253) DEFAULT NULL;
+
+ALTER TABLE `v2_server_zerotier` ADD COLUMN `gateway_host` varchar(253) DEFAULT NULL;
+
+ALTER TABLE `v2_server_easytier` ADD COLUMN `gateway_host` varchar(253) DEFAULT NULL;

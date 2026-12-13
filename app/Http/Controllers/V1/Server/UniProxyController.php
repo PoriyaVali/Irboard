@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\V1\Server;
 
 use App\Http\Controllers\Controller;
+use App\Protocols\Mihomo\Gateway;
 use App\Services\ServerService;
 use App\Services\UserService;
 use App\Utils\CacheKey;
@@ -430,7 +431,7 @@ class UniProxyController extends Controller
                     'message' => 'برای نود دارای والد، V2bX را به شناسهٔ نود اصلی متصل کنید.',
                 ], 409);
             }
-            if (!\App\Protocols\Mihomo\ManagedServer::supports($this->nodeType) || !$this->nodeInfo->managed) {
+            if (!Gateway::active($this->nodeInfo->toArray()) && (!\App\Protocols\Mihomo\ManagedServer::supports($this->nodeType) || !$this->nodeInfo->managed)) {
                 return response()->json([
                     'code' => 'node_unmanaged',
                     'message' => 'این نود در حالت سرویس خارجی است یا هنوز ورودی سرور چندکاربره ندارد.',
@@ -438,6 +439,9 @@ class UniProxyController extends Controller
             }
         }
         switch ($this->nodeType) {
+            case 'wireguard': case 'gostrelay': case 'ssh': case 'openvpn': case 'tailscale': case 'zerotier': case 'easytier':
+                $response = Gateway::config($this->nodeType, $this->nodeInfo->toArray());
+                break;
             case 'http': case 'socks5': case 'mieru': case 'shadowquic': case 'sudoku': case 'snell':
                 $response = \App\Protocols\Mihomo\ManagedServer::config($this->nodeType, $this->nodeInfo->toArray());
                 break;

@@ -15,6 +15,7 @@ use App\Models\ServerTuic;
 use App\Models\ServerAnytls;
 use App\Models\ServerMdns;
 use App\Models\ServerTrusttunnel;
+use App\Protocols\Mihomo\Gateway;
 use App\Protocols\Mihomo\ManagedServer;
 use App\Protocols\Mihomo\ProtocolRegistry;
 use App\Protocols\Mihomo\Outbound;
@@ -419,8 +420,13 @@ class ServerService
                 if (!$row['show'] || !$this->groupCanReach($groups, $row['group_id'])) continue;
                 $server = Outbound::inherit($type, $row, $rows);
                 $server['type'] = $type;
-                $server['managed'] = (bool)($server['managed'] ?? false);
+                $server['managed'] = Gateway::active($server) || !empty($server['managed']);
                 $server['mihomo'] = Outbound::render($server, $user);
+                if (Gateway::active($server)) {
+                    $server['host'] = $server['gateway_host'];
+                    $server['port'] = $server['server_port'];
+                    unset($server['gateway_host']);
+                }
                 // Only rendered credentials cross the admin boundary.
                 foreach (ProtocolRegistry::all()[$type]['fields'] as $column => $field) unset($server[$column]);
                 $server['last_check_at'] = $server['managed'] ? Cache::get(CacheKey::get('SERVER_' . strtoupper($type) . '_LAST_CHECK_AT', $server['parent_id'] ?: $server['id'])) : null;
@@ -450,9 +456,9 @@ class ServerService
         $servers = $this->dropDuplicateServers($servers);
         return array_map(function ($server) {
             if (ProtocolRegistry::has($server['type'])) {
-                // Node-backend integration is implemented separately in V2bX.
-                $server['is_online'] = null;
-                $server['cache_key'] = $server['type'] . '-' . $server['id'] . '-' . $server['updated_at'] . '-' . sha1(json_encode($server['mihomo']));
+                // Only nodes served by V2bX have a panel heartbeat.
+                $server['is_online'] = $server['managed'] ? (int)($server['last_check_at'] >= time() - 300) : null;
+                $server['cache_key'] = $server['type'] . '-' . $server['id'] . '-' . $server['updated_at'] . '-' . $server['is_online'] . '-' . sha1(json_encode($server['mihomo']));
                 return $server;
             }
             if (strpos($server['port'], '-')) {
@@ -755,7 +761,7 @@ class ServerService
             foreach ($nodes as $row) {
                 $effective = Outbound::inherit($type, $row, $nodes);
                 $row['type'] = $type;
-                $row['managed'] = (bool)($effective['managed'] ?? false);
+                $row['managed'] = Gateway::active($effective) || !empty($effective['managed']);
                 $servers[] = $row;
             }
         }

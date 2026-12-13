@@ -124,11 +124,15 @@ class ManagedServer
     public static function nodesUsingRoute(int $routeId): array
     {
         $names = [];
-        foreach (self::TYPES as $type) {
+        foreach (array_merge(self::TYPES, Gateway::TYPES) as $type) {
             $table = ProtocolRegistry::table($type);
-            if (!Schema::hasTable($table) || !Schema::hasColumn($table, 'managed')) continue;
+            $gateway = Gateway::supports($type);
+            if (!Schema::hasTable($table) || !Schema::hasColumn($table, $gateway ? 'gateway_host' : 'managed')) continue;
             $model = ProtocolRegistry::model($type);
-            foreach ($model::where('managed', true)->whereNull('parent_id')->get() as $node) {
+            $roots = $model::whereNull('parent_id');
+            if ($gateway) $roots->whereNotNull('gateway_host');
+            else $roots->where('managed', true);
+            foreach ($roots->get() as $node) {
                 if (in_array($routeId, array_map('intval', (array)$node->route_id), true)) $names[] = $type . ': ' . $node->name;
             }
         }

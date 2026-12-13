@@ -15,6 +15,7 @@ class Outbound
         $catalog = ProtocolRegistry::all();
         foreach ($catalog as $type => &$definition) {
             unset($definition['model'], $definition['table']);
+            $definition['v2bx_gateway'] = Gateway::supports($type);
             $definition['managed_server'] = ManagedServer::supports($type);
         }
         return $catalog;
@@ -113,6 +114,9 @@ class Outbound
             $source = $rows[$id];
         }
         if (!empty($row['parent_id'])) {
+            if (Gateway::active($row) || Gateway::active($source)) {
+                throw ValidationException::withMessages(['parent_id' => 'درگاه V2bX نمی‌تواند والد یا فرزند یک پروفایل دیگر باشد.']);
+            }
             foreach (self::catalog()[$type]['fields'] as $column => $field) $row[$column] = $source[$column] ?? null;
             $row['managed'] = $source['managed'] ?? false;
             $row['created_at'] = $source['created_at'] ?? $row['created_at'] ?? null;
@@ -120,14 +124,29 @@ class Outbound
         return $row;
     }
 
-    public static function render(array $server, $user): array
+    /** Both the subscriber and V2bX use the same Mihomo adapter options. */
+    public static function adapterOptions(string $type, array $settings): array
     {
-        $settings = ProtocolRegistry::options($server['type'], $server);
-        if (!empty($server['managed'])) $settings = ManagedServer::forUser($server['type'], $settings, $user);
-        if ($server['type'] === 'ssh' && !empty($settings['host-key']) && empty($settings['host-key-algorithms'])) {
+        if ($type === 'ssh' && !empty($settings['host-key']) && empty($settings['host-key-algorithms'])) {
             $algorithms = SshKeys::hostKeyAlgorithms($settings['host-key']);
             if ($algorithms) $settings['host-key-algorithms'] = $algorithms;
         }
+        // Mihomo's single-endpoint shortcut can ignore allowed-ips. Use its
+        // peers form for explicit routes, even when there is just one peer.
+        if ($type === 'wireguard' && empty($settings['peers']) && !empty($settings['allowed-ips'])) {
+            $peer = array_intersect_key($settings, array_flip(['server', 'port', 'public-key', 'pre-shared-key', 'reserved', 'allowed-ips']));
+            $settings = array_diff_key($settings, $peer);
+            $settings['peers'] = [$peer];
+        }
+        return $settings;
+    }
+
+    public static function render(array $server, $user): array
+    {
+        if (Gateway::active($server)) return Gateway::subscription($server, $user);
+        $settings = ProtocolRegistry::options($server['type'], $server);
+        if (!empty($server['managed'])) $settings = ManagedServer::forUser($server['type'], $settings, $user);
+        $settings = self::adapterOptions($server['type'], $settings);
         $replace = function ($value) use (&$replace, $user) {
             if (is_array($value)) return array_map($replace, $value);
             if (!is_string($value)) return $value;

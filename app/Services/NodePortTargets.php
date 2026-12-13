@@ -23,7 +23,7 @@ class NodePortTargets
             $id = (string)($server['id'] ?? '');
             if (!preg_match('/^[a-z0-9][a-z0-9_-]{0,31}$/', $type)
                 || !ctype_digit($id) || (int)$id < 1) continue;
-            $host = self::host((string)($server['host'] ?? ''));
+            $host = self::host((string)($server['gateway_host'] ?? $server['host'] ?? ''));
             $port = self::port($server);
             $transport = self::transport($server);
             if ($host === '' || $port === null || strpos($port, '-') !== false) $transport = 'unknown';
@@ -108,7 +108,7 @@ class NodePortTargets
     public static function port(array $server): ?string
     {
         $type = strtolower((string)($server['type'] ?? ''));
-        if ($type === 'mdns') {
+        if ($type === 'mdns' || !empty($server['gateway_host'])) {
             $value = $server['server_port'] ?? null;
         } else {
             $value = $type === 'mieru' && trim((string)($server['port_range'] ?? '')) !== ''
@@ -127,6 +127,7 @@ class NodePortTargets
 
     public static function transport(array $server): string
     {
+        if (!empty($server['gateway_host'])) return 'tcp';
         $type = strtolower((string)($server['type'] ?? ''));
         if ($type === 'mieru') {
             $transport = strtolower(trim((string)($server['transport'] ?? '')));
