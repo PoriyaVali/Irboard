@@ -96,6 +96,42 @@ class MihomoNodesTest extends TestCase
         }
     }
 
+    public function testAutomaticCredentialsSurviveEditsButNeverCrossModes(): void
+    {
+        $headers = $this->auth();
+        foreach (['sudoku', 'http'] as $type) {
+            $url = $this->path($type, 'save');
+            $node = $this->node($type, $this->managed($type));
+            if ($type === 'http') $node['username'] = 'client-{{uuid}}';
+            $this->withHeaders($headers)->postJson($url, $node)->assertOk();
+            $edit = ['id' => 1] + $node;
+            unset($edit['key'], $edit['username'], $edit['password']);
+            $field = $type === 'sudoku' ? 'key' : 'username';
+            $original = Registry::model($type)::first()->$field;
+            $this->assertNotEmpty($original);
+            $list = $this->withHeaders($headers)->getJson($this->path('manage', 'getNodes'))->assertOk()->json('data');
+            $row = collect($list)->firstWhere('type', $type);
+            $this->assertArrayNotHasKey($field, $row);
+            $this->assertArrayNotHasKey('password', $row);
+            $this->withHeaders($headers)->postJson($url, $edit)->assertOk();
+            $this->assertSame($original, Registry::model($type)::first()->$field);
+            $edit['managed'] = false;
+            if ($type === 'sudoku') {
+                $this->withHeaders($headers)->postJson($url, $edit)->assertStatus(422);
+                $this->withHeaders($headers)->postJson($url, $edit + ['key' => $original])->assertStatus(422);
+                $this->assertTrue(Registry::model($type)::first()->managed);
+            } else {
+                $this->withHeaders($headers)->postJson($url, $edit + ['username' => 'external', 'password' => 'provider'])->assertOk();
+                $list = $this->withHeaders($headers)->getJson($this->path('manage', 'getNodes'))->assertOk()->json('data');
+                $this->assertSame('provider', collect($list)->firstWhere('type', $type)['password']);
+                $edit['managed'] = true;
+                $this->withHeaders($headers)->postJson($url, $edit)->assertOk();
+                $this->assertNull(Registry::model($type)::first()->password);
+                $this->assertNull(Registry::model($type)::first()->username);
+            }
+        }
+    }
+
     /** The per-user template a managed node of $type is keyed by, if any. */
     private function template(string $type): ?string
     {

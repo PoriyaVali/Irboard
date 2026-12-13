@@ -288,6 +288,10 @@ test('all fifteen protocol choices open normal forms from the existing + menu in
             if (lang === 'fa' && type === 'http' && process.env.MIHOMO_SCREENSHOT_DIR) await page.screenshot(path.join(process.env.MIHOMO_SCREENSHOT_DIR, 'native-managed-http-fa.png'));
             await advanced(page);
             const advancedHelp = await page.evaluate('Array.from(document.querySelectorAll("[data-mihomo-form] [data-mihomo-field]")).filter(e=>e.getBoundingClientRect().height>0).map(e=>({field:e.dataset.mihomoField,help:(e.querySelector("[data-mihomo-help]")||{}).textContent||""}))');
+            if (state.protocols[type].managed_server) {
+                assert.ok(await page.evaluate('!!document.querySelector("[data-mihomo-auth]")'));
+                assert.deepEqual(advancedHelp.filter(field => ['username', 'password', 'key', 'psk', 'certificate', 'private_key'].includes(field.field)), [], type);
+            }
             for (const field of advancedHelp) assert.ok(field.help.trim().length >= 18, type + '/' + field.field + ' advanced guidance');
             if (lang === 'fa' && type === 'ssh' && process.env.MIHOMO_SCREENSHOT_DIR) await page.screenshot(path.join(process.env.MIHOMO_SCREENSHOT_DIR, 'native-node-form.png'));
             await closeForm(page);
@@ -369,11 +373,11 @@ test('invalid advanced JSON and rejected saves retain ordinary form values', asy
 });
 
 test('route and account changes discard a drawer draft and stale credentials', async () => {
-    const page = await openPage(); await draft(page); await advanced(page); await page.set('password', 'private-draft');
+    const page = await openPage(); await draft(page); await page.toggle('managed', false); await page.set('password', 'private-draft');
     await page.evaluate('location.hash="/plan"'); await page.wait('!document.querySelector("[data-mihomo-form]")');
     await page.evaluate('location.hash="/server/manage"'); await page.wait('document.querySelector("[data-mihomo-add-menu]")');
     assert.equal(await page.evaluate('!!document.querySelector("[data-mihomo-form]")'), false);
-    await draft(page); await advanced(page); await page.set('password', 'private-draft');
+    await draft(page); await page.toggle('managed', false); await page.set('password', 'private-draft');
     const saves = state.requests.filter(request => request.action === 'save').length;
     await page.evaluate('localStorage.setItem("authorization","another-account")');
     await page.wait('!document.querySelector("[data-mihomo-form]")');
@@ -435,33 +439,26 @@ test('managed username and password defaults work for all four login-based proto
     for (const type of ['http','socks5','mieru','shadowquic']) {
         await draft(page,type,'Managed '+type);
         assert.equal(await page.fieldValue('managed'),true);
-        // A managed node's generated credentials wait under the advanced settings.
-        assert.equal(await page.evaluate('!!document.querySelector("[data-mihomo-field=username]")'),false);
         await advanced(page);
-        assert.match(await page.evaluate('document.querySelector("[data-mihomo-form]").textContent'), /\{\{uuid\}\}/);
-        await page.set('username','{{uuid}}');await page.set('password','{{uuid}}');
+        assert.equal(await page.evaluate('!!document.querySelector("[data-mihomo-field=username],[data-mihomo-field=password]")'),false);
         const expectedCount = state.nodes.length + 1;
         await page.click('[data-mihomo-save]');await saved(page,expectedCount);
         const request=state.requests.filter(r=>r.action==='save').at(-1);
-        assert.equal(request.payload.managed,true);assert.equal(request.payload.username,'{{uuid}}');
+        assert.equal(request.payload.managed,true);assert.ok(!('username' in request.payload) && !('password' in request.payload));
     }
     await openForm(page,'wireguard');
     assert.equal(await page.evaluate('!!document.querySelector("[data-mihomo-field=managed]")'),false);
 });
 
 
-test('managed Snell accepts a hostname without JSON and validates subscriber keys before saving', async () => {
+test('managed Snell accepts a hostname without JSON and leaves subscriber keys to V2bX', async () => {
     const page = await openPage();
     await draft(page, 'snell');
     await page.click('[data-mihomo-save]');
     await page.wait('document.querySelector("[data-mihomo-error=obfs_opts]")');
     await page.set('obfs_opts', 'tls.example.test');
     await advanced(page);
-    await page.set('psk', '{{user_id}}');
-    await page.click('[data-mihomo-save]');
-    await page.wait('document.querySelector("[data-mihomo-error=psk]")');
-    assert.equal(state.requests.filter(r => r.action === 'save').length, 0);
-    await page.set('psk', '{{uuid}}');
+    assert.equal(await page.evaluate('!!document.querySelector("[data-mihomo-field=psk]")'), false);
     const count = state.nodes.length + 1;
     await page.click('[data-mihomo-save]'); await saved(page, count);
     assert.deepEqual(state.requests.filter(r => r.action === 'save').at(-1).payload.obfs_opts,
@@ -560,25 +557,54 @@ test('mobile Persian forms fit the viewport and retain the native drawer actions
     if (process.env.MIHOMO_SCREENSHOT_DIR) await page.screenshot(path.join(process.env.MIHOMO_SCREENSHOT_DIR, 'native-node-mobile-fa.png'));
 });
 
-test('managed forms reject shared fixed credentials before sending them to the server', async () => {
+test('external credentials stay in their draft and never enter a managed save', async () => {
     const page = await openPage();
-    await draft(page, 'socks5', 'Managed credentials');
-    assert.equal(await page.fieldValue('managed'), true);
+    await draft(page, 'socks5');
     await advanced(page);
-    await page.set('username', 'shared-user');
-    await page.set('password', 'shared-password');
-    await page.click('[data-mihomo-save]');
-    await page.wait('document.querySelector("[data-mihomo-form] .has-error, [data-mihomo-form] [data-mihomo-error]")');
-    assert.equal(state.requests.filter(request => request.action === 'save').length, 0);
-    assert.match(await page.evaluate('document.querySelector("[data-mihomo-form]").textContent'), /\{\{uuid\}\}/);
-    await page.set('username', '');
-    await page.set('password', '');
-    await page.click('[data-mihomo-save]');
-    await saved(page, 1);
+    await page.toggle('managed', false);
+    await page.set('username', 'shared-user'); await page.set('password', 'shared-password');
+    await page.set('private_key', 'provider-key'); await page.set('certificate', 'provider-certificate');
+    await page.toggle('managed', true);
+    assert.equal(await page.evaluate('!!document.querySelector("[name=password],[name=private_key]")'), false);
+    await page.toggle('managed', false);
+    assert.equal(await page.fieldValue('password'), 'shared-password');
+    await page.toggle('managed', true);
+    await page.click('[data-mihomo-save]'); await saved(page, 1);
     const payload = state.requests.find(request => request.action === 'save').payload;
     assert.equal(payload.managed, true);
-    assert.ok(payload.username == null || payload.username === '');
-    assert.ok(payload.password == null || payload.password === '');
+    for (const key of ['username', 'password', 'private_key', 'certificate']) assert.ok(!(key in payload));
+});
+
+test('a saved Sudoku master key never becomes an external subscriber key', async () => {
+    state.nodes = [nativeNode({id: 8, type: 'sudoku', name: 'Sudoku', managed: true, host: 'node.test', port: 443, key: 'a'.repeat(64)})];
+    const page = await openPage();
+    await page.click('#main-container [data-mihomo-edit="8"]');
+    await page.wait('document.querySelector("[data-mihomo-auth]")');
+    await advanced(page);
+    await page.toggle('managed', false);
+    assert.ok(await page.evaluate('!!document.querySelector("[data-mihomo-mode-change]")'));
+    assert.equal(await page.fieldValue('key'), '');
+    await page.click('[data-mihomo-save]');
+    await page.wait('document.querySelector("[data-mihomo-error=key]")');
+    await page.toggle('managed', true);
+    assert.equal(await page.evaluate('!!document.querySelector("[data-mihomo-mode-change]")'), false);
+    await page.click('[data-mihomo-save]'); await saved(page, 1);
+    assert.ok(!('key' in state.requests.find(r => r.action === 'save').payload));
+});
+
+test('optional TLS and SSH controls follow their prerequisites', async () => {
+    const page = await openPage();
+    await openForm(page, 'http'); await advanced(page);
+    const visible = field => page.evaluate('!!document.querySelector("[data-mihomo-field=' + field + ']")');
+    assert.ok(await visible('sni'));
+    await page.set('tls', 'false');
+    assert.equal(await visible('sni'), false);
+    assert.equal(await visible('fingerprint'), false);
+    await closeForm(page);
+    await openForm(page, 'ssh'); await advanced(page);
+    assert.equal(await visible('private_key_passphrase'), false);
+    await page.set('private_key', 'key');
+    assert.ok(await visible('private_key_passphrase'));
 });
 
 test('the ten original protocol drawers keep their native controls and explain their fields', async () => {
@@ -646,7 +672,7 @@ test('a managed node needs only its name, groups, address and port, and says wha
     await openForm(page, 'sudoku');
     assert.equal(await page.fieldValue('managed'), true);
     assert.match(await page.evaluate('document.querySelector("[data-mihomo-description]").textContent'), /V2bX synchronizes subscribers and usage/);
-    assert.equal(await page.evaluate('!!document.querySelector("[data-mihomo-field=key]")'), false, 'the generated key waits under the advanced settings');
+    assert.equal(await page.evaluate('!!document.querySelector("[data-mihomo-field=key]")'), false, 'the panel generates the key');
     await selectGroup(page);
     await page.set('host', 'first.example.test');
     assert.equal(await page.fieldValue('name'), 'Sudoku · first.example.test');

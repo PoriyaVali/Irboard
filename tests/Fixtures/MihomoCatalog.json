@@ -578,8 +578,8 @@
                         "en": "Keep certificate validation enabled; client certificates differ from server certificates."
                     },
                     "managed_help": {
-                        "fa": "گواهی سرور را V2bX با تنظیم CertConfig خودش می‌گیرد و تمدید می‌کند؛ دامنهٔ گواهی همین آدرس یا SNI نود است.",
-                        "en": "V2bX obtains and renews the server certificate through its own CertConfig; the certificate is for this node's address or SNI."
+                        "fa": "گواهی سرور را در V2bX تنظیم کنید. در صدور خودکار، دامنهٔ پیش‌فرض همان آدرس نود است.",
+                        "en": "Configure the server certificate in V2bX. Automatic issuance defaults to the node hostname."
                     }
                 },
                 {
@@ -593,8 +593,8 @@
                         "en": "Change only options required by the destination service. Empty options are omitted from the subscription."
                     },
                     "managed_help": {
-                        "fa": "فقط برای نیاز مشخصی تغییر دهید؛ V2bX و اشتراک‌ها همین مقادیر را می‌گیرند. مشخصات ورود هر کاربر و کلید Sudoku خودکار ساخته می‌شوند.",
-                        "en": "Change only for a specific need; V2bX and the subscriptions take the same values. Each subscriber's credentials and the Sudoku key are generated for you."
+                        "fa": "تنظیمات اتصال و گزینه‌های کلاینت را فقط در صورت نیاز تغییر دهید.",
+                        "en": "Change connection and client options only when needed."
                     }
                 }
             ]
@@ -619,8 +619,8 @@
                     "en": "Username"
                 },
                 "help": {
-                    "fa": "در حالت مدیریت با V2bX خالی بگذارید یا {{uuid}} بنویسید تا برای هر کاربر جدا ساخته شود. برای سرویس بیرونی، مقدار همان سرویس را وارد کنید.",
-                    "en": "When V2bX manages users, leave blank or enter {{uuid}} for an individual subscriber credential. For an external service, enter that service's credential."
+                    "fa": "مشخصات ورود سرویس بیرونی را وارد کنید.",
+                    "en": "Enter the credentials issued by the external service."
                 },
                 "section": "credentials",
                 "required": false,
@@ -635,8 +635,8 @@
                     "en": "Password"
                 },
                 "help": {
-                    "fa": "در حالت مدیریت با V2bX خالی بگذارید یا {{uuid}} بنویسید تا برای هر کاربر جدا ساخته شود. برای سرویس بیرونی، مقدار همان سرویس را وارد کنید.",
-                    "en": "When V2bX manages users, leave blank or enter {{uuid}} for an individual subscriber credential. For an external service, enter that service's credential."
+                    "fa": "مشخصات ورود سرویس بیرونی را وارد کنید.",
+                    "en": "Enter the credentials issued by the external service."
                 },
                 "section": "credentials",
                 "required": false,
@@ -725,7 +725,8 @@
                     "en": "The full PEM client certificate for mTLS, together with its private-key. File paths are not accepted because subscribers' devices do not have them. This is not the V2bX server certificate and is distributed in subscriptions."
                 },
                 "section": "security",
-                "required": false
+                "required": false,
+                "external_client_auth": true
             },
             "private_key": {
                 "option": "private-key",
@@ -739,7 +740,8 @@
                     "en": "The full unencrypted PEM private key matching certificate for mTLS; file paths are not accepted. Do not enter the V2bX server private key here."
                 },
                 "section": "credentials",
-                "required": false
+                "required": false,
+                "external_client_auth": true
             },
             "tfo": {
                 "option": "tfo",
@@ -1038,8 +1040,8 @@
                         "en": "Keep certificate validation enabled; client certificates differ from server certificates."
                     },
                     "managed_help": {
-                        "fa": "گواهی سرور را V2bX با تنظیم CertConfig خودش می‌گیرد و تمدید می‌کند؛ دامنهٔ گواهی همین آدرس یا SNI نود است.",
-                        "en": "V2bX obtains and renews the server certificate through its own CertConfig; the certificate is for this node's address or SNI."
+                        "fa": "گواهی سرور را در V2bX تنظیم کنید. در صدور خودکار، دامنهٔ پیش‌فرض همان آدرس نود است.",
+                        "en": "Configure the server certificate in V2bX. Automatic issuance defaults to the node hostname."
                     }
                 },
                 {
@@ -1053,8 +1055,8 @@
                         "en": "Change only options required by the destination service. Empty options are omitted from the subscription."
                     },
                     "managed_help": {
-                        "fa": "فقط برای نیاز مشخصی تغییر دهید؛ V2bX و اشتراک‌ها همین مقادیر را می‌گیرند. مشخصات ورود هر کاربر و کلید Sudoku خودکار ساخته می‌شوند.",
-                        "en": "Change only for a specific need; V2bX and the subscriptions take the same values. Each subscriber's credentials and the Sudoku key are generated for you."
+                        "fa": "تنظیمات اتصال و گزینه‌های کلاینت را فقط در صورت نیاز تغییر دهید.",
+                        "en": "Change connection and client options only when needed."
                     }
                 }
             ]
@@ -1079,8 +1081,8 @@
                     "en": "Username"
                 },
                 "help": {
-                    "fa": "در حالت مدیریت با V2bX خالی بگذارید یا {{uuid}} بنویسید تا برای هر کاربر جدا ساخته شود. برای سرویس بیرونی، مقدار همان سرویس را وارد کنید.",
-                    "en": "When V2bX manages users, leave blank or enter {{uuid}} for an individual subscriber credential. For an external service, enter that service's credential."
+                    "fa": "مشخصات ورود سرویس بیرونی را وارد کنید.",
+                    "en": "Enter the credentials issued by the external service."
                 },
                 "section": "credentials",
                 "required": false,
@@ -1095,8 +1097,8 @@
                     "en": "Password"
                 },
                 "help": {
-                    "fa": "در حالت مدیریت با V2bX خالی بگذارید یا {{uuid}} بنویسید تا برای هر کاربر جدا ساخته شود. برای سرویس بیرونی، مقدار همان سرویس را وارد کنید.",
-                    "en": "When V2bX manages users, leave blank or enter {{uuid}} for an individual subscriber credential. For an external service, enter that service's credential."
+                    "fa": "مشخصات ورود سرویس بیرونی را وارد کنید.",
+                    "en": "Enter the credentials issued by the external service."
                 },
                 "section": "credentials",
                 "required": false,
@@ -1189,7 +1191,8 @@
                     "en": "The full PEM client certificate for mTLS, together with its private-key. File paths are not accepted because subscribers' devices do not have them. This is not the V2bX server certificate and is distributed in subscriptions."
                 },
                 "section": "security",
-                "required": false
+                "required": false,
+                "external_client_auth": true
             },
             "private_key": {
                 "option": "private-key",
@@ -1203,7 +1206,8 @@
                     "en": "The full unencrypted PEM private key matching certificate for mTLS; file paths are not accepted. Do not enter the V2bX server private key here."
                 },
                 "section": "credentials",
-                "required": false
+                "required": false,
+                "external_client_auth": true
             },
             "headers": {
                 "option": "headers",
@@ -1519,8 +1523,8 @@
                         "en": "Keep certificate validation enabled; client certificates differ from server certificates."
                     },
                     "managed_help": {
-                        "fa": "گواهی سرور را V2bX با تنظیم CertConfig خودش می‌گیرد و تمدید می‌کند؛ دامنهٔ گواهی همین آدرس یا SNI نود است.",
-                        "en": "V2bX obtains and renews the server certificate through its own CertConfig; the certificate is for this node's address or SNI."
+                        "fa": "گواهی سرور را در V2bX تنظیم کنید. در صدور خودکار، دامنهٔ پیش‌فرض همان آدرس نود است.",
+                        "en": "Configure the server certificate in V2bX. Automatic issuance defaults to the node hostname."
                     }
                 },
                 {
@@ -1534,8 +1538,8 @@
                         "en": "Change only options required by the destination service. Empty options are omitted from the subscription."
                     },
                     "managed_help": {
-                        "fa": "فقط برای نیاز مشخصی تغییر دهید؛ V2bX و اشتراک‌ها همین مقادیر را می‌گیرند. مشخصات ورود هر کاربر و کلید Sudoku خودکار ساخته می‌شوند.",
-                        "en": "Change only for a specific need; V2bX and the subscriptions take the same values. Each subscriber's credentials and the Sudoku key are generated for you."
+                        "fa": "تنظیمات اتصال و گزینه‌های کلاینت را فقط در صورت نیاز تغییر دهید.",
+                        "en": "Change connection and client options only when needed."
                     }
                 }
             ]
@@ -1560,8 +1564,8 @@
                     "en": "Snell PSK"
                 },
                 "help": {
-                    "fa": "در حالت مدیریت با V2bX خالی بگذارید یا {{uuid}} بنویسید تا هر کاربر کلید خودش را داشته باشد؛ همین کلید رمز ShadowTLS او هم هست. برای سرویس بیرونی، PSK همان سرویس را کپی کنید.",
-                    "en": "When V2bX manages users, leave blank or enter {{uuid}} so each subscriber has their own key, which is also their ShadowTLS password. For an external service, copy that service's PSK."
+                    "fa": "کلید PSK را از ارائه‌دهندهٔ سرویس Snell دریافت کنید.",
+                    "en": "Enter the PSK supplied by the external Snell service."
                 },
                 "section": "credentials",
                 "required": false,
@@ -1982,8 +1986,8 @@
                         "en": "Keep certificate validation enabled; client certificates differ from server certificates."
                     },
                     "managed_help": {
-                        "fa": "گواهی سرور را V2bX با تنظیم CertConfig خودش می‌گیرد و تمدید می‌کند؛ دامنهٔ گواهی همین آدرس یا SNI نود است.",
-                        "en": "V2bX obtains and renews the server certificate through its own CertConfig; the certificate is for this node's address or SNI."
+                        "fa": "گواهی سرور را در V2bX تنظیم کنید. در صدور خودکار، دامنهٔ پیش‌فرض همان آدرس نود است.",
+                        "en": "Configure the server certificate in V2bX. Automatic issuance defaults to the node hostname."
                     }
                 },
                 {
@@ -1997,8 +2001,8 @@
                         "en": "Change only options required by the destination service. Empty options are omitted from the subscription."
                     },
                     "managed_help": {
-                        "fa": "فقط برای نیاز مشخصی تغییر دهید؛ V2bX و اشتراک‌ها همین مقادیر را می‌گیرند. مشخصات ورود هر کاربر و کلید Sudoku خودکار ساخته می‌شوند.",
-                        "en": "Change only for a specific need; V2bX and the subscriptions take the same values. Each subscriber's credentials and the Sudoku key are generated for you."
+                        "fa": "تنظیمات اتصال و گزینه‌های کلاینت را فقط در صورت نیاز تغییر دهید.",
+                        "en": "Change connection and client options only when needed."
                     }
                 }
             ]
@@ -2576,8 +2580,8 @@
                         "en": "Keep certificate validation enabled; client certificates differ from server certificates."
                     },
                     "managed_help": {
-                        "fa": "گواهی سرور را V2bX با تنظیم CertConfig خودش می‌گیرد و تمدید می‌کند؛ دامنهٔ گواهی همین آدرس یا SNI نود است.",
-                        "en": "V2bX obtains and renews the server certificate through its own CertConfig; the certificate is for this node's address or SNI."
+                        "fa": "گواهی سرور را در V2bX تنظیم کنید. در صدور خودکار، دامنهٔ پیش‌فرض همان آدرس نود است.",
+                        "en": "Configure the server certificate in V2bX. Automatic issuance defaults to the node hostname."
                     }
                 },
                 {
@@ -2591,8 +2595,8 @@
                         "en": "Change only options required by the destination service. Empty options are omitted from the subscription."
                     },
                     "managed_help": {
-                        "fa": "فقط برای نیاز مشخصی تغییر دهید؛ V2bX و اشتراک‌ها همین مقادیر را می‌گیرند. مشخصات ورود هر کاربر و کلید Sudoku خودکار ساخته می‌شوند.",
-                        "en": "Change only for a specific need; V2bX and the subscriptions take the same values. Each subscriber's credentials and the Sudoku key are generated for you."
+                        "fa": "تنظیمات اتصال و گزینه‌های کلاینت را فقط در صورت نیاز تغییر دهید.",
+                        "en": "Change connection and client options only when needed."
                     }
                 }
             ]
@@ -2617,8 +2621,8 @@
                     "en": "Username"
                 },
                 "help": {
-                    "fa": "در حالت مدیریت با V2bX خالی بگذارید یا {{uuid}} بنویسید تا برای هر کاربر جدا ساخته شود. برای سرویس بیرونی، مقدار همان سرویس را وارد کنید.",
-                    "en": "When V2bX manages users, leave blank or enter {{uuid}} for an individual subscriber credential. For an external service, enter that service's credential."
+                    "fa": "مشخصات ورود سرویس بیرونی را وارد کنید.",
+                    "en": "Enter the credentials issued by the external service."
                 },
                 "section": "credentials",
                 "required": false,
@@ -2633,8 +2637,8 @@
                     "en": "Password"
                 },
                 "help": {
-                    "fa": "در حالت مدیریت با V2bX خالی بگذارید یا {{uuid}} بنویسید تا برای هر کاربر جدا ساخته شود. برای سرویس بیرونی، مقدار همان سرویس را وارد کنید.",
-                    "en": "When V2bX manages users, leave blank or enter {{uuid}} for an individual subscriber credential. For an external service, enter that service's credential."
+                    "fa": "مشخصات ورود سرویس بیرونی را وارد کنید.",
+                    "en": "Enter the credentials issued by the external service."
                 },
                 "section": "credentials",
                 "required": false,
@@ -3172,8 +3176,8 @@
                         "en": "Keep certificate validation enabled; client certificates differ from server certificates."
                     },
                     "managed_help": {
-                        "fa": "گواهی سرور را V2bX با تنظیم CertConfig خودش می‌گیرد و تمدید می‌کند؛ دامنهٔ گواهی همین آدرس یا SNI نود است.",
-                        "en": "V2bX obtains and renews the server certificate through its own CertConfig; the certificate is for this node's address or SNI."
+                        "fa": "گواهی سرور را در V2bX تنظیم کنید. در صدور خودکار، دامنهٔ پیش‌فرض همان آدرس نود است.",
+                        "en": "Configure the server certificate in V2bX. Automatic issuance defaults to the node hostname."
                     }
                 },
                 {
@@ -3187,8 +3191,8 @@
                         "en": "Change only options required by the destination service. Empty options are omitted from the subscription."
                     },
                     "managed_help": {
-                        "fa": "فقط برای نیاز مشخصی تغییر دهید؛ V2bX و اشتراک‌ها همین مقادیر را می‌گیرند. مشخصات ورود هر کاربر و کلید Sudoku خودکار ساخته می‌شوند.",
-                        "en": "Change only for a specific need; V2bX and the subscriptions take the same values. Each subscriber's credentials and the Sudoku key are generated for you."
+                        "fa": "تنظیمات اتصال و گزینه‌های کلاینت را فقط در صورت نیاز تغییر دهید.",
+                        "en": "Change connection and client options only when needed."
                     }
                 }
             ]
@@ -3683,8 +3687,8 @@
                         "en": "Keep certificate validation enabled; client certificates differ from server certificates."
                     },
                     "managed_help": {
-                        "fa": "گواهی سرور را V2bX با تنظیم CertConfig خودش می‌گیرد و تمدید می‌کند؛ دامنهٔ گواهی همین آدرس یا SNI نود است.",
-                        "en": "V2bX obtains and renews the server certificate through its own CertConfig; the certificate is for this node's address or SNI."
+                        "fa": "گواهی سرور را در V2bX تنظیم کنید. در صدور خودکار، دامنهٔ پیش‌فرض همان آدرس نود است.",
+                        "en": "Configure the server certificate in V2bX. Automatic issuance defaults to the node hostname."
                     }
                 },
                 {
@@ -3698,8 +3702,8 @@
                         "en": "Change only options required by the destination service. Empty options are omitted from the subscription."
                     },
                     "managed_help": {
-                        "fa": "فقط برای نیاز مشخصی تغییر دهید؛ V2bX و اشتراک‌ها همین مقادیر را می‌گیرند. مشخصات ورود هر کاربر و کلید Sudoku خودکار ساخته می‌شوند.",
-                        "en": "Change only for a specific need; V2bX and the subscriptions take the same values. Each subscriber's credentials and the Sudoku key are generated for you."
+                        "fa": "تنظیمات اتصال و گزینه‌های کلاینت را فقط در صورت نیاز تغییر دهید.",
+                        "en": "Change connection and client options only when needed."
                     }
                 }
             ]
@@ -4108,8 +4112,8 @@
                         "en": "Change only options required by the destination service. Empty options are omitted from the subscription."
                     },
                     "managed_help": {
-                        "fa": "فقط برای نیاز مشخصی تغییر دهید؛ V2bX و اشتراک‌ها همین مقادیر را می‌گیرند. مشخصات ورود هر کاربر و کلید Sudoku خودکار ساخته می‌شوند.",
-                        "en": "Change only for a specific need; V2bX and the subscriptions take the same values. Each subscriber's credentials and the Sudoku key are generated for you."
+                        "fa": "تنظیمات اتصال و گزینه‌های کلاینت را فقط در صورت نیاز تغییر دهید.",
+                        "en": "Change connection and client options only when needed."
                     }
                 }
             ]
@@ -4197,8 +4201,8 @@
                     "en": "Username"
                 },
                 "help": {
-                    "fa": "در حالت مدیریت با V2bX خالی بگذارید یا {{uuid}} بنویسید تا برای هر کاربر جدا ساخته شود. برای سرویس بیرونی، مقدار همان سرویس را وارد کنید.",
-                    "en": "When V2bX manages users, leave blank or enter {{uuid}} for an individual subscriber credential. For an external service, enter that service's credential."
+                    "fa": "مشخصات ورود سرویس بیرونی را وارد کنید.",
+                    "en": "Enter the credentials issued by the external service."
                 },
                 "section": "credentials",
                 "required": false,
@@ -4213,8 +4217,8 @@
                     "en": "Password"
                 },
                 "help": {
-                    "fa": "در حالت مدیریت با V2bX خالی بگذارید یا {{uuid}} بنویسید تا برای هر کاربر جدا ساخته شود. برای سرویس بیرونی، مقدار همان سرویس را وارد کنید.",
-                    "en": "When V2bX manages users, leave blank or enter {{uuid}} for an individual subscriber credential. For an external service, enter that service's credential."
+                    "fa": "مشخصات ورود سرویس بیرونی را وارد کنید.",
+                    "en": "Enter the credentials issued by the external service."
                 },
                 "section": "credentials",
                 "required": false,
@@ -4619,8 +4623,8 @@
                         "en": "Keep certificate validation enabled; client certificates differ from server certificates."
                     },
                     "managed_help": {
-                        "fa": "گواهی سرور را V2bX با تنظیم CertConfig خودش می‌گیرد و تمدید می‌کند؛ دامنهٔ گواهی همین آدرس یا SNI نود است.",
-                        "en": "V2bX obtains and renews the server certificate through its own CertConfig; the certificate is for this node's address or SNI."
+                        "fa": "گواهی سرور را در V2bX تنظیم کنید. در صدور خودکار، دامنهٔ پیش‌فرض همان آدرس نود است.",
+                        "en": "Configure the server certificate in V2bX. Automatic issuance defaults to the node hostname."
                     }
                 },
                 {
@@ -4634,8 +4638,8 @@
                         "en": "Change only options required by the destination service. Empty options are omitted from the subscription."
                     },
                     "managed_help": {
-                        "fa": "فقط برای نیاز مشخصی تغییر دهید؛ V2bX و اشتراک‌ها همین مقادیر را می‌گیرند. مشخصات ورود هر کاربر و کلید Sudoku خودکار ساخته می‌شوند.",
-                        "en": "Change only for a specific need; V2bX and the subscriptions take the same values. Each subscriber's credentials and the Sudoku key are generated for you."
+                        "fa": "تنظیمات اتصال و گزینه‌های کلاینت را فقط در صورت نیاز تغییر دهید.",
+                        "en": "Change connection and client options only when needed."
                     }
                 }
             ]
@@ -4662,8 +4666,8 @@
                     "en": "Protocol key"
                 },
                 "help": {
-                    "fa": "در حالت مدیریت با V2bX، کلید خصوصی اصلی (۶۴ رقم hex) است؛ خالی بگذارید تا هنگام ذخیره ساخته شود. هر کاربر تکهٔ جداگانه‌ای از آن را در اشتراک می‌گیرد و با حذف او همان تکه از کار می‌افتد. برای سرویس بیرونی، کلید همان سرویس را کپی کنید.",
-                    "en": "When V2bX manages users this is the master private key (64 hex digits); leave blank to generate one on save. Each subscriber receives their own split of it, which stops working when they are removed. For an external service, copy that service's key."
+                    "fa": "کلید اتصال کاربر را از سرویس بیرونی Sudoku بگیرید.",
+                    "en": "Enter the subscriber key supplied by the external Sudoku service."
                 },
                 "section": "credentials",
                 "required": false,
@@ -5326,8 +5330,8 @@
                         "en": "Keep certificate validation enabled; client certificates differ from server certificates."
                     },
                     "managed_help": {
-                        "fa": "گواهی سرور را V2bX با تنظیم CertConfig خودش می‌گیرد و تمدید می‌کند؛ دامنهٔ گواهی همین آدرس یا SNI نود است.",
-                        "en": "V2bX obtains and renews the server certificate through its own CertConfig; the certificate is for this node's address or SNI."
+                        "fa": "گواهی سرور را در V2bX تنظیم کنید. در صدور خودکار، دامنهٔ پیش‌فرض همان آدرس نود است.",
+                        "en": "Configure the server certificate in V2bX. Automatic issuance defaults to the node hostname."
                     }
                 },
                 {
@@ -5341,8 +5345,8 @@
                         "en": "Change only options required by the destination service. Empty options are omitted from the subscription."
                     },
                     "managed_help": {
-                        "fa": "فقط برای نیاز مشخصی تغییر دهید؛ V2bX و اشتراک‌ها همین مقادیر را می‌گیرند. مشخصات ورود هر کاربر و کلید Sudoku خودکار ساخته می‌شوند.",
-                        "en": "Change only for a specific need; V2bX and the subscriptions take the same values. Each subscriber's credentials and the Sudoku key are generated for you."
+                        "fa": "تنظیمات اتصال و گزینه‌های کلاینت را فقط در صورت نیاز تغییر دهید.",
+                        "en": "Change connection and client options only when needed."
                     }
                 }
             ]
@@ -5945,8 +5949,8 @@
                         "en": "Keep certificate validation enabled; client certificates differ from server certificates."
                     },
                     "managed_help": {
-                        "fa": "گواهی سرور را V2bX با تنظیم CertConfig خودش می‌گیرد و تمدید می‌کند؛ دامنهٔ گواهی همین آدرس یا SNI نود است.",
-                        "en": "V2bX obtains and renews the server certificate through its own CertConfig; the certificate is for this node's address or SNI."
+                        "fa": "گواهی سرور را در V2bX تنظیم کنید. در صدور خودکار، دامنهٔ پیش‌فرض همان آدرس نود است.",
+                        "en": "Configure the server certificate in V2bX. Automatic issuance defaults to the node hostname."
                     }
                 },
                 {
@@ -5960,8 +5964,8 @@
                         "en": "Change only options required by the destination service. Empty options are omitted from the subscription."
                     },
                     "managed_help": {
-                        "fa": "فقط برای نیاز مشخصی تغییر دهید؛ V2bX و اشتراک‌ها همین مقادیر را می‌گیرند. مشخصات ورود هر کاربر و کلید Sudoku خودکار ساخته می‌شوند.",
-                        "en": "Change only for a specific need; V2bX and the subscriptions take the same values. Each subscriber's credentials and the Sudoku key are generated for you."
+                        "fa": "تنظیمات اتصال و گزینه‌های کلاینت را فقط در صورت نیاز تغییر دهید.",
+                        "en": "Change connection and client options only when needed."
                     }
                 }
             ]
@@ -6727,8 +6731,8 @@
                         "en": "Keep certificate validation enabled; client certificates differ from server certificates."
                     },
                     "managed_help": {
-                        "fa": "گواهی سرور را V2bX با تنظیم CertConfig خودش می‌گیرد و تمدید می‌کند؛ دامنهٔ گواهی همین آدرس یا SNI نود است.",
-                        "en": "V2bX obtains and renews the server certificate through its own CertConfig; the certificate is for this node's address or SNI."
+                        "fa": "گواهی سرور را در V2bX تنظیم کنید. در صدور خودکار، دامنهٔ پیش‌فرض همان آدرس نود است.",
+                        "en": "Configure the server certificate in V2bX. Automatic issuance defaults to the node hostname."
                     }
                 },
                 {
@@ -6742,8 +6746,8 @@
                         "en": "Change only options required by the destination service. Empty options are omitted from the subscription."
                     },
                     "managed_help": {
-                        "fa": "فقط برای نیاز مشخصی تغییر دهید؛ V2bX و اشتراک‌ها همین مقادیر را می‌گیرند. مشخصات ورود هر کاربر و کلید Sudoku خودکار ساخته می‌شوند.",
-                        "en": "Change only for a specific need; V2bX and the subscriptions take the same values. Each subscriber's credentials and the Sudoku key are generated for you."
+                        "fa": "تنظیمات اتصال و گزینه‌های کلاینت را فقط در صورت نیاز تغییر دهید.",
+                        "en": "Change connection and client options only when needed."
                     }
                 }
             ]
@@ -7175,8 +7179,8 @@
                         "en": "Keep certificate validation enabled; client certificates differ from server certificates."
                     },
                     "managed_help": {
-                        "fa": "گواهی سرور را V2bX با تنظیم CertConfig خودش می‌گیرد و تمدید می‌کند؛ دامنهٔ گواهی همین آدرس یا SNI نود است.",
-                        "en": "V2bX obtains and renews the server certificate through its own CertConfig; the certificate is for this node's address or SNI."
+                        "fa": "گواهی سرور را در V2bX تنظیم کنید. در صدور خودکار، دامنهٔ پیش‌فرض همان آدرس نود است.",
+                        "en": "Configure the server certificate in V2bX. Automatic issuance defaults to the node hostname."
                     }
                 },
                 {
@@ -7190,8 +7194,8 @@
                         "en": "Change only options required by the destination service. Empty options are omitted from the subscription."
                     },
                     "managed_help": {
-                        "fa": "فقط برای نیاز مشخصی تغییر دهید؛ V2bX و اشتراک‌ها همین مقادیر را می‌گیرند. مشخصات ورود هر کاربر و کلید Sudoku خودکار ساخته می‌شوند.",
-                        "en": "Change only for a specific need; V2bX and the subscriptions take the same values. Each subscriber's credentials and the Sudoku key are generated for you."
+                        "fa": "تنظیمات اتصال و گزینه‌های کلاینت را فقط در صورت نیاز تغییر دهید.",
+                        "en": "Change connection and client options only when needed."
                     }
                 }
             ]
@@ -7810,8 +7814,8 @@
                         "en": "Keep certificate validation enabled; client certificates differ from server certificates."
                     },
                     "managed_help": {
-                        "fa": "گواهی سرور را V2bX با تنظیم CertConfig خودش می‌گیرد و تمدید می‌کند؛ دامنهٔ گواهی همین آدرس یا SNI نود است.",
-                        "en": "V2bX obtains and renews the server certificate through its own CertConfig; the certificate is for this node's address or SNI."
+                        "fa": "گواهی سرور را در V2bX تنظیم کنید. در صدور خودکار، دامنهٔ پیش‌فرض همان آدرس نود است.",
+                        "en": "Configure the server certificate in V2bX. Automatic issuance defaults to the node hostname."
                     }
                 },
                 {
@@ -7825,8 +7829,8 @@
                         "en": "Change only options required by the destination service. Empty options are omitted from the subscription."
                     },
                     "managed_help": {
-                        "fa": "فقط برای نیاز مشخصی تغییر دهید؛ V2bX و اشتراک‌ها همین مقادیر را می‌گیرند. مشخصات ورود هر کاربر و کلید Sudoku خودکار ساخته می‌شوند.",
-                        "en": "Change only for a specific need; V2bX and the subscriptions take the same values. Each subscriber's credentials and the Sudoku key are generated for you."
+                        "fa": "تنظیمات اتصال و گزینه‌های کلاینت را فقط در صورت نیاز تغییر دهید.",
+                        "en": "Change connection and client options only when needed."
                     }
                 }
             ]
@@ -8579,8 +8583,8 @@
                         "en": "Keep certificate validation enabled; client certificates differ from server certificates."
                     },
                     "managed_help": {
-                        "fa": "گواهی سرور را V2bX با تنظیم CertConfig خودش می‌گیرد و تمدید می‌کند؛ دامنهٔ گواهی همین آدرس یا SNI نود است.",
-                        "en": "V2bX obtains and renews the server certificate through its own CertConfig; the certificate is for this node's address or SNI."
+                        "fa": "گواهی سرور را در V2bX تنظیم کنید. در صدور خودکار، دامنهٔ پیش‌فرض همان آدرس نود است.",
+                        "en": "Configure the server certificate in V2bX. Automatic issuance defaults to the node hostname."
                     }
                 },
                 {
@@ -8594,8 +8598,8 @@
                         "en": "Change only options required by the destination service. Empty options are omitted from the subscription."
                     },
                     "managed_help": {
-                        "fa": "فقط برای نیاز مشخصی تغییر دهید؛ V2bX و اشتراک‌ها همین مقادیر را می‌گیرند. مشخصات ورود هر کاربر و کلید Sudoku خودکار ساخته می‌شوند.",
-                        "en": "Change only for a specific need; V2bX and the subscriptions take the same values. Each subscriber's credentials and the Sudoku key are generated for you."
+                        "fa": "تنظیمات اتصال و گزینه‌های کلاینت را فقط در صورت نیاز تغییر دهید.",
+                        "en": "Change connection and client options only when needed."
                     }
                 }
             ]

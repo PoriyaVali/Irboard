@@ -29,6 +29,34 @@ class ManagedServer
         return ['sudoku' => [], 'snell' => ['psk']][$type] ?? ['username', 'password'];
     }
 
+    /** These columns belong to the original authentication mode. */
+    public static function authenticationFields(string $type): array
+    {
+        if (!self::supports($type)) return [];
+        $fields = $type === 'sudoku' ? ['key'] : self::templateFields($type);
+        if (in_array($type, ['http', 'socks5'], true)) {
+            $fields = array_merge($fields, ['certificate', 'private_key']);
+        }
+        return $fields;
+    }
+
+    /**
+     * Credentials omitted during ordinary edits stay intact. A mode change
+     * must never reuse a provider secret as a template or publish a master key.
+     */
+    public static function separateCredentials(string $type, $node, array $params): array
+    {
+        if (!$node->exists || !isset($params['managed']) || (bool)$node->managed === (bool)$params['managed']) {
+            return $params;
+        }
+        foreach (self::authenticationFields($type) as $field) {
+            if (!array_key_exists($field, $params) || $params[$field] === $node->$field) {
+                $params[$field] = null;
+            }
+        }
+        return $params;
+    }
+
     /**
      * Fill what a managed root can do without: V2bX listens on the connection
      * port unless told otherwise, and a Sudoku root without a master key gets

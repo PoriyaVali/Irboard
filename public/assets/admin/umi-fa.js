@@ -108184,6 +108184,11 @@ class MihomoNodeDrawer extends y.a.Component {
                 group_id: [], route_id: [], tags: [], parent_id: null, show: false, sort: 0, managed: false
             }, imnCopy((definition.form || {}).defaults || {}));
             server.type = type;
+            // Keep the external draft separate. Never prefill it with the managed
+            // Sudoku master key or a saved subscriber template.
+            if (server.managed) Object.keys(definition.fields).forEach(column => {
+                if (this.automatic(definition.fields[column])) delete server[column];
+            });
             server.group_id = (server.group_id || []).map(String); server.route_id = (server.route_id || []).map(String);
             var linked = definition.managed_server && server.managed && !server.parent_id;
             var advanced = !!this.props.record && !linked && Object.keys(definition.fields).some(column =>
@@ -108203,13 +108208,19 @@ class MihomoNodeDrawer extends y.a.Component {
         return server.type === 'snell' && server.managed && !server.parent_id &&
             (!options || (options.mode === 'shadow-tls' && Number(options.version) === 3 && !Object.prototype.hasOwnProperty.call(options, 'password')));
     }
-    // On a node V2bX manages, the per-user credentials and the Sudoku key are
-    // generated, so they wait under the advanced settings.
+    automatic(field) {
+        return field && (field.managed_credential || field.managed_auto || field.external_client_auth);
+    }
     sectionOf(column, server, definition) {
         if (column === 'port_range' && server.type === 'mieru' && server.managed) return null;
         if (column === 'obfs_opts' && this.simpleSnell(server)) return 'connection';
         var field = (definition || this.definition()).fields[column];
-        if ((field.managed_credential || field.managed_auto) && server.managed && !server.parent_id) return 'advanced';
+        if (server.managed && this.automatic(field)) return null;
+        if (column === 'private_key_passphrase' && !server.private_key) return null;
+        // Limit this to protocols with an explicit TLS switch. QUIC also uses SNI.
+        if (['http', 'socks5', 'gostrelay'].includes(server.type) && !server.tls &&
+            ['sni', 'skip_cert_verify', 'name_cert_verify', 'fingerprint', 'certificate', 'private_key', 'client_fingerprint'].includes(column) &&
+            !server[column] && !this.state.errors[column]) return null;
         return field.section || 'advanced';
     }
     source(server) {
@@ -108225,6 +108236,10 @@ class MihomoNodeDrawer extends y.a.Component {
         this.setState(state => {
             var server = Object.assign({}, state.server, {[key]: value}), errors = Object.assign({}, state.errors);
             delete errors[key];
+            if (key === 'managed') Object.keys(this.definition().fields).forEach(column => {
+                if (this.automatic(this.definition().fields[column])) delete errors[column];
+            });
+            if (key === 'private_key' && !value) delete errors.private_key_passphrase;
             var autoPort = key === 'server_port' ? !value : state.autoPort;
             if (this.listens(server)) {
                 if (key === 'port' && autoPort) server.server_port = null;
@@ -108380,21 +108395,15 @@ class MihomoNodeDrawer extends y.a.Component {
         if (!server.parent_id) {
             Object.keys(definition.fields).forEach(column => {
                 var field = definition.fields[column], value = server[column];
+                if (server.managed && this.automatic(field)) return;
                 if ((field.required || (field.required_external && !server.managed)) && (value == null || value === '')) errors[column] = required;
                 if (field.kind === 'int' && value != null && value !== '' && (!Number.isInteger(Number(value)) || (field.min != null && value < field.min) || (field.max != null && value > field.max))) errors[column] = imnText('یک عدد صحیح در بازهٔ مشخص‌شده وارد کنید.', 'Enter an integer within the stated range.');
-                if (field.managed_credential && server.managed && value) {
-                    if ((!String(value).includes('{{uuid}}') && !String(value).includes('{{user_id}}')) || String(value).replace(/\{\{uuid\}\}|\{\{user_id\}\}/g, '').includes('{{')) errors[column] = imnText('برای کاربران مستقل خالی بگذارید یا از {{uuid}} استفاده کنید.', 'Leave blank for individual users or use {{uuid}}.');
-                }
                 if (!(column === 'obfs_opts' && this.simpleSnell(server)) && Object.prototype.hasOwnProperty.call(this.state.drafts, column) && this.state.drafts[column].trim()) {
                     try { var parsed = JSON.parse(this.state.drafts[column]); if (!parsed || typeof parsed !== 'object') throw new Error('shape'); }
                     catch (_) { errors[column] = imnText('یک آرایه یا شیء JSON معتبر وارد کنید.', 'Enter a valid JSON array or object.'); }
                 }
             });
             if (this.listens(server)) {
-                var credentials = Object.keys(definition.fields).filter(column => definition.fields[column].managed_credential);
-                if (credentials.length && !credentials.some(column => !server[column] || String(server[column]).includes('{{uuid}}'))) {
-                    errors[credentials[credentials.length - 1]] = imnText('نام کاربری یا رمز باید {{uuid}} داشته باشد یا خالی بماند.', 'Include {{uuid}} in a credential or leave it blank.');
-                }
                 if (this.simpleSnell(server) && !/^[^\s/:]+$/.test((server.obfs_opts || {}).host || '')) {
                     errors.obfs_opts = imnText('دامنه را بدون مسیر وارد کنید.', 'Enter a hostname without a path.');
                 }
@@ -108426,8 +108435,10 @@ class MihomoNodeDrawer extends y.a.Component {
         var errors = this.validate(); if (Object.keys(errors).length) { this.showErrors(errors); return; }
         var server = this.state.server, definition = this.definition(), payload = {}, session = this.session;
         ['id', 'name', 'host', 'port', 'server_port', 'rate', 'group_id', 'route_id', 'tags', 'parent_id', 'show', 'sort'].concat(Object.keys(definition.fields)).forEach(key => {
+            if (server.managed && this.automatic(definition.fields[key])) return;
             if (Object.prototype.hasOwnProperty.call(server, key)) payload[key] = server[key];
         });
+        if (server.type === 'ssh' && !server.private_key) payload.private_key_passphrase = null;
         if (this.usesRange(server)) payload.port = null;
         if (server.type === 'mieru' && this.listens(server)) payload.port_range = null;
         if (definition.managed_server) payload.managed = !!server.managed;
@@ -108445,6 +108456,7 @@ class MihomoNodeDrawer extends y.a.Component {
             var mapped = {};
             Object.keys(error.fields || {}).forEach(key => {
                 var base = key.split('.')[0], column = base === 'server' ? 'host' : Object.keys(definition.fields).find(column => definition.fields[column].option === base) || base;
+                if (server.managed && this.automatic(definition.fields[column])) column = 'managed';
                 mapped[column] = error.fields[key].join(' ');
             });
             this.setState({busy: false}); this.showErrors(mapped, error.message);
@@ -108505,6 +108517,10 @@ class MihomoNodeDrawer extends y.a.Component {
             this.section('endpoint', imnText('اتصال و مدیریت نود', 'Connection and node management'), quick ? imnText('آدرس را وارد کنید. نام خالی برای نود جدید خودکار پر می‌شود.', 'Enter the address to suggest a name for a new node.') : imnLocale(form.capability), [
                 !quick && this.field('parent_id', this.select('parent_id', [{value: '', label: imnText('بدون والد', 'No parent')}].concat(this.parents().map(row => ({value: row.id, label: row.name + ' (#' + row.id + ')'}))), {value: server.parent_id || '', onChange: value => this.common('parent_id', value === '' ? null : Number(value))})),
                 !server.parent_id && definition.managed_server && this.field('managed', this.toggle('managed')),
+                !server.parent_id && definition.managed_server && this.props.record && !!this.props.record.managed !== !!server.managed &&
+                    y.a.createElement('div', {key: 'mode-change', className: 'alert alert-warning', role: 'status', 'data-mihomo-mode-change': true},
+                        imnText('با ذخیرهٔ این تغییر، اطلاعات ورود و کلیدهای حالت قبلی جایگزین می‌شوند. برای حفظ آن‌ها، حالت قبلی را انتخاب کنید.',
+                            'Saving this change replaces credentials and keys from the previous mode. Switch back to keep them.')),
                 !overlay && this.field('host', this.input('host', {dir: 'ltr'}), {required: true}),
                 !overlay && !this.usesRange(server) && y.a.createElement('div', {className: 'row', key: 'ports'},
                     this.field('port', this.input('port', {type: 'number', min: 1, max: 65535, dir: 'ltr', disabled: this.state.busy}), {column: 'col-6', required: true}),
@@ -108512,6 +108528,8 @@ class MihomoNodeDrawer extends y.a.Component {
                         placeholder: server.port ? String(server.port) : imnText('همان پورت اتصال', 'Same as the connection port')}), {column: 'col-6'})),
                 server.parent_id && y.a.createElement('p', {key: 'inherited', className: 'text-muted', 'data-mihomo-inherited': true}, imnText('تنظیمات پروتکل و حالت مدیریت از نود والد گرفته می‌شود: ', 'Protocol settings and management mode are inherited from: ') + (source.name || '') + ' (#' + source.id + ')')
             ]),
+            this.listens(server) && y.a.createElement('p', {'data-mihomo-auth': true, dir: imnText('rtl', 'ltr')},
+                imnText('پنل و V2bX احراز هویت هر کاربر را خودکار انجام می‌دهند.', 'The panel and V2bX manage each subscriber’s credentials automatically.')),
             quick && this.listenerSummary(server),
             this.protocolSection('connection'), this.protocolSection('credentials'), this.protocolSection('security'),
             !server.parent_id && advanced && y.a.createElement(y.a.Fragment, null,
