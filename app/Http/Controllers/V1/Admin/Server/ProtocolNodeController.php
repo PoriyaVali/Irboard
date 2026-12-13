@@ -65,7 +65,13 @@ abstract class ProtocolNodeController extends Controller
             $node = isset($params['id']) ? ($rows[$params['id']] ?? null) : new $model();
             abort_unless($node, 404);
             unset($params['id']);
-            $node->fill($params);
+            // Equal ports represent the default listener. Preserve a distinct NAT
+            // mapping and any explicit override supplied with the edit.
+            $linked = ManagedServer::supports($this->type) && $node->managed && !$node->parent_id && (int)$node->server_port === (int)$node->port;
+            $node->fill(ManagedServer::separateCredentials($this->type, $node, $params));
+            if ($linked && $node->managed && !$node->parent_id && !array_key_exists('server_port', $params)) {
+                $node->server_port = null;
+            }
             ManagedServer::prepare($this->type, $node);
             $id = $node->id ?? 0;
             $rows[$id] = $node;

@@ -129,13 +129,18 @@ Irboard است؛ دادهٔ جدول آزمایشی شاخه‌های منتشر
 python3 scripts/patch_admin_mihomo_nodes.py --check
 vendor/bin/phpunit --filter 'MihomoNodesTest|MihomoSubscriptionTest|SshKeysTest|MieruTrafficPatternTest|SudokuKeysTest|AdminFormMetadataTest'
 node --test tests/AdminMihomoNodesBrowserTest.cjs
-IRBOARD_MIHOMO_CONTRACT_DIR=/tmp/mihomo-contract vendor/bin/phpunit --filter MihomoSubscriptionTest
-python3 tests/ValidateMihomoConfig.py --binary /path/to/mihomo --profiles /tmp/mihomo-contract/ClashMeta.json
+IRBOARD_NODE_CONTRACT_DIR=/tmp/mihomo-contract IRBOARD_MIHOMO_CONTRACT_DIR=/tmp/mihomo-contract \
+  vendor/bin/phpunit --filter 'MihomoSubscriptionTest|ServedNodeContractTest|XhttpSubscriptionTest'
+python3 tests/ValidateMihomoConfig.py --binary /path/to/mihomo --profiles /tmp/mihomo-contract/ClashMeta.json --served /tmp/mihomo-contract/served.json
 ```
 
 تست مرورگر هر دو bundle واقعی را اجرا می‌کند. metadata فیکسچر مرورگر با endpoint
-واقعی مقایسه می‌شود. خروجی ۱۵ نوع جدید و TrustTunnel با باینری pinned نسخهٔ
-v1.19.33 بررسی می‌شود؛ ابزار تست کلید و گواهی خروجی را تعویض یا اصلاح نمی‌کند.
+واقعی مقایسه می‌شود. کلاینت Mihomo نسخهٔ 1.19.33 پیکربندی هر ۲۴ پروتکل را جداگانه و در یک اشتراک مشترک بررسی می‌کند.
+این آزمون بارگذاری تنظیمات را می‌سنجد. آزمون اتصال به سرور به پیاده‌سازی سمت سرور هر پروتکل نیاز دارد.
+
+در فرم Snell تحت مدیریت V2bX، فقط دامنهٔ ShadowTLS را وارد کنید. پنل نسخهٔ ۳ را تنظیم می‌کند.
+در Mieru مدیریت‌شده یک پورت انتخاب کنید. در حالت سرویس خارجی می‌توانید بازه بدهید؛
+با پاک کردن بازه، پورت تکی قبلی دوباره در فرم ظاهر می‌شود.
 
 گزارش شبیه‌سازی مصرف، سیاست سرعت، دستگاه‌ها، مسدودی و پردازش گزارش‌ها در
 [گزارش چرخهٔ نود](node-lifecycle-simulation.md) آمده است.
@@ -147,8 +152,11 @@ ShadowQUIC، Sudoku و Snell اضافه شده است. مقدار `managed` در
 می‌شود و برای تمام رکوردهای قدیمی پیش‌فرض صفر دارد. پروفایل خارجی با ارتقا
 به سرور مدیریت‌شده تبدیل نمی‌شود.
 
-در این حالت نام کاربری و رمز را خالی بگذارید یا `{{uuid}}` وارد کنید. مشخصات
-ثابت مشترک میان کاربران رد می‌شود. `{{user_id}}` شمارهٔ عمومی و قابل حدس است؛
+در این حالت پنل مشخصات ورود را برای هر کاربر می‌سازد. فرم Umi هنگام ویرایش،
+کلید اصلی Sudoku یا قالب احراز هویت موجود را بازنویسی نمی‌کند. اگر حالت مدیریت
+را تغییر دهید، مشخصات ورود قبلی به حالت جدید منتقل نمی‌شوند.
+
+در API، مشخصات ثابت مشترک میان کاربران رد می‌شود. `{{user_id}}` شمارهٔ عمومی و قابل حدس است؛
 می‌توان آن را مثلاً در نام کاربری خوانا به کار برد، اما نام کاربری یا رمز باید
 `{{uuid}}` داشته باشد (فیلد خالی یعنی `{{uuid}}`)، وگرنه ذخیره رد می‌شود و V2bX
 هم چنین نودی را راه نمی‌اندازد. API سرور فقط تنظیمات ورودی لازم را می‌دهد؛
@@ -192,3 +200,24 @@ EasyTier فورک فقط کلاینت دارد؛ این‌ها سرویس بیر
 دارای آن‌ها را بالا نمی‌آورد. به همین دلیل پنل آن‌ها را هنگام ذخیرهٔ نود رد می‌کند و
 مسیری را که روی چنین نودی است نمی‌توان به این نوع‌ها تغییر داد. سرویس بیرونی و
 نود فرزند به V2bX نمی‌رسند و این محدودیت را ندارند.
+
+## نتیجهٔ شبیه‌سازی محلی ۲۰۲۶-۱۲-۱۳
+
+پنل Irboard روی کامیت `675bc8a` با Webman، MariaDB 10.6 و Redis 7 اجرا شد.
+آزمون اتصال از نسخهٔ `v1.15.1` فورک `PoriyaVali/V2bX` و کلاینت آزمون همان مخزن
+در کامیت `2f6acf9` استفاده کرد. آزمون‌های Go برای بستهٔ `./core/mihomo` روی همین کامیت اجرا شدند.
+
+| مسیر | پروتکل‌ها | نتیجه |
+| --- | --- | --- |
+| هستهٔ Mihomo | HTTP | اتصال TCP و ثبت مصرف موفق؛ UDP پشتیبانی نمی‌شود |
+| هستهٔ Mihomo | SOCKS5، Mieru، ShadowQUIC، Sudoku، Snell، VMess، VLESS، Trojan، TUIC، Hysteria2، AnyTLS، TrustTunnel | انتقال TCP و UDP موفق |
+| هستهٔ sing در V2bX | Shadowsocks و Hysteria 1 | انتقال TCP و UDP موفق |
+| فقط بررسی پیکربندی کلاینت | SSR، WireGuard، GOST Relay، SSH، MASQUE، OpenVPN، Tailscale، ZeroTier، EasyTier | بارگذاری موفق؛ این فورک برای این ۹ مورد سرور ندارد |
+
+برای Docker بدون دسترسی ریشه، در نسخهٔ موقت آزمون `scripts/e2e/mihomo`،
+کلاینت و سرور روی دو نشانی جداگانه در شبکهٔ محلی اجرا شدند. V2bX با پنل در
+یک فضای شبکه بود و مستقیماً به API آن وصل شد. کلاینت، اشتراک کاربر آزمایشی
+را از پنل گرفت. شمارنده‌های ارسال و دریافت در MariaDB برای هر ۱۵ پروتکل
+با داده‌های مبادله‌شده مطابقت داشتند و هر ۱۵ کاربر آنلاین دیده شدند.
+۵۷ بررسی این مرحله موفق بودند. آزمون‌های قطع عمدی تأیید گزارش، تغییر زندهٔ
+محدودیت‌ها و تمدید گواهی جزو این ۵۷ بررسی نبودند.

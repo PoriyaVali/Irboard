@@ -24,12 +24,7 @@ class AdminForm
         foreach ($catalog as $type => &$definition) {
             $definition['form'] = [
                 'description' => self::descriptions()[$type],
-                // Shown instead while V2bX manages the node: nothing about it
-                // has to match a service elsewhere.
-                'managed_description' => ManagedServer::supports($type) ? self::text(
-                    'این نود را V2bX روی سرور خودتان اجرا می‌کند: کاربران، مصرف، محدودیت‌ها و کلیدها از پنل می‌آیند و تنظیمات پروتکل برای سرور و اشتراک کاربران یکسان اعمال می‌شود. فقط نام، گروه، آدرس و پورت لازم است؛ بقیه پیش‌فرض‌های آمادهٔ کار دارند.',
-                    'V2bX runs this node on your own server: users, usage, limits and keys come from the panel, and the protocol settings apply to the server and to every subscription alike. Only the name, groups, address and port are needed; everything else has working defaults.'
-                ) : null,
+                'managed_description' => ManagedServer::supports($type) ? self::managedDescription($type) : null,
                 'capability' => self::capability($type),
                 'endpoint' => !in_array($type, ['tailscale', 'zerotier', 'easytier'], true),
                 'defaults' => self::defaults($type),
@@ -42,9 +37,9 @@ class AdminForm
                     $type === 'ssh'
                         ? ['key' => 'security', 'label' => self::text('تأیید هویت سرور SSH', 'SSH server verification'), 'help' => self::text('کلید میزبان سرور را وارد کنید تا کلاینت به سرور جعلی وصل نشود؛ بدون آن هر کلید میزبانی پذیرفته می‌شود.', 'Pin the server host key so clients refuse an impostor server; without it any host key is accepted.')]
                         : ['key' => 'security', 'label' => self::text('TLS و امنیت اتصال', 'TLS and connection security'), 'help' => self::text('اعتبارسنجی گواهی را فعال نگه دارید؛ تنظیمات گواهی کلاینت با گواهی سرور متفاوت است.', 'Keep certificate validation enabled; client certificates differ from server certificates.'),
-                            'managed_help' => self::text('گواهی سرور را V2bX با تنظیم CertConfig خودش می‌گیرد و تمدید می‌کند؛ دامنهٔ گواهی همین آدرس یا SNI نود است.', 'V2bX obtains and renews the server certificate through its own CertConfig; the certificate is for this node\'s address or SNI.')],
+                            'managed_help' => self::text('گواهی سرور را در V2bX تنظیم کنید. در صدور خودکار، دامنهٔ پیش‌فرض همان آدرس نود است.', 'Configure the server certificate in V2bX. Automatic issuance defaults to the node hostname.')],
                     ['key' => 'advanced', 'label' => self::text('تنظیمات پیشرفته', 'Advanced settings'), 'help' => self::text('فقط گزینه‌هایی را تغییر دهید که سرویس مقصد لازم دارد. گزینهٔ خالی به اشتراک اضافه نمی‌شود.', 'Change only options required by the destination service. Empty options are omitted from the subscription.'),
-                        'managed_help' => self::text('فقط برای نیاز مشخصی تغییر دهید؛ V2bX و اشتراک‌ها همین مقادیر را می‌گیرند. مشخصات ورود هر کاربر و کلید Sudoku خودکار ساخته می‌شوند.', 'Change only for a specific need; V2bX and the subscriptions take the same values. Each subscriber\'s credentials and the Sudoku key are generated for you.')],
+                        'managed_help' => self::text('تنظیمات اتصال و گزینه‌های کلاینت را فقط در صورت نیاز تغییر دهید.', 'Change connection and client options only when needed.')],
                 ],
             ];
             foreach ($definition['fields'] as $column => &$field) {
@@ -56,22 +51,25 @@ class AdminForm
                 $field['section'] = self::section($option);
                 $field['required'] = in_array($option, self::required()[$type] ?? [], true);
                 $field = array_replace($field, self::overrides($type, $option));
+                if (in_array($type, ['http', 'socks5'], true) && in_array($option, ['certificate', 'private-key'], true)) {
+                    $field['external_client_auth'] = true;
+                }
                 if (ManagedServer::supports($type) && in_array($option, ['username', 'password'], true)) {
                     $field['managed_credential'] = true;
                     $field['required_external'] = in_array($type, ['mieru', 'shadowquic'], true);
-                    $field['help'] = self::text('در حالت مدیریت با V2bX خالی بگذارید یا {{uuid}} بنویسید تا برای هر کاربر جدا ساخته شود. برای سرویس بیرونی، مقدار همان سرویس را وارد کنید.', 'When V2bX manages users, leave blank or enter {{uuid}} for an individual subscriber credential. For an external service, enter that service\'s credential.');
+                    $field['help'] = self::text('مشخصات ورود سرویس بیرونی را وارد کنید.', 'Enter the credentials issued by the external service.');
                 }
                 if ($type === 'snell' && $option === 'psk') {
                     $field['managed_credential'] = true;
                     $field['required'] = false;
                     $field['required_external'] = true;
-                    $field['help'] = self::text('در حالت مدیریت با V2bX خالی بگذارید یا {{uuid}} بنویسید تا هر کاربر کلید خودش را داشته باشد؛ همین کلید رمز ShadowTLS او هم هست. برای سرویس بیرونی، PSK همان سرویس را کپی کنید.', 'When V2bX manages users, leave blank or enter {{uuid}} so each subscriber has their own key, which is also their ShadowTLS password. For an external service, copy that service\'s PSK.');
+                    $field['help'] = self::text('کلید PSK را از ارائه‌دهندهٔ سرویس Snell دریافت کنید.', 'Enter the PSK supplied by the external Snell service.');
                 }
                 if ($type === 'sudoku' && $option === 'key') {
                     $field['managed_auto'] = true;
                     $field['required'] = false;
                     $field['required_external'] = true;
-                    $field['help'] = self::text('در حالت مدیریت با V2bX، کلید خصوصی اصلی (۶۴ رقم hex) است؛ خالی بگذارید تا هنگام ذخیره ساخته شود. هر کاربر تکهٔ جداگانه‌ای از آن را در اشتراک می‌گیرد و با حذف او همان تکه از کار می‌افتد. برای سرویس بیرونی، کلید همان سرویس را کپی کنید.', 'When V2bX manages users this is the master private key (64 hex digits); leave blank to generate one on save. Each subscriber receives their own split of it, which stops working when they are removed. For an external service, copy that service\'s key.');
+                    $field['help'] = self::text('کلید اتصال کاربر را از سرویس بیرونی Sudoku بگیرید.', 'Enter the subscriber key supplied by the external Sudoku service.');
                 }
                 if ($type === 'snell' && $option === 'obfs-opts') {
                     $field['help'] = self::text('شیء JSON استتار. در حالت مدیریت با V2bX فقط ShadowTLS نسخهٔ ۳ کاربران را از هم جدا می‌کند: {"mode":"shadow-tls","version":3,"host":"دامنهٔ یک سایت TLS 1.3"} بدون password. برای سرویس بیرونی، mode می‌تواند http، tls، shadow-tls، restls یا jls باشد.', 'The obfuscation JSON object. When V2bX manages users, only ShadowTLS v3 tells them apart: {"mode":"shadow-tls","version":3,"host":"a TLS 1.3 site"} without a password. For an external service, mode may be http, tls, shadow-tls, restls or jls.');
@@ -89,6 +87,22 @@ class AdminForm
         }
         unset($definition);
         return $catalog;
+    }
+
+    private static function managedDescription(string $type): array
+    {
+        if ($type === 'snell') return self::text(
+            'نام، گروه، آدرس، پورت و دامنهٔ ShadowTLS را وارد کنید. V2bX برای هر کاربر کلید جداگانه می‌سازد.',
+            'Enter a name, group, address, port and ShadowTLS hostname. V2bX uses a separate key per subscriber.'
+        );
+        if ($type === 'shadowquic') return self::text(
+            'نام، گروه، آدرس و پورت را وارد کنید. در V2bX مقصد JLSUpstream را هم تنظیم کنید.',
+            'Enter a name, group, address and port. Also configure JLSUpstream in V2bX.'
+        );
+        return self::text(
+            'نام، گروه، آدرس و پورت را وارد کنید. V2bX کاربران و مصرف را با پنل همگام می‌کند.',
+            'Enter a name, group, address and port. V2bX synchronizes subscribers and usage with the panel.'
+        );
     }
 
     private static function defaults(string $type): array

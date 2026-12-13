@@ -803,6 +803,7 @@ jobs:
 
       - name: New node protocol administration, subscription and app-config contract
         env:
+          IRBOARD_NODE_CONTRACT_DIR: ${{ runner.temp }}/mihomo-contract
           IRBOARD_MIHOMO_CONTRACT_DIR: ${{ runner.temp }}/mihomo-contract
         run: vendor/bin/phpunit --no-coverage --fail-on-warning --fail-on-risky --filter 'AdminFormMetadataTest|MihomoNodesTest|MihomoSubscriptionTest|SshKeysTest|MieruTrafficPatternTest|XhttpSubscriptionTest|ServedNodeContractTest|SingboxPickerGroupTest|AppConfigDocumentTest|LocalNodePortsTest|NodePortTargetsTest|NodeAddressResolverTest|MirrorSubscribeHeadersTest'
 
@@ -828,7 +829,7 @@ jobs:
           printf '8ec92e7b2fdc6b853ba00156bab7e4e965c8b0d843b8c4ac8ab98795f02ad524  %s\n' "$RUNNER_TEMP/mihomo.gz" | sha256sum -c -
           gzip -dc "$RUNNER_TEMP/mihomo.gz" > "$RUNNER_TEMP/mihomo"
           chmod +x "$RUNNER_TEMP/mihomo"
-          python3 tests/ValidateMihomoConfig.py --binary "$RUNNER_TEMP/mihomo" --profiles "$RUNNER_TEMP/mihomo-contract/ClashMeta.json"
+          python3 tests/ValidateMihomoConfig.py --binary "$RUNNER_TEMP/mihomo" --profiles "$RUNNER_TEMP/mihomo-contract/ClashMeta.json" --served "$RUNNER_TEMP/mihomo-contract/served.json"
 
       - name: Node API host, TLS metadata and reporting contract
         run: vendor/bin/phpunit --no-coverage --fail-on-warning --fail-on-risky --filter NodeApiContractTest

@@ -4,6 +4,7 @@ namespace App\Http\Controllers\V1\Admin\Server;
 
 use App\Http\Controllers\Controller;
 use App\Services\ServerService;
+use App\Protocols\Mihomo\ManagedServer;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
@@ -13,10 +14,15 @@ class ManageController extends Controller
 {
     public function getNodes(Request $request)
     {
-        $serverService = new ServerService();
-        return response([
-            'data' => $serverService->getAllServers()
-        ]);
+        $nodes = (new ServerService())->getAllServers();
+        // Umi edits managed nodes without reading their credentials or master key.
+        foreach ($nodes as $index => $node) {
+            if (empty($node['managed'])) continue;
+            foreach (ManagedServer::authenticationFields($node['type']) as $field) {
+                unset($nodes[$index][$field]);
+            }
+        }
+        return response(['data' => $nodes]);
     }
 
     public function sort(Request $request)

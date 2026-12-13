@@ -234,7 +234,6 @@ async function draft(page, protocol = 'socks5', name = 'Fictional node') {
     await openForm(page, protocol); await page.set('name', name); await selectGroup(page);
     if (!['tailscale', 'zerotier', 'easytier'].includes(protocol)) {
         await page.set('host', 'new.example.test'); await page.set('port', '1443');
-        if (state.protocols[protocol].managed_server) await page.set('server_port', '2443');
     }
     await page.set('rate', '1.5');
 }
@@ -270,7 +269,7 @@ test('all fifteen protocol choices open normal forms from the existing + menu in
             if (!['tailscale', 'zerotier', 'easytier'].includes(type)) {
                 assert.ok(await page.evaluate('Boolean(document.querySelector("[data-mihomo-form] [name=host]"))'));
                 // New drafts of V2bX-capable types start managed; other types never run a V2bX listener.
-                assert.equal(await page.evaluate('Boolean(document.querySelector("[data-mihomo-form] [name=server_port]"))'), Boolean(state.protocols[type].managed_server), type + ' service port');
+                assert.equal(await page.evaluate('Boolean(document.querySelector("[data-mihomo-listener]"))'), Boolean(state.protocols[type].managed_server), type + ' listener summary');
             }
             assert.equal(await page.evaluate('document.querySelector("[data-mihomo-advanced]").getAttribute("aria-expanded")'), 'false');
             const controls = await page.evaluate('(()=>{const form=document.querySelector("[data-mihomo-form]");return {plain:Array.from(form.querySelectorAll("input:not([type=hidden]),textarea")).filter(e=>!e.closest(".ant-select")&&!e.classList.contains("ant-input")).map(e=>e.name),help:Array.from(form.querySelectorAll("[data-mihomo-field]")).filter(e=>e.getBoundingClientRect().height>0).map(e=>({field:e.dataset.mihomoField,label:(e.querySelector("label")||{}).textContent||"",help:(e.querySelector("[data-mihomo-help]")||{}).textContent||""})),sections:Array.from(form.querySelectorAll("[data-mihomo-section]")).filter(e=>e.getBoundingClientRect().height>0).map(e=>e.textContent.trim()),footer:!!document.querySelector(".ant-drawer-open .v2board-drawer-action .ant-btn-primary[data-mihomo-save]")};})()');
@@ -289,6 +288,10 @@ test('all fifteen protocol choices open normal forms from the existing + menu in
             if (lang === 'fa' && type === 'http' && process.env.MIHOMO_SCREENSHOT_DIR) await page.screenshot(path.join(process.env.MIHOMO_SCREENSHOT_DIR, 'native-managed-http-fa.png'));
             await advanced(page);
             const advancedHelp = await page.evaluate('Array.from(document.querySelectorAll("[data-mihomo-form] [data-mihomo-field]")).filter(e=>e.getBoundingClientRect().height>0).map(e=>({field:e.dataset.mihomoField,help:(e.querySelector("[data-mihomo-help]")||{}).textContent||""}))');
+            if (state.protocols[type].managed_server) {
+                assert.ok(await page.evaluate('!!document.querySelector("[data-mihomo-auth]")'));
+                assert.deepEqual(advancedHelp.filter(field => ['username', 'password', 'key', 'psk', 'certificate', 'private_key'].includes(field.field)), [], type);
+            }
             for (const field of advancedHelp) assert.ok(field.help.trim().length >= 18, type + '/' + field.field + ' advanced guidance');
             if (lang === 'fa' && type === 'ssh' && process.env.MIHOMO_SCREENSHOT_DIR) await page.screenshot(path.join(process.env.MIHOMO_SCREENSHOT_DIR, 'native-node-form.png'));
             await closeForm(page);
@@ -301,6 +304,7 @@ test('all fifteen protocol choices open normal forms from the existing + menu in
 test('ordinary fields create and edit a node in the same native table and keep typed advanced options', async () => {
     const page = await openPage(); const name = '<img src=x onerror="window.pwned=1">';
     await draft(page, 'http', name);
+    await advanced(page); await page.set('server_port', '2443');
     await page.toggle('managed', false);
     await page.set('username', 'fixture-user'); await page.set('password', ' secret ');
     await page.set('tls', 'false'); await page.set('sort', '8');
@@ -369,11 +373,11 @@ test('invalid advanced JSON and rejected saves retain ordinary form values', asy
 });
 
 test('route and account changes discard a drawer draft and stale credentials', async () => {
-    const page = await openPage(); await draft(page); await advanced(page); await page.set('password', 'private-draft');
+    const page = await openPage(); await draft(page); await page.toggle('managed', false); await page.set('password', 'private-draft');
     await page.evaluate('location.hash="/plan"'); await page.wait('!document.querySelector("[data-mihomo-form]")');
     await page.evaluate('location.hash="/server/manage"'); await page.wait('document.querySelector("[data-mihomo-add-menu]")');
     assert.equal(await page.evaluate('!!document.querySelector("[data-mihomo-form]")'), false);
-    await draft(page); await advanced(page); await page.set('password', 'private-draft');
+    await draft(page); await page.toggle('managed', false); await page.set('password', 'private-draft');
     const saves = state.requests.filter(request => request.action === 'save').length;
     await page.evaluate('localStorage.setItem("authorization","another-account")');
     await page.wait('!document.querySelector("[data-mihomo-form]")');
@@ -416,6 +420,8 @@ test('the V2bX listening port is offered only for a managed root node, and SSH e
     const page = await openPage();
     const listening = () => page.evaluate('Boolean(document.querySelector("[data-mihomo-form] [name=server_port]"))');
     await openForm(page, 'http');
+    assert.equal(await listening(), false);
+    await advanced(page);
     assert.equal(await listening(), true);
     await page.toggle('managed', false);
     assert.equal(await listening(), false, 'an external service has no V2bX listener');
@@ -428,25 +434,57 @@ test('the V2bX listening port is offered only for a managed root node, and SSH e
     assert.match(await page.evaluate('document.querySelector("[data-mihomo-field=host_key] textarea").placeholder'), /^\["ssh-ed25519 /);
 });
 
-test('managed server mode is available only for the four implemented server protocols', async () => {
+test('managed username and password defaults work for all four login-based protocols', async () => {
     const page = await openPage();
     for (const type of ['http','socks5','mieru','shadowquic']) {
         await draft(page,type,'Managed '+type);
         assert.equal(await page.fieldValue('managed'),true);
-        // A managed node's generated credentials wait under the advanced settings.
-        assert.equal(await page.evaluate('!!document.querySelector("[data-mihomo-field=username]")'),false);
         await advanced(page);
-        assert.match(await page.evaluate('document.querySelector("[data-mihomo-form]").textContent'), /\{\{uuid\}\}/);
-        await page.set('username','{{uuid}}');await page.set('password','{{uuid}}');
+        assert.equal(await page.evaluate('!!document.querySelector("[data-mihomo-field=username],[data-mihomo-field=password]")'),false);
         const expectedCount = state.nodes.length + 1;
         await page.click('[data-mihomo-save]');await saved(page,expectedCount);
         const request=state.requests.filter(r=>r.action==='save').at(-1);
-        assert.equal(request.payload.managed,true);assert.equal(request.payload.username,'{{uuid}}');
+        assert.equal(request.payload.managed,true);assert.ok(!('username' in request.payload) && !('password' in request.payload));
     }
     await openForm(page,'wireguard');
     assert.equal(await page.evaluate('!!document.querySelector("[data-mihomo-field=managed]")'),false);
 });
 
+
+test('managed Snell accepts a hostname without JSON and leaves subscriber keys to V2bX', async () => {
+    const page = await openPage();
+    await draft(page, 'snell');
+    await page.click('[data-mihomo-save]');
+    await page.wait('document.querySelector("[data-mihomo-error=obfs_opts]")');
+    await page.set('obfs_opts', 'tls.example.test');
+    await advanced(page);
+    assert.equal(await page.evaluate('!!document.querySelector("[data-mihomo-field=psk]")'), false);
+    const count = state.nodes.length + 1;
+    await page.click('[data-mihomo-save]'); await saved(page, count);
+    assert.deepEqual(state.requests.filter(r => r.action === 'save').at(-1).payload.obfs_opts,
+        {mode: 'shadow-tls', version: 3, host: 'tls.example.test'});
+});
+
+test('Mieru retains the single port while switching between external ranges and managed mode', async () => {
+    const page = await openPage('fa', 'umi-fa.js');
+    await draft(page, 'mieru');
+    const visible = name => page.evaluate('!!document.querySelector("[data-mihomo-form] [name=' + name + ']")');
+    assert.equal(await visible('port_range'), false);
+    await page.toggle('managed', false);
+    await page.set('port_range', '3000-2000');
+    assert.equal(await visible('port'), false);
+    await page.click('[data-mihomo-save]');
+    await page.wait('document.querySelector("[data-mihomo-error=port_range]")');
+    await page.set('port_range', '2000-3000');
+    await page.toggle('managed', true);
+    assert.equal(await visible('port_range'), false);
+    assert.equal(await page.fieldValue('port'), '1443');
+    const count = state.nodes.length + 1;
+    await page.click('[data-mihomo-save]'); await saved(page, count);
+    const payload = state.requests.filter(r => r.action === 'save').at(-1).payload;
+    assert.equal(payload.port, 1443);
+    assert.equal(payload.port_range, null);
+});
 
 test('required native fields show actionable inline errors before sending a save', async () => {
     const page = await openPage();
@@ -459,7 +497,6 @@ test('required native fields show actionable inline errors before sending a save
     await page.set('name', 'Validated node');
     await page.set('host', 'node.example.test');
     await page.set('port', '1443');
-    await page.set('server_port', '2443');
     await page.set('rate', '1');
     await page.click('[data-mihomo-save]');
     assert.equal(state.requests.filter(request => request.action === 'save').length, 0, 'an access group must be chosen');
@@ -520,25 +557,54 @@ test('mobile Persian forms fit the viewport and retain the native drawer actions
     if (process.env.MIHOMO_SCREENSHOT_DIR) await page.screenshot(path.join(process.env.MIHOMO_SCREENSHOT_DIR, 'native-node-mobile-fa.png'));
 });
 
-test('managed forms reject shared fixed credentials before sending them to the server', async () => {
+test('external credentials stay in their draft and never enter a managed save', async () => {
     const page = await openPage();
-    await draft(page, 'socks5', 'Managed credentials');
-    assert.equal(await page.fieldValue('managed'), true);
+    await draft(page, 'socks5');
     await advanced(page);
-    await page.set('username', 'shared-user');
-    await page.set('password', 'shared-password');
-    await page.click('[data-mihomo-save]');
-    await page.wait('document.querySelector("[data-mihomo-form] .has-error, [data-mihomo-form] [data-mihomo-error]")');
-    assert.equal(state.requests.filter(request => request.action === 'save').length, 0);
-    assert.match(await page.evaluate('document.querySelector("[data-mihomo-form]").textContent'), /\{\{uuid\}\}/);
-    await page.set('username', '');
-    await page.set('password', '');
-    await page.click('[data-mihomo-save]');
-    await saved(page, 1);
+    await page.toggle('managed', false);
+    await page.set('username', 'shared-user'); await page.set('password', 'shared-password');
+    await page.set('private_key', 'provider-key'); await page.set('certificate', 'provider-certificate');
+    await page.toggle('managed', true);
+    assert.equal(await page.evaluate('!!document.querySelector("[name=password],[name=private_key]")'), false);
+    await page.toggle('managed', false);
+    assert.equal(await page.fieldValue('password'), 'shared-password');
+    await page.toggle('managed', true);
+    await page.click('[data-mihomo-save]'); await saved(page, 1);
     const payload = state.requests.find(request => request.action === 'save').payload;
     assert.equal(payload.managed, true);
-    assert.ok(payload.username == null || payload.username === '');
-    assert.ok(payload.password == null || payload.password === '');
+    for (const key of ['username', 'password', 'private_key', 'certificate']) assert.ok(!(key in payload));
+});
+
+test('a saved Sudoku master key never becomes an external subscriber key', async () => {
+    state.nodes = [nativeNode({id: 8, type: 'sudoku', name: 'Sudoku', managed: true, host: 'node.test', port: 443, key: 'a'.repeat(64)})];
+    const page = await openPage();
+    await page.click('#main-container [data-mihomo-edit="8"]');
+    await page.wait('document.querySelector("[data-mihomo-auth]")');
+    await advanced(page);
+    await page.toggle('managed', false);
+    assert.ok(await page.evaluate('!!document.querySelector("[data-mihomo-mode-change]")'));
+    assert.equal(await page.fieldValue('key'), '');
+    await page.click('[data-mihomo-save]');
+    await page.wait('document.querySelector("[data-mihomo-error=key]")');
+    await page.toggle('managed', true);
+    assert.equal(await page.evaluate('!!document.querySelector("[data-mihomo-mode-change]")'), false);
+    await page.click('[data-mihomo-save]'); await saved(page, 1);
+    assert.ok(!('key' in state.requests.find(r => r.action === 'save').payload));
+});
+
+test('optional TLS and SSH controls follow their prerequisites', async () => {
+    const page = await openPage();
+    await openForm(page, 'http'); await advanced(page);
+    const visible = field => page.evaluate('!!document.querySelector("[data-mihomo-field=' + field + ']")');
+    assert.ok(await visible('sni'));
+    await page.set('tls', 'false');
+    assert.equal(await visible('sni'), false);
+    assert.equal(await visible('fingerprint'), false);
+    await closeForm(page);
+    await openForm(page, 'ssh'); await advanced(page);
+    assert.equal(await visible('private_key_passphrase'), false);
+    await page.set('private_key', 'key');
+    assert.ok(await visible('private_key_passphrase'));
 });
 
 test('the ten original protocol drawers keep their native controls and explain their fields', async () => {
@@ -569,19 +635,57 @@ test('the ten original protocol drawers keep their native controls and explain t
     }
 });
 
+test('ShadowQUIC setup uses only an independent DNS name for the JLS upstream', async () => {
+    const page = await openPage('fa', 'umi-fa.js');
+    for (const [index, host] of ['quic.example.test', 'new.example.test', 'bad.example;id'].entries()) {
+        await draft(page, 'shadowquic');
+        await page.set('sni', host);
+        await page.click('[data-mihomo-save]');
+        await page.wait('document.querySelector("[data-mihomo-next-steps]")');
+        const command = await page.evaluate('document.querySelector("[data-mihomo-next-steps] textarea")?.value');
+        if (index === 0) assert.match(command, /--mihomo-jls-upstream quic.example.test:443 --mihomo-jls-sni quic.example.test$/);
+        else assert.equal(command, undefined);
+        await saved(page, index + 1);
+    }
+});
+
+test('quick edits follow the public port and preserve distinct listen ports and custom settings', async () => {
+    for (const port of [443, 8443]) {
+        state.nodes = [nativeNode({id: 9, name: 'Custom HTTP', type: 'http', managed: true, host: 'old.example.test',
+            port: 443, server_port: port, tls: false, tags: ['private'], sort: 7})];
+        const page = await openPage();
+        await page.click('#main-container [data-mihomo-edit="9"]');
+        await page.wait('document.querySelector("[data-mihomo-listener]")');
+        await page.set('host', 'new.example.test'); await page.set('port', '1443');
+        assert.equal(await page.fieldValue('name'), 'Custom HTTP');
+        assert.ok((await page.evaluate('document.querySelector("[data-mihomo-listener]").textContent')).includes(port === 443 ? '1443' : '8443'));
+        await page.click('[data-mihomo-save]'); await saved(page, 1);
+        const payload = state.requests.filter(r => r.action === 'save').at(-1).payload;
+        assert.equal(payload.server_port, port === 443 ? null : port);
+        assert.equal(payload.tls, false); assert.deepEqual(payload.tags, ['private']); assert.equal(payload.sort, 7);
+        await page.close();
+    }
+});
+
 test('a managed node needs only its name, groups, address and port, and says what comes next', async () => {
     const page = await openPage();
     await openForm(page, 'sudoku');
     assert.equal(await page.fieldValue('managed'), true);
-    assert.match(await page.evaluate('document.querySelector("[data-mihomo-description]").textContent'), /V2bX runs this node/);
-    assert.equal(await page.evaluate('!!document.querySelector("[data-mihomo-field=key]")'), false, 'the generated key waits under the advanced settings');
-    await page.set('name', 'Simple Sudoku'); await selectGroup(page);
+    assert.match(await page.evaluate('document.querySelector("[data-mihomo-description]").textContent'), /V2bX synchronizes subscribers and usage/);
+    assert.equal(await page.evaluate('!!document.querySelector("[data-mihomo-field=key]")'), false, 'the panel generates the key');
+    await selectGroup(page);
+    await page.set('host', 'first.example.test');
+    assert.equal(await page.fieldValue('name'), 'Sudoku · first.example.test');
     await page.set('host', 'new.example.test'); await page.set('port', '2443');
     await page.click('[data-mihomo-save]');
     await page.wait('document.querySelector("[data-mihomo-next-steps=\'1\']") && document.body.textContent.includes("v2bx config")');
     assert.match(await page.evaluate('document.querySelector(".ant-modal-content").textContent'), /saved with ID 1/);
+    const command = await page.evaluate('document.querySelector("[data-mihomo-next-steps] textarea").value');
+    assert.match(command, /--nodes sudoku:1 --core mihomo --api-key-file/);
+    assert.doesNotMatch(command, /fixture-admin-token|--output \/etc\/V2bX\/config.json/);
     await saved(page, 1);
     const payload = state.requests.find(request => request.action === 'save').payload;
+    assert.equal(payload.name, 'Sudoku · new.example.test');
     assert.equal(payload.managed, true);
     assert.equal(payload.server_port, null, 'the panel uses the connection port');
 });

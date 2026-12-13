@@ -5,6 +5,7 @@ First run MihomoSubscriptionTest with IRBOARD_MIHOMO_CONTRACT_DIR set, then:
 python3 tests/ValidateMihomoConfig.py --binary /path/to/mihomo --profiles /path/to/ClashMeta.json
 Managed.json in the same directory, the managed profiles, is validated too, and so is
 Xhttp.json, the XHTTP profiles.
+Pass --served with the ServedNodeContractTest export for all 24 client protocols.
 Exported credentials are validated without substitution. State lives in a temporary directory.
 """
 import argparse
@@ -18,6 +19,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--binary', required=True, type=pathlib.Path)
     parser.add_argument('--profiles', required=True, type=pathlib.Path)
+    parser.add_argument('--served', type=pathlib.Path, help='served.json exported by ServedNodeContractTest')
     args = parser.parse_args()
     binary = args.binary.resolve()
     version = subprocess.run([str(binary), '-v'], check=True, capture_output=True, text=True).stdout
@@ -43,21 +45,35 @@ def main():
         if len(extra) < 2 or any(p.get('network') != 'xhttp' for p in extra):
             raise SystemExit('Xhttp.json must contain the exported XHTTP profiles.')
         profiles = profiles + extra
+    if args.served:
+        if not managed.exists() or not xhttp.exists():
+            raise SystemExit('Full protocol validation requires Managed.json and Xhttp.json.')
+        nodes = json.loads(args.served.read_text())['nodes']
+        profiles.extend(node['clash'] for node in nodes.values() if node['clash'] is not None)
+        expected.update({'ss', 'vmess', 'vless', 'trojan', 'hysteria', 'hysteria2', 'tuic', 'anytls'})
+        actual = {profile['type'] for profile in profiles}
+        if actual != expected:
+            raise SystemExit('Unexpected protocol coverage: ' + ', '.join(sorted(expected ^ actual)))
+
     with tempfile.TemporaryDirectory(prefix='irboard-mihomo-') as folder:
         root = pathlib.Path(folder)
-        for index, profile in enumerate(profiles):
-            protocol = profile['type']
-            config = {'mode': 'rule', 'log-level': 'error', 'proxies': [profile],
-                      'proxy-groups': [{'name': 'TEST', 'type': 'select', 'proxies': [profile['name']]}],
+
+        def validate(label, proxies):
+            config = {'mode': 'rule', 'log-level': 'error', 'proxies': proxies,
+                      'proxy-groups': [{'name': 'TEST', 'type': 'select', 'proxies': [p['name'] for p in proxies]}],
                       'rules': ['MATCH,DIRECT']}
-            filename = root / ('%d-%s.json' % (index, protocol))  # JSON is also valid YAML.
+            filename = root / 'config.json'
             filename.write_text(json.dumps(config))
             result = subprocess.run([str(binary), '-t', '-d', str(root), '-f', str(filename)],
                                     capture_output=True, text=True, timeout=30)
             if result.returncode:
-                raise SystemExit(protocol + ': ' + result.stdout + result.stderr)
-            print('PASS ' + profile['name'])
-    print('All %d exported profiles accepted by Mihomo v1.19.33.' % len(profiles))
+                raise SystemExit(label + ': ' + result.stdout + result.stderr)
+            print('PASS ' + label)
+
+        for profile in profiles:
+            validate(profile['name'], [profile])
+        validate('combined subscription', profiles)
+    print(f'All {len(profiles)} profiles across {len(expected)} protocols accepted by Mihomo v1.19.33.')
 
 
 if __name__ == '__main__':
