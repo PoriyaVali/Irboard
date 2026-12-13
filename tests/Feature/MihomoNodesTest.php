@@ -74,15 +74,25 @@ class MihomoNodesTest extends TestCase
      */
     public function testManagedNodeListensOnItsConnectionPortUnlessToldOtherwise(): void
     {
+        config(['v2board.server_token' => 'managed-test-key']);
         $headers = $this->auth();
         foreach (\App\Protocols\Mihomo\ManagedServer::TYPES as $type) {
             $node = $this->node($type, $this->managed($type, ['server_port' => null, 'port' => 2443]));
             $this->withHeaders($headers)->postJson($this->path($type, 'save'), $node)->assertOk()->assertJsonPath('id', 1);
             $this->assertSame(2443, (int)Registry::model($type)::first()->server_port, $type);
+            $api = '/api/v1/server/UniProxy/config?token=managed-test-key&node_type=' . $type . '&node_id=1';
+            $before = $this->getJson($api)->assertOk()->assertJsonPath('server_port', 2443);
             $stored = Registry::model($type)::first()->toArray();
+            $change = array_replace($node, ['id' => 1, 'port' => 5443], array_intersect_key($stored, ['key' => 1]));
+            unset($change['server_port']);
+            $this->withHeaders($headers)->postJson($this->path($type, 'save'), $change)->assertOk();
+            $after = $this->getJson($api)->assertOk()->assertJsonPath('server_port', 5443);
+            $this->assertNotSame($before->headers->get('ETag'), $after->headers->get('ETag'), $type);
             $edit = $this->node($type, $this->managed($type, ['id' => 1, 'server_port' => 3443, 'port' => 2443] + array_intersect_key($stored, ['key' => 1])));
             $this->withHeaders($headers)->postJson($this->path($type, 'save'), $edit)->assertOk();
             $this->assertSame(3443, (int)Registry::model($type)::first()->server_port, $type . ' behind NAT');
+            $this->withHeaders($headers)->postJson($this->path($type, 'save'), $change)->assertOk();
+            $this->getJson($api)->assertOk()->assertJsonPath('server_port', 3443);
         }
     }
 
