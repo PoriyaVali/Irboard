@@ -108193,9 +108193,20 @@ class MihomoNodeDrawer extends y.a.Component {
     definition() { return this.state.catalog[this.state.server.type]; }
     // Only a managed root node runs a V2bX listener; external services and relays have no service port.
     listens(server) { return !!(this.definition().managed_server && !server.parent_id && server.managed); }
+    usesRange(server) {
+        var source = this.source(server);
+        return server.type === 'mieru' && !source.managed && !!source.port_range;
+    }
+    simpleSnell(server) {
+        var options = server.obfs_opts;
+        return server.type === 'snell' && server.managed && !server.parent_id &&
+            (!options || (options.mode === 'shadow-tls' && Number(options.version) === 3 && !Object.prototype.hasOwnProperty.call(options, 'password')));
+    }
     // On a node V2bX manages, the per-user credentials and the Sudoku key are
     // generated, so they wait under the advanced settings.
     sectionOf(column, server, definition) {
+        if (column === 'port_range' && server.type === 'mieru' && server.managed) return null;
+        if (column === 'obfs_opts' && this.simpleSnell(server)) return 'connection';
         var field = (definition || this.definition()).fields[column];
         if ((field.managed_credential || field.managed_auto) && server.managed && !server.parent_id) return 'advanced';
         return field.section || 'advanced';
@@ -108213,8 +108224,15 @@ class MihomoNodeDrawer extends y.a.Component {
         this.setState(state => {
             var server = Object.assign({}, state.server, {[key]: value}), errors = Object.assign({}, state.errors);
             delete errors[key];
-            if (server.type === 'mieru' && this.source(server).port_range) server.port = null;
-            return {server: server, errors: errors, error: ''};
+            if (server.type === 'mieru' && ['managed', 'port_range', 'parent_id'].includes(key)) {
+                delete errors.port; delete errors.port_range;
+            }
+            var drafts = state.drafts;
+            if (key === 'obfs_opts') {
+                drafts = Object.assign({}, drafts);
+                delete drafts.obfs_opts;
+            }
+            return {server: server, drafts: drafts, errors: errors, error: ''};
         });
     }
     json(column, text) {
@@ -108228,7 +108246,14 @@ class MihomoNodeDrawer extends y.a.Component {
             return {server: server, errors: errors, drafts: Object.assign({}, state.drafts, {[column]: text}), error: ''};
         });
     }
-    guide(key) { return (((this.definition().form || {}).common || {})[key] || this.definition().fields[key] || {}); }
+    guide(key) {
+        if (key === 'obfs_opts' && this.simpleSnell(this.state.server)) return {
+            label: imnText('دامنهٔ ShadowTLS', 'ShadowTLS hostname'),
+            help: imnText('دامنهٔ سایت TLS 1.3 را بدون مسیر وارد کنید. نسخهٔ ۳ و رمز هر کاربر خودکار تنظیم می‌شوند.', 'Enter a TLS 1.3 hostname without a path. Version 3 and per-user passwords are set automatically.'),
+            required: true
+        };
+        return (((this.definition().form || {}).common || {})[key] || this.definition().fields[key] || {});
+    }
     label(key) { return imnLocale(this.guide(key).label, key); }
     field(key, control, options) {
         var guide = this.guide(key), error = this.state.errors[key], help = imnLocale(guide.help);
@@ -108269,7 +108294,10 @@ class MihomoNodeDrawer extends y.a.Component {
     }
     protocolField(column) {
         var field = this.definition().fields[column], value = this.state.server[column], control;
-        if (field.kind === 'bool') {
+        if (column === 'obfs_opts' && this.simpleSnell(this.state.server)) {
+            control = this.input(column, {placeholder: 'www.example.com', value: value && value.host || '',
+                onChange: event => this.common(column, Object.assign({}, value, {mode: 'shadow-tls', version: 3, host: event.target.value}))});
+        } else if (field.kind === 'bool') {
             control = this.select(column, [
                 {value: '', label: imnText('پیش‌فرض پروتکل', 'Protocol default')},
                 {value: 'true', label: imnText('فعال', 'Enabled')}, {value: 'false', label: imnText('غیرفعال', 'Disabled')}
@@ -108323,7 +108351,8 @@ class MihomoNodeDrawer extends y.a.Component {
         ['port', 'server_port'].forEach(key => {
             if (key === 'server_port' && !this.listens(server)) return;
             // A managed node listens on its connection port unless told otherwise.
-            var needed = key === 'port' ? !overlay && !(server.type === 'mieru' && effective.port_range) : false;
+            if (key === 'port' && this.usesRange(server)) return;
+            var needed = key === 'port' && !overlay;
             if ((server[key] == null || server[key] === '') && !needed) return;
             if (!Number.isInteger(Number(server[key])) || Number(server[key]) < 1 || Number(server[key]) > 65535) errors[key] = imnText('یک پورت معتبر بین ۱ و ۶۵۵۳۵ وارد کنید.', 'Enter a port from 1 to 65535.');
         });
@@ -108335,13 +108364,24 @@ class MihomoNodeDrawer extends y.a.Component {
                 if (field.managed_credential && server.managed && value) {
                     if ((!String(value).includes('{{uuid}}') && !String(value).includes('{{user_id}}')) || String(value).replace(/\{\{uuid\}\}|\{\{user_id\}\}/g, '').includes('{{')) errors[column] = imnText('برای کاربران مستقل خالی بگذارید یا از {{uuid}} استفاده کنید.', 'Leave blank for individual users or use {{uuid}}.');
                 }
-                if (Object.prototype.hasOwnProperty.call(this.state.drafts, column) && this.state.drafts[column].trim()) {
+                if (!(column === 'obfs_opts' && this.simpleSnell(server)) && Object.prototype.hasOwnProperty.call(this.state.drafts, column) && this.state.drafts[column].trim()) {
                     try { var parsed = JSON.parse(this.state.drafts[column]); if (!parsed || typeof parsed !== 'object') throw new Error('shape'); }
                     catch (_) { errors[column] = imnText('یک آرایه یا شیء JSON معتبر وارد کنید.', 'Enter a valid JSON array or object.'); }
                 }
             });
-            if (server.managed && definition.managed_server && !['username', 'password'].some(column => !server[column] || String(server[column]).includes('{{uuid}}'))) errors.password = imnText('شناسهٔ عددی کاربر قابل حدس است؛ نام کاربری یا رمز عبور باید {{uuid}} داشته باشد یا خالی بماند.', 'A user ID is guessable: the username or password must contain {{uuid}} or stay blank.');
-            if (server.managed && server.type === 'mieru' && server.port_range) errors.port_range = imnText('برای نود مدیریت‌شده، بازه را خالی و یک پورت انتخاب کنید.', 'Managed nodes need one port; clear the port range.');
+            if (this.listens(server)) {
+                var credentials = Object.keys(definition.fields).filter(column => definition.fields[column].managed_credential);
+                if (credentials.length && !credentials.some(column => !server[column] || String(server[column]).includes('{{uuid}}'))) {
+                    errors[credentials[credentials.length - 1]] = imnText('نام کاربری یا رمز باید {{uuid}} داشته باشد یا خالی بماند.', 'Include {{uuid}} in a credential or leave it blank.');
+                }
+                if (this.simpleSnell(server) && !/^[^\s/:]+$/.test((server.obfs_opts || {}).host || '')) {
+                    errors.obfs_opts = imnText('دامنه را بدون مسیر وارد کنید.', 'Enter a hostname without a path.');
+                }
+            }
+            if (this.usesRange(server)) {
+                var bounds = /^(\d{1,5})-(\d{1,5})$/.exec(server.port_range);
+                if (!bounds || +bounds[1] < 1 || +bounds[2] > 65535 || +bounds[2] < +bounds[1]) errors.port_range = imnText('بازهٔ معتبر وارد کنید، مانند 22000-22010.', 'Enter a valid range such as 22000-22010.');
+            }
             if (server.type === 'ssh' && !server.password && !server.private_key) errors.password = imnText('رمز عبور یا کلید خصوصی SSH را وارد کنید.', 'Enter the SSH password or private key.');
             if (['wireguard', 'masque'].indexOf(server.type) >= 0 && server.network !== 'h3-l4proxy' && !server.ip && !server.ipv6) errors.ip = imnText('IPv4 یا IPv6 تخصیص‌یافتهٔ کلاینت را وارد کنید.', 'Enter the client IPv4 or IPv6 address assigned by the service.');
             if (server.type === 'openvpn' && !(server.username && server.password) && !(server.cert && server.key)) errors.username = imnText('نام کاربری و رمز، یا گواهی و کلید کلاینت را تکمیل کنید.', 'Provide username/password or a client certificate/key pair.');
@@ -108364,6 +108404,8 @@ class MihomoNodeDrawer extends y.a.Component {
         ['id', 'name', 'host', 'port', 'server_port', 'rate', 'group_id', 'route_id', 'tags', 'parent_id', 'show', 'sort'].concat(Object.keys(definition.fields)).forEach(key => {
             if (Object.prototype.hasOwnProperty.call(server, key)) payload[key] = server[key];
         });
+        if (this.usesRange(server)) payload.port = null;
+        if (server.type === 'mieru' && this.listens(server)) payload.port_range = null;
         if (definition.managed_server) payload.managed = !!server.managed;
         ['port', 'server_port', 'parent_id'].forEach(key => { payload[key] = payload[key] === '' || payload[key] == null ? null : Number(payload[key]); });
         payload.host = payload.host || null; payload.rate = Number(payload.rate); payload.sort = Number(payload.sort); payload.show = !!payload.show;
@@ -108412,8 +108454,8 @@ class MihomoNodeDrawer extends y.a.Component {
                 this.field('parent_id', this.select('parent_id', [{value: '', label: imnText('بدون والد', 'No parent')}].concat(this.parents().map(row => ({value: row.id, label: row.name + ' (#' + row.id + ')'}))), {value: server.parent_id || '', onChange: value => this.common('parent_id', value === '' ? null : Number(value))})),
                 !server.parent_id && definition.managed_server && this.field('managed', this.toggle('managed')),
                 !overlay && this.field('host', this.input('host', {dir: 'ltr'}), {required: true}),
-                !overlay && y.a.createElement('div', {className: 'row', key: 'ports'},
-                    this.field('port', this.input('port', {type: 'number', min: 1, max: 65535, dir: 'ltr', disabled: this.state.busy || !!source.port_range}), {column: 'col-6', required: !source.port_range}),
+                !overlay && !this.usesRange(server) && y.a.createElement('div', {className: 'row', key: 'ports'},
+                    this.field('port', this.input('port', {type: 'number', min: 1, max: 65535, dir: 'ltr', disabled: this.state.busy}), {column: 'col-6', required: true}),
                     this.listens(server) && this.field('server_port', this.input('server_port', {type: 'number', min: 1, max: 65535, dir: 'ltr',
                         placeholder: server.port ? String(server.port) : imnText('همان پورت اتصال', 'Same as the connection port')}), {column: 'col-6'})),
                 server.parent_id && y.a.createElement('p', {key: 'inherited', className: 'text-muted', 'data-mihomo-inherited': true}, imnText('تنظیمات پروتکل و حالت مدیریت از نود والد گرفته می‌شود: ', 'Protocol settings and management mode are inherited from: ') + (source.name || '') + ' (#' + source.id + ')')

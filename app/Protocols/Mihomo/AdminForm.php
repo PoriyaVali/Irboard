@@ -24,12 +24,7 @@ class AdminForm
         foreach ($catalog as $type => &$definition) {
             $definition['form'] = [
                 'description' => self::descriptions()[$type],
-                // Shown instead while V2bX manages the node: nothing about it
-                // has to match a service elsewhere.
-                'managed_description' => ManagedServer::supports($type) ? self::text(
-                    'این نود را V2bX روی سرور خودتان اجرا می‌کند: کاربران، مصرف، محدودیت‌ها و کلیدها از پنل می‌آیند و تنظیمات پروتکل برای سرور و اشتراک کاربران یکسان اعمال می‌شود. فقط نام، گروه، آدرس و پورت لازم است؛ بقیه پیش‌فرض‌های آمادهٔ کار دارند.',
-                    'V2bX runs this node on your own server: users, usage, limits and keys come from the panel, and the protocol settings apply to the server and to every subscription alike. Only the name, groups, address and port are needed; everything else has working defaults.'
-                ) : null,
+                'managed_description' => ManagedServer::supports($type) ? self::managedDescription($type) : null,
                 'capability' => self::capability($type),
                 'endpoint' => !in_array($type, ['tailscale', 'zerotier', 'easytier'], true),
                 'defaults' => self::defaults($type),
@@ -89,6 +84,22 @@ class AdminForm
         }
         unset($definition);
         return $catalog;
+    }
+
+    private static function managedDescription(string $type): array
+    {
+        if ($type === 'snell') return self::text(
+            'نام، گروه، آدرس، پورت و دامنهٔ ShadowTLS را وارد کنید. V2bX برای هر کاربر کلید جداگانه می‌سازد.',
+            'Enter a name, group, address, port and ShadowTLS hostname. V2bX uses a separate key per subscriber.'
+        );
+        if ($type === 'shadowquic') return self::text(
+            'نام، گروه، آدرس و پورت را وارد کنید. در V2bX مقصد JLSUpstream را هم تنظیم کنید.',
+            'Enter a name, group, address and port. Also configure JLSUpstream in V2bX.'
+        );
+        return self::text(
+            'نام، گروه، آدرس و پورت را وارد کنید. V2bX کاربران و مصرف را با پنل همگام می‌کند.',
+            'Enter a name, group, address and port. V2bX synchronizes subscribers and usage with the panel.'
+        );
     }
 
     private static function defaults(string $type): array

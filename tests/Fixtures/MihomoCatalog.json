@@ -833,8 +833,8 @@
                 "en": "A SOCKS5 proxy for TCP and optional UDP; TLS encrypts the client-to-proxy connection."
             },
             "managed_description": {
-                "fa": "این نود را V2bX روی سرور خودتان اجرا می‌کند: کاربران، مصرف، محدودیت‌ها و کلیدها از پنل می‌آیند و تنظیمات پروتکل برای سرور و اشتراک کاربران یکسان اعمال می‌شود. فقط نام، گروه، آدرس و پورت لازم است؛ بقیه پیش‌فرض‌های آمادهٔ کار دارند.",
-                "en": "V2bX runs this node on your own server: users, usage, limits and keys come from the panel, and the protocol settings apply to the server and to every subscription alike. Only the name, groups, address and port are needed; everything else has working defaults."
+                "fa": "نام، گروه، آدرس و پورت را وارد کنید. V2bX کاربران و مصرف را با پنل همگام می‌کند.",
+                "en": "Enter a name, group, address and port. V2bX synchronizes subscribers and usage with the panel."
             },
             "capability": {
                 "fa": "برای ساخت سرور، V2bX نسخهٔ 1.12.0 یا جدیدتر با هستهٔ mihomo را نصب و نوع و ID نود اصلی را ثبت کنید؛ کاربران، مصرف و محدودیت‌ها از پنل می‌آیند. در صورت فعال‌بودن TLS، V2bX گواهی دامنهٔ نود را با CertConfig خودش می‌گیرد و تمدید می‌کند.",
@@ -1315,8 +1315,8 @@
                 "en": "An HTTP/HTTPS proxy for TCP and CONNECT; TLS secures the connection to the proxy itself."
             },
             "managed_description": {
-                "fa": "این نود را V2bX روی سرور خودتان اجرا می‌کند: کاربران، مصرف، محدودیت‌ها و کلیدها از پنل می‌آیند و تنظیمات پروتکل برای سرور و اشتراک کاربران یکسان اعمال می‌شود. فقط نام، گروه، آدرس و پورت لازم است؛ بقیه پیش‌فرض‌های آمادهٔ کار دارند.",
-                "en": "V2bX runs this node on your own server: users, usage, limits and keys come from the panel, and the protocol settings apply to the server and to every subscription alike. Only the name, groups, address and port are needed; everything else has working defaults."
+                "fa": "نام، گروه، آدرس و پورت را وارد کنید. V2bX کاربران و مصرف را با پنل همگام می‌کند.",
+                "en": "Enter a name, group, address and port. V2bX synchronizes subscribers and usage with the panel."
             },
             "capability": {
                 "fa": "برای ساخت سرور، V2bX نسخهٔ 1.12.0 یا جدیدتر با هستهٔ mihomo را نصب و نوع و ID نود اصلی را ثبت کنید؛ کاربران، مصرف و محدودیت‌ها از پنل می‌آیند. در صورت فعال‌بودن TLS، V2bX گواهی دامنهٔ نود را با CertConfig خودش می‌گیرد و تمدید می‌کند.",
@@ -1773,8 +1773,8 @@
                 "en": "A Snell connection using a PSK; obtain the version and obfuscation settings from the server."
             },
             "managed_description": {
-                "fa": "این نود را V2bX روی سرور خودتان اجرا می‌کند: کاربران، مصرف، محدودیت‌ها و کلیدها از پنل می‌آیند و تنظیمات پروتکل برای سرور و اشتراک کاربران یکسان اعمال می‌شود. فقط نام، گروه، آدرس و پورت لازم است؛ بقیه پیش‌فرض‌های آمادهٔ کار دارند.",
-                "en": "V2bX runs this node on your own server: users, usage, limits and keys come from the panel, and the protocol settings apply to the server and to every subscription alike. Only the name, groups, address and port are needed; everything else has working defaults."
+                "fa": "نام، گروه، آدرس، پورت و دامنهٔ ShadowTLS را وارد کنید. V2bX برای هر کاربر کلید جداگانه می‌سازد.",
+                "en": "Enter a name, group, address, port and ShadowTLS hostname. V2bX uses a separate key per subscriber."
             },
             "capability": {
                 "fa": "برای ساخت سرور، V2bX نسخهٔ 1.12.0 یا جدیدتر با هستهٔ mihomo را نصب و ID نود اصلی را ثبت کنید؛ کاربران، مصرف و محدودیت‌ها از پنل می‌آیند. دست‌دهی ShadowTLS به host:443 در obfs-opts می‌رود، یا به MihomoOptions.ShadowTLSHandshake سرور؛ آن سرور باید گواهی همان host را داشته باشد. کلاینت باید Snell روی ShadowTLS را پشتیبانی کند، مثل Surge یا mihomo نسخهٔ 1.19.33.",
@@ -2969,8 +2969,8 @@
                 "en": "A QUIC connection authenticated with JLS; its domain and ALPN must match the QUIC decoy destination."
             },
             "managed_description": {
-                "fa": "این نود را V2bX روی سرور خودتان اجرا می‌کند: کاربران، مصرف، محدودیت‌ها و کلیدها از پنل می‌آیند و تنظیمات پروتکل برای سرور و اشتراک کاربران یکسان اعمال می‌شود. فقط نام، گروه، آدرس و پورت لازم است؛ بقیه پیش‌فرض‌های آمادهٔ کار دارند.",
-                "en": "V2bX runs this node on your own server: users, usage, limits and keys come from the panel, and the protocol settings apply to the server and to every subscription alike. Only the name, groups, address and port are needed; everything else has working defaults."
+                "fa": "نام، گروه، آدرس و پورت را وارد کنید. در V2bX مقصد JLSUpstream را هم تنظیم کنید.",
+                "en": "Enter a name, group, address and port. Also configure JLSUpstream in V2bX."
             },
             "capability": {
                 "fa": "برای ساخت سرور، V2bX نسخهٔ 1.12.0 یا جدیدتر با هستهٔ mihomo را نصب و ID نود اصلی را ثبت کنید و پورت UDP را باز کنید؛ کاربران از پنل دریافت می‌شوند. V2bX کاوشگرها را به سایتی که در SNI نود آمده (پورت ۴۴۳) می‌فرستد، پس SNI را دامنهٔ سایتی با QUIC (HTTP/3) بگذارید؛ MihomoOptions.JLSUpstream سرور می‌تواند سایت دیگری تعیین کند.",
@@ -4415,8 +4415,8 @@
                 "en": "A Mieru connection over TCP or UDP; credentials and transport must match the server."
             },
             "managed_description": {
-                "fa": "این نود را V2bX روی سرور خودتان اجرا می‌کند: کاربران، مصرف، محدودیت‌ها و کلیدها از پنل می‌آیند و تنظیمات پروتکل برای سرور و اشتراک کاربران یکسان اعمال می‌شود. فقط نام، گروه، آدرس و پورت لازم است؛ بقیه پیش‌فرض‌های آمادهٔ کار دارند.",
-                "en": "V2bX runs this node on your own server: users, usage, limits and keys come from the panel, and the protocol settings apply to the server and to every subscription alike. Only the name, groups, address and port are needed; everything else has working defaults."
+                "fa": "نام، گروه، آدرس و پورت را وارد کنید. V2bX کاربران و مصرف را با پنل همگام می‌کند.",
+                "en": "Enter a name, group, address and port. V2bX synchronizes subscribers and usage with the panel."
             },
             "capability": {
                 "fa": "برای ساخت سرور، V2bX نسخهٔ 1.12.0 یا جدیدتر با هستهٔ mihomo را نصب و نوع و ID نود اصلی را ثبت کنید؛ کاربران، مصرف و محدودیت‌ها از پنل می‌آیند. در صورت فعال‌بودن TLS، V2bX گواهی دامنهٔ نود را با CertConfig خودش می‌گیرد و تمدید می‌کند.",
@@ -5120,8 +5120,8 @@
                 "en": "A Sudoku connection; match its key, AEAD, table and HTTP-mask settings to the destination service."
             },
             "managed_description": {
-                "fa": "این نود را V2bX روی سرور خودتان اجرا می‌کند: کاربران، مصرف، محدودیت‌ها و کلیدها از پنل می‌آیند و تنظیمات پروتکل برای سرور و اشتراک کاربران یکسان اعمال می‌شود. فقط نام، گروه، آدرس و پورت لازم است؛ بقیه پیش‌فرض‌های آمادهٔ کار دارند.",
-                "en": "V2bX runs this node on your own server: users, usage, limits and keys come from the panel, and the protocol settings apply to the server and to every subscription alike. Only the name, groups, address and port are needed; everything else has working defaults."
+                "fa": "نام، گروه، آدرس و پورت را وارد کنید. V2bX کاربران و مصرف را با پنل همگام می‌کند.",
+                "en": "Enter a name, group, address and port. V2bX synchronizes subscribers and usage with the panel."
             },
             "capability": {
                 "fa": "برای ساخت سرور، V2bX نسخهٔ 1.12.0 یا جدیدتر با هستهٔ mihomo را نصب و ID نود اصلی را ثبت کنید؛ کاربران، مصرف و محدودیت‌ها از پنل می‌آیند. کلاینت باید mihomo نسخهٔ 1.19.33 یا جدیدتر باشد؛ فرمت Sudoku در این نسخه عوض شد. V2bX کاوشگرها را به سایت پوششی خودش می‌برد. TLS ندارد؛ برای http-mask-tls یک CDN یا پراکسی TLS جلوی نود لازم است.",

@@ -428,7 +428,7 @@ test('the V2bX listening port is offered only for a managed root node, and SSH e
     assert.match(await page.evaluate('document.querySelector("[data-mihomo-field=host_key] textarea").placeholder'), /^\["ssh-ed25519 /);
 });
 
-test('managed server mode is available only for the four implemented server protocols', async () => {
+test('managed username and password defaults work for all four login-based protocols', async () => {
     const page = await openPage();
     for (const type of ['http','socks5','mieru','shadowquic']) {
         await draft(page,type,'Managed '+type);
@@ -447,6 +447,45 @@ test('managed server mode is available only for the four implemented server prot
     assert.equal(await page.evaluate('!!document.querySelector("[data-mihomo-field=managed]")'),false);
 });
 
+
+test('managed Snell accepts a hostname without JSON and validates subscriber keys before saving', async () => {
+    const page = await openPage();
+    await draft(page, 'snell');
+    await page.click('[data-mihomo-save]');
+    await page.wait('document.querySelector("[data-mihomo-error=obfs_opts]")');
+    await page.set('obfs_opts', 'tls.example.test');
+    await advanced(page);
+    await page.set('psk', '{{user_id}}');
+    await page.click('[data-mihomo-save]');
+    await page.wait('document.querySelector("[data-mihomo-error=psk]")');
+    assert.equal(state.requests.filter(r => r.action === 'save').length, 0);
+    await page.set('psk', '{{uuid}}');
+    const count = state.nodes.length + 1;
+    await page.click('[data-mihomo-save]'); await saved(page, count);
+    assert.deepEqual(state.requests.filter(r => r.action === 'save').at(-1).payload.obfs_opts,
+        {mode: 'shadow-tls', version: 3, host: 'tls.example.test'});
+});
+
+test('Mieru retains the single port while switching between external ranges and managed mode', async () => {
+    const page = await openPage('fa', 'umi-fa.js');
+    await draft(page, 'mieru');
+    const visible = name => page.evaluate('!!document.querySelector("[data-mihomo-form] [name=' + name + ']")');
+    assert.equal(await visible('port_range'), false);
+    await page.toggle('managed', false);
+    await page.set('port_range', '3000-2000');
+    assert.equal(await visible('port'), false);
+    await page.click('[data-mihomo-save]');
+    await page.wait('document.querySelector("[data-mihomo-error=port_range]")');
+    await page.set('port_range', '2000-3000');
+    await page.toggle('managed', true);
+    assert.equal(await visible('port_range'), false);
+    assert.equal(await page.fieldValue('port'), '1443');
+    const count = state.nodes.length + 1;
+    await page.click('[data-mihomo-save]'); await saved(page, count);
+    const payload = state.requests.filter(r => r.action === 'save').at(-1).payload;
+    assert.equal(payload.port, 1443);
+    assert.equal(payload.port_range, null);
+});
 
 test('required native fields show actionable inline errors before sending a save', async () => {
     const page = await openPage();
@@ -573,7 +612,7 @@ test('a managed node needs only its name, groups, address and port, and says wha
     const page = await openPage();
     await openForm(page, 'sudoku');
     assert.equal(await page.fieldValue('managed'), true);
-    assert.match(await page.evaluate('document.querySelector("[data-mihomo-description]").textContent'), /V2bX runs this node/);
+    assert.match(await page.evaluate('document.querySelector("[data-mihomo-description]").textContent'), /V2bX synchronizes subscribers and usage/);
     assert.equal(await page.evaluate('!!document.querySelector("[data-mihomo-field=key]")'), false, 'the generated key waits under the advanced settings');
     await page.set('name', 'Simple Sudoku'); await selectGroup(page);
     await page.set('host', 'new.example.test'); await page.set('port', '2443');
