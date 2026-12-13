@@ -53,11 +53,8 @@ class InviteController extends Controller
         $codes = InviteCode::where('user_id', $request->user['id'])
             ->where('status', 0)
             ->get();
-        $commission_rate = config('v2board.invite_commission', 10);
         $user = User::find($request->user['id']);
-        if ($user->commission_rate) {
-            $commission_rate = $user->commission_rate;
-        }
+        $commission_rate = $user->commission_rate ?? config('v2board.invite_commission', 10);
         $uncheck_commission_balance = (int)Order::where('status', 3)
             ->where('commission_status', 0)
             ->where('invite_user_id', $request->user['id'])

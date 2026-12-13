@@ -10,25 +10,26 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 class TicketService {
-    public function reply($ticket, $message, $userId)
+    public function reply($ticketId, string $message, int $userId): Ticket
     {
-        DB::beginTransaction();
-        $ticketMessage = TicketMessage::create([
-            'user_id' => $userId,
-            'ticket_id' => $ticket->id,
-            'message' => $message
-        ]);
-        if ($userId !== $ticket->user_id) {
-            $ticket->reply_status = 1;
-        } else {
+        return DB::transaction(function () use ($ticketId, $message, $userId) {
+            // Check whose turn it is under the same lock as the reply write.
+            $ticket = Ticket::where('id', $ticketId)->where('user_id', $userId)->lockForUpdate()->first();
+            if (!$ticket) abort(500, __('Ticket does not exist'));
+            if ($ticket->status) abort(500, __('The ticket is closed and cannot be replied'));
+            $last = TicketMessage::where('ticket_id', $ticket->id)->latest('id')->first();
+            if ($last && (int)$last->user_id === $userId) {
+                abort(500, __('Please wait for the technical enginneer to reply'));
+            }
+            $reply = new TicketMessage([
+                'user_id' => $userId,
+                'ticket_id' => $ticket->id,
+                'message' => $message,
+            ]);
             $ticket->reply_status = 0;
-        }
-        if (!$ticketMessage || !$ticket->save()) {
-            DB::rollback();
-            return false;
-        }
-        DB::commit();
-        return $ticketMessage;
+            if (!$reply->save() || !$ticket->save()) abort(500, __('Ticket reply failed'));
+            return $ticket;
+        });
     }
 
     public function replyByAdmin($ticketId, $message, $userId):void
