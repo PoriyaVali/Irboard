@@ -9,9 +9,13 @@ use App\Services\UserService;
 use App\Utils\CacheKey;
 use App\Utils\Helper;
 use App\Utils\Xhttp;
+use Illuminate\Cache\LuaScripts;
+use Illuminate\Cache\RedisStore;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\Request;
+use Illuminate\Redis\Connections\PhpRedisConnection;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use MessagePack\Packer;
 
@@ -141,12 +145,12 @@ class UniProxyController extends Controller
         ini_set('memory_limit', -1);
         Cache::put(CacheKey::get('SERVER_' . strtoupper($this->nodeType) . '_LAST_CHECK_AT', $this->nodeInfo->id), time(), 3600);
         $this->rememberReporter($request);
-        $users = $this->serverService->getAvailableUsers($this->serverService->nodeUserGroups($this->nodeType, $this->nodeInfo))
-            ->map(function ($user) {
-                return array_filter($user->toArray(), function ($v) {
-                    return !is_null($v);
-                });
-            })->toArray();
+        $users = [];
+        foreach ($this->serverService->getAvailableUsers($this->serverService->nodeUserGroups($this->nodeType, $this->nodeInfo), true) as $user) {
+            $users[] = array_filter((array)$user, function ($v) {
+                return !is_null($v);
+            });
+        }
 
         $response['users'] = $users;
         if (strpos($request->header('X-Response-Format'), 'msgpack') !== false) {
@@ -275,19 +279,20 @@ class UniProxyController extends Controller
     private function readAliveList(): array
     {
         return Cache::remember('ALIVE_LIST', 60, function () {
-            $userService = new UserService();
-            $users = $userService->getDeviceLimitedUsers();
+            // Ids only: a User model for each of thousands of accounts was
+            // most of this rebuild's time, and every node's report starts one.
+            $ids = (new UserService())->getDeviceLimitedUsers(true);
 
-            if ($users->isEmpty()) {
+            if (!$ids) {
                 return [];
             }
 
             $keys = [];
             $idMap = [];
-            foreach ($users as $user) {
-                $key = 'ALIVE_IP_USER_' . $user->id;
+            foreach ($ids as $id) {
+                $key = 'ALIVE_IP_USER_' . $id;
                 $keys[] = $key;
-                $idMap[$key] = $user->id;
+                $idMap[$key] = (int)$id;
             }
 
             $results = Cache::many($keys);
@@ -321,34 +326,23 @@ class UniProxyController extends Controller
         [$staleAfter, $keepFor] = self::aliveWindows((int)config('v2board.server_push_interval', 60));
         $nodeKey = $this->nodeType . $this->nodeInfo->id;
         $countUniqueIPs = config('v2board.device_limit_mode', 0) == 1;
+        $merge = function ($devices, array $ips) use ($nodeKey, $staleAfter, $countUniqueIPs) {
+            return self::mergeAliveReport($devices, $nodeKey, $ips, time(), $staleAfter, $countUniqueIPs);
+        };
+        $reports = [];
+        foreach ($data as $uid => $ips) {
+            if (filter_var($uid, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) === false || !is_array($ips)) {
+                continue;
+            }
+            $reports[(int)$uid] = $ips;
+        }
         try {
-            foreach ($data as $uid => $ips) {
-                if (filter_var($uid, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) === false || !is_array($ips)) {
-                    continue;
-                }
+            // Users whose lock another node holds right now, and everything
+            // when the cache is not Redis, take the one-by-one path below.
+            foreach (self::storeAliveReports($reports, $merge, $keepFor) as $uid => $ips) {
                 $key = 'ALIVE_IP_USER_' . $uid;
-                Cache::lock($key . ':lock', 30)->block(3, function () use ($key, $nodeKey, $ips, $staleAfter, $keepFor, $countUniqueIPs) {
-                    $updateAt = time();
-                    $devices = Cache::get($key, []);
-                    unset($devices['alive_ip']);
-                    $devices[$nodeKey] = ['aliveips' => $ips, 'lastupdateAt' => $updateAt];
-                    $unique = [];
-                    $count = 0;
-                    foreach ($devices as $node => $report) {
-                        if (!is_array($report) || $updateAt - ($report['lastupdateAt'] ?? 0) > $staleAfter) {
-                            unset($devices[$node]);
-                            continue;
-                        }
-                        if ($countUniqueIPs) {
-                            foreach ($report['aliveips'] as $ip) {
-                                $unique[explode('_', $ip, 2)[0]] = true;
-                            }
-                        } else {
-                            $count += count($report['aliveips']);
-                        }
-                    }
-                    $devices['alive_ip'] = $countUniqueIPs ? count($unique) : $count;
-                    Cache::put($key, $devices, $keepFor);
+                Cache::lock($key . ':lock', 30)->block(3, function () use ($key, $ips, $keepFor, $merge) {
+                    Cache::put($key, $merge(Cache::get($key, []), $ips), $keepFor);
                 });
             }
         } catch (LockTimeoutException $e) {
@@ -368,6 +362,108 @@ class UniProxyController extends Controller
         return response([
             'data' => true
         ]);
+    }
+
+    /**
+     * A user's online record after this node's report: the node's addresses
+     * replace its previous ones, other nodes' reports older than $staleAfter
+     * are dropped, and alive_ip is the device count across what is left.
+     */
+    public static function mergeAliveReport($devices, string $nodeKey, array $ips, int $now, int $staleAfter, bool $countUniqueIPs): array
+    {
+        $devices = is_array($devices) ? $devices : [];
+        unset($devices['alive_ip']);
+        $devices[$nodeKey] = ['aliveips' => $ips, 'lastupdateAt' => $now];
+        $unique = [];
+        $count = 0;
+        foreach ($devices as $node => $report) {
+            if (!is_array($report) || $now - ($report['lastupdateAt'] ?? 0) > $staleAfter) {
+                unset($devices[$node]);
+                continue;
+            }
+            if ($countUniqueIPs) {
+                foreach ($report['aliveips'] as $ip) {
+                    $unique[explode('_', $ip, 2)[0]] = true;
+                }
+            } else {
+                $count += count($report['aliveips']);
+            }
+        }
+        $devices['alive_ip'] = $countUniqueIPs ? count($unique) : $count;
+        return $devices;
+    }
+
+    /**
+     * Stores a node's online report in a few Redis round trips: each user's
+     * lock (the same key and owner check Cache::lock uses) taken in one
+     * pipeline, the records read with one MGET, written and the locks
+     * released in two more pipelines. One by one, that was a lock, a read, a
+     * write and a release per user: about 6000 round trips for a node with
+     * 1500 users online, every minute.
+     *
+     * Returns the reports it did not store: users whose lock another writer
+     * holds, or all of them when the cache is not a phpredis store.
+     *
+     * @param array<int,array> $reports user id => addresses
+     * @return array<int,array>
+     */
+    private static function storeAliveReports(array $reports, callable $merge, int $keepFor): array
+    {
+        $store = Cache::getStore();
+        if (count($reports) < 2 || !$store instanceof RedisStore) {
+            return $reports;
+        }
+        $data = $store->connection();
+        $locks = $store->lockConnection();
+        if (!$data instanceof PhpRedisConnection || !$locks instanceof PhpRedisConnection) {
+            return $reports;
+        }
+        $prefix = $store->getPrefix();
+        $owner = Str::random(16);
+        $left = [];
+        foreach (array_chunk($reports, 1000, true) as $chunk) {
+            $keys = [];
+            foreach (array_keys($chunk) as $uid) {
+                $keys[$uid] = $prefix . 'ALIVE_IP_USER_' . $uid;
+            }
+            $acquired = $locks->pipeline(function ($pipe) use ($keys, $owner) {
+                foreach ($keys as $key) {
+                    $pipe->set($key . ':lock', $owner, ['nx', 'ex' => 30]);
+                }
+            });
+            $mine = [];
+            foreach (array_values(array_keys($keys)) as $i => $uid) {
+                if (!empty($acquired[$i])) {
+                    $mine[$uid] = $keys[$uid];
+                } else {
+                    $left[$uid] = $chunk[$uid];
+                }
+            }
+            if (!$mine) {
+                continue;
+            }
+            try {
+                $stored = array_combine(array_keys($mine), $data->mget(array_values($mine)));
+                $records = [];
+                foreach ($mine as $uid => $key) {
+                    $value = $stored[$uid];
+                    $previous = $value === null || is_numeric($value) ? [] : @unserialize($value, ['allowed_classes' => false]);
+                    $records[$key] = serialize($merge($previous, $chunk[$uid]));
+                }
+                $data->pipeline(function ($pipe) use ($records, $keepFor) {
+                    foreach ($records as $key => $value) {
+                        $pipe->setex($key, max(1, $keepFor), $value);
+                    }
+                });
+            } finally {
+                $locks->pipeline(function ($pipe) use ($mine, $owner) {
+                    foreach ($mine as $key) {
+                        $pipe->eval(LuaScripts::releaseLock(), [$key . ':lock', $owner], 1);
+                    }
+                });
+            }
+        }
+        return $left;
     }
 
     /**

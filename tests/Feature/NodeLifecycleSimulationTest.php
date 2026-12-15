@@ -181,6 +181,38 @@ class NodeLifecycleSimulationTest extends TestCase
         DB::table('v2_user_group')->where('user_id',$user->id)->delete(); $this->users($type)->assertJsonCount(0,'users');
     }
 
+    public function testABatchedAliveReportHonoursEachUsersLockAndReleasesIt(): void
+    {
+        $type = 'shadowsocks';
+        $this->node($type); $this->node($type);
+        $plan = $this->makePlan();
+        $a = $this->makeActiveUser($plan, ['device_limit'=>5])->id; $b = $this->makeActiveUser($plan, ['device_limit'=>5])->id;
+        $this->postJson($this->endpoint($type,'alive'),[$a=>['192.0.2.1_1','192.0.2.2_1'],$b=>['192.0.2.3_1']])->assertOk();
+        $record = Cache::get('ALIVE_IP_USER_' . $a);
+        $this->assertSame(['192.0.2.1_1','192.0.2.2_1'],$record[$type . '1']['aliveips']); $this->assertSame(2,$record['alive_ip']);
+        $this->assertSame(1,Cache::get('ALIVE_IP_USER_' . $b)['alive_ip']);
+        foreach ([$a,$b] as $uid) {
+            $lock = Cache::lock('ALIVE_IP_USER_' . $uid . ':lock', 5);
+            $this->assertTrue($lock->get(), 'the batch released the lock of user ' . $uid); $lock->release();
+        }
+
+        // Another writer holds B: A is stored, B waits and the node is told to retry.
+        $held = Cache::lock('ALIVE_IP_USER_' . $b . ':lock', 30); $this->assertTrue($held->get());
+        $this->postJson($this->endpoint($type,'alive',2),[$a=>['192.0.2.9_2'],$b=>['192.0.2.8_2']])->assertStatus(503);
+        $this->assertSame(3,Cache::get('ALIVE_IP_USER_' . $a)['alive_ip']);
+        $this->assertSame(1,Cache::get('ALIVE_IP_USER_' . $b)['alive_ip'], 'a locked user was written anyway');
+        // The batch itself, not the one-by-one fallback, stored A and left B.
+        $batch = new \ReflectionMethod(\App\Http\Controllers\V1\Server\UniProxyController::class, 'storeAliveReports'); $batch->setAccessible(true);
+        $merge = function ($devices, array $ips) { return \App\Http\Controllers\V1\Server\UniProxyController::mergeAliveReport($devices, 'shadowsocks3', $ips, time(), 100, false); };
+        $this->assertSame([$b=>['192.0.2.7_3']], $batch->invoke(null, [$a=>['192.0.2.6_3'],$b=>['192.0.2.7_3']], $merge, 120));
+        $this->assertSame(4,Cache::get('ALIVE_IP_USER_' . $a)['alive_ip']); $this->assertSame(1,Cache::get('ALIVE_IP_USER_' . $b)['alive_ip']);
+        $held->release();
+        $this->postJson($this->endpoint($type,'alive',2),[$a=>['192.0.2.9_2'],$b=>['192.0.2.8_2']])->assertOk();
+        $this->assertSame(4,Cache::get('ALIVE_IP_USER_' . $a)['alive_ip']); $this->assertSame(2,Cache::get('ALIVE_IP_USER_' . $b)['alive_ip']);
+        Cache::forget('ALIVE_LIST');
+        $this->getJson($this->endpoint($type,'alivelist'))->assertOk()->assertJsonPath('alive.' . $a,4)->assertJsonPath('alive.' . $b,2);
+    }
+
     /** @dataProvider protocols */
     public function testAliveReportsDeviceCountsClearingAndStaleNodeRemoval(string $type): void
     {

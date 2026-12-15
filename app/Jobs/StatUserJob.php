@@ -44,44 +44,36 @@ class StatUserJob implements ShouldQueue
     public function handle()
     {
         $recordAt = strtotime(date('Y-m-d'));
-        if ($this->recordType === 'm') {
-            //
+        $rows = [];
+        foreach ($this->data as $userId => $trafficData) {
+            $rows[(int)$userId] = [
+                'user_id' => (int)$userId,
+                'server_rate' => $this->server['rate'],
+                'u' => $trafficData[0],
+                'd' => $trafficData[1],
+                'record_type' => $this->recordType,
+                'record_at' => $recordAt
+            ];
         }
+        if (!$rows) return;
+        // Concurrent jobs lock the same rows in the same order.
+        ksort($rows);
+        $rows = array_values($rows);
+        $add = self::addToStored(['u', 'd']);
+
         $attempt = 0;
         $maxAttempts = 3;
-        $existingData = StatUser::where('record_at', $recordAt)
-        ->where('server_rate', $this->server['rate'])
-        ->whereIn('user_id', array_keys($this->data))
-        ->select(['user_id', 'id', 'u', 'd'])
-        ->get()
-        ->keyBy('user_id');
-
-        $insertData = [];
         while ($attempt < $maxAttempts) {
             try {
                 DB::beginTransaction();
-                foreach($this->data as $userId => $trafficData){
-                    if (isset($existingData[$userId])) {
-                        $userdata = StatUser::where('id', $existingData[$userId]['id'])->first();
-                        $userdata->update([
-                            'u' => $userdata['u'] + $trafficData[0],
-                            'd' => $userdata['d'] + $trafficData[1]
-                        ]);
-                    } else {
-                        $insertData[] = [
-                            'user_id' => $userId,
-                            'server_rate' => $this->server['rate'],
-                            'u' => $trafficData[0],
-                            'd' => $trafficData[1],
-                            'record_type' => $this->recordType,
-                            'record_at' => $recordAt
-                        ];
-                    }
-                }
-                if (!empty($insertData)) {
-                    collect($insertData)->chunk(500)->each(function ($chunk) {
-                        StatUser::upsert($chunk->toArray(), ['user_id', 'server_rate', 'record_at']);
-                    });
+                // One INSERT ... ON DUPLICATE KEY UPDATE per 500 users that
+                // adds to the day's row inside SQL. It was a SELECT and an
+                // UPDATE per user: 3000 queries for a node reporting 1500
+                // users, every minute. And the UPDATE wrote back a total read
+                // before the transaction, so two nodes reporting one user at
+                // the same time could lose one node's bytes.
+                foreach (array_chunk($rows, 500) as $chunk) {
+                    StatUser::upsert($chunk, ['server_rate', 'user_id', 'record_at'], $add);
                 }
                 DB::commit();
                 return;
@@ -97,5 +89,23 @@ class StatUserJob implements ShouldQueue
                 abort(500, '用户统计数据 ناموفق بود'. $e->getMessage());
             }
         }
+    }
+
+    /**
+     * Upsert update columns that add the new value to the stored one, as the
+     * database driver spells the incoming row.
+     *
+     * @return array<string,\Illuminate\Database\Query\Expression>
+     */
+    public static function addToStored(array $columns): array
+    {
+        $grammar = DB::connection()->getQueryGrammar();
+        $mysql = in_array(DB::connection()->getDriverName(), ['mysql', 'mariadb'], true);
+        $update = [];
+        foreach ($columns as $column) {
+            $name = $grammar->wrap($column);
+            $update[$column] = DB::raw($name . ' + ' . ($mysql ? 'values(' . $name . ')' : $grammar->wrap('excluded') . '.' . $name));
+        }
+        return $update;
     }
 }
