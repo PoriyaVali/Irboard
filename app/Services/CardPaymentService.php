@@ -6,6 +6,7 @@ use App\Models\CardPayment;
 use App\Models\Order;
 use App\Models\User;
 use App\Models\Payment;
+use App\Services\Telegram\TelegramChatTail;
 use App\Services\Telegram\TelegramNotice;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Http;
@@ -131,6 +132,7 @@ class CardPaymentService
                 ]);
                 $result = $response->json();
                 if ($response->successful() && isset($result['result']['message_id'])) {
+                    TelegramChatTail::note(TelegramChatTail::bot((string) $this->telegramToken), (int) $cid, (int) $result['result']['message_id']);
                     if ($firstMsg === null) {
                         $firstMsg = $result['result']['message_id'];
                         $firstChat = $cid;
@@ -192,6 +194,9 @@ class CardPaymentService
             }
             $response = Http::attach('photo', $bytes, "receipt.{$ext}")
                 ->post("https://api.telegram.org/bot{$this->telegramToken}/sendPhoto", $fields);
+            if ($response->json('ok') === true) {
+                TelegramChatTail::note(TelegramChatTail::bot((string) $this->telegramToken), (int) $chatId, (int) $response->json('result.message_id'));
+            }
             if (!$response->successful()) {
                 Log::channel('payment')->warning('Receipt photo not sent', [
                     'payment_id' => $cardPayment->id,

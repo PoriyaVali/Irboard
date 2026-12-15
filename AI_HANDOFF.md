@@ -1,5 +1,64 @@
 # AI work log and handoff
 
+## Active handoff - 2026-12-15 - Claude - Telegram menu stays at the bottom of the chat
+
+Owner: messages that arrive after the editable menu (and are not deleted) push it up
+until the user thinks the bot stopped answering. Branch claude/nifty-archimedes-pwayib
+on main 4e1c00a. Builds on Codex 8f15044 (one editable menu, notices with "دیدم");
+this changes its pinning, described below, and does not claim that work.
+
+Cause: the menu was always edited in place. A typed command (/menu, a gift code, a
+ticket text), a notice, a help file or photo, and the pin's own service message (a
+pin in a private chat adds "pinned ..." under the menu) all sat below it, so the
+answer appeared out of view.
+
+Files (Claude):
+- app/Services/Telegram/TelegramChatTail.php (new): per bot+chat, the newest message
+  ids known (max 32, cache 30 days, Cache::lock with an unlocked fallback). Private
+  chats number both sides in one sequence, so "a known id above the menu's" = buried.
+- TelegramMenu::write: buried -> sendMessage at the bottom, then the old menu is
+  deleted (deleteMessage); when Telegram refuses (older than 48h) it is edited to a
+  short "moved down" line with no buttons and unpinned. Edit failures that mean the
+  message is gone send once, as before, with no cleanup calls. No pinChatMessage any
+  more; the last menu id is still kept forever under the old telegram:menu-pin key
+  (recovery after the 4h history and claimAction behave as before), and a leftover
+  previous_id from the pinning era is unpinned once.
+- TelegramBotService: incoming private messages are noted; sendPhoto/sendDocument/
+  cached file/upload/reply-keyboard sends noted; deleteMessage forgets. After a help
+  file or image the same help section is shown again under it. Navigation buttons
+  (main_menu, nav_*, lists, help_android/ios/windows) tapped on an older bot message
+  now open that section in the current menu (with the toast "منوی ربات پایین گفت‌وگو
+  به‌روز شد") instead of "این پیام قدیمی است"; every other old-message button is still
+  refused, and claimAction still guards actions.
+- TelegramNotice::send notes the notice; DeleteTelegramNoticeJob forgets it when the
+  delete succeeded or Telegram says it is not found, so after "دیدم" the menu is last
+  again and is edited in place. CardPaymentService (admin request + receipt photo)
+  and BotFileCache::askAdmins note their sends to admin chats.
+- Error text: TelegramOrderService (order, deposit, gateway link) and the gift-card
+  redemption showed $e->getMessage() of any exception to the customer (SQL, HTTP
+  client text). Now only abort()/HttpException messages are shown; others get a
+  generic line and the exception class is logged.
+- docs/telegram-bot.fa.md: the menu paragraph.
+- tests/Feature/TelegramMenuNavigationTest.php: the message() helper now gives incoming
+  messages a message_id from the same counter as the bot's (as Telegram does), so
+  tests that typed text now expect a move (assertMoved) instead of an edit; pin
+  assertions replaced. New: notice below the menu moves it; dismissed notice keeps
+  the edit; menu too old to delete is emptied+unpinned; help image is followed by
+  the section; old-message navigation vs old-message purchase; legacy pin cleanup.
+  tests/Feature/TelegramErrorTextTest.php (new).
+
+Validation (Linux, PHP 8.3.6, sqlite :memory:, local Redis, CI-style .env): CI
+money/Telegram gate PASS 277 tests/1992 assertions with --fail-on-warning
+--fail-on-risky; with app/ and docs/ stashed the navigation test has 10 failures
+(the new/changed behaviour). Full suite: 716 tests, 0 failures or errors, 213 skipped.
+TelegramChatTail checked against a real Redis cache (note/forget/limit). php -l and
+git diff --check PASS. NOT run: a live Telegram bot (move/delete timing, the
+48h fallback, toast text, how clients scroll when the menu moves), PHP 8.1/8.2 CI,
+Horizon. Remaining risks: sends that are not noted (SendScheduledBackup's document
+to admins, TelegramService::sendMessageWithKeyboard) leave the menu edited in place
+as before; two concurrent updates can still race on the id list (cosmetic).
+No migration. Not merged or deployed.
+
 ## Active handoff - 2026-12-15 - Claude - admin "+" node menu stops opening in the browser test
 
 Owner: CI "Build & Test (PHP 8.2)" fails on main since Codex 3b9af62 (PR #69, its own

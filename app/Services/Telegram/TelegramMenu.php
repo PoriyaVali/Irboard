@@ -14,6 +14,7 @@ class TelegramMenu
     private string $key;
     private string $pinKey;
     private string $api;
+    private string $bot;
     private int $chatId;
     private array $state;
     private bool $stale = false;
@@ -23,6 +24,7 @@ class TelegramMenu
     {
         $this->chatId = (int) $user->telegram_id;
         $this->api = "https://api.telegram.org/bot{$token}/";
+        $this->bot = TelegramChatTail::bot($token);
         $this->key = 'telegram:menu:v1:' . hash('sha256', $token . '|' . $user->id . '|' . $user->telegram_id);
         $this->pinKey = 'telegram:menu-pin:' . hash('sha256', $token . '|' . $this->chatId);
         $this->state = Cache::get($this->key, ['current' => ['name' => 'home', 'args' => []], 'history' => []]);
@@ -150,8 +152,11 @@ class TelegramMenu
             'reply_markup' => json_encode(['inline_keyboard' => $buttons], JSON_UNESCAPED_UNICODE)];
         if ($mode) $data['parse_mode'] = $mode;
         $oldId = $this->state['message_id'] ?? null;
-        $method = $oldId ? 'editMessageText' : 'sendMessage';
-        if ($oldId) $data['message_id'] = $oldId;
+        // Notices, files and the user's own messages push the menu up. Editing it there
+        // looks like no answer at all, so the menu is sent again at the bottom instead.
+        $buried = $oldId && TelegramChatTail::hasNewerThan($this->bot, $this->chatId, (int) $oldId);
+        $method = $oldId && !$buried ? 'editMessageText' : 'sendMessage';
+        if ($method === 'editMessageText') $data['message_id'] = $oldId;
         try {
             $response = Http::timeout(15)->post($this->api . $method, $data);
             $description = (string) $response->json('description');
@@ -164,23 +169,23 @@ class TelegramMenu
             $unchanged = $method === 'editMessageText' && $response->status() === 400
                 && stripos($description, 'message is not modified') !== false;
             $missing = $response->status() === 400 && preg_match("/message (?:to edit not found|can't be edited|can not be edited)|message_id_invalid/i", $description);
+            $gone = $missing && preg_match('/to edit not found|message_id_invalid/i', $description);
             if ($method === 'editMessageText' && $missing) {
                 unset($data['message_id']);
                 $response = Http::timeout(15)->post($this->api . 'sendMessage', $data);
             }
             if ($response->json('ok') || $unchanged) {
-                $newId = $response->json('result.message_id');
-                if ($newId) $this->state['message_id'] = (int) $newId;
+                $newId = (int) $response->json('result.message_id');
+                if ($newId > 0) {
+                    $this->state['message_id'] = $newId;
+                    TelegramChatTail::note($this->bot, $this->chatId, $newId);
+                }
                 Cache::put($this->key, $this->state, self::TTL);
-                if (!empty($this->state['message_id'])) {
-                    $this->pin((int) $this->state['message_id']);
+                $currentId = (int) ($this->state['message_id'] ?? 0);
+                if ($oldId && $currentId && (int) $oldId !== $currentId) {
+                    $this->retire((int) $oldId, (bool) $gone);
                 }
-                if ($oldId && $newId && $oldId !== (int) $newId) {
-                    Http::timeout(8)->post($this->api . 'editMessageReplyMarkup', [
-                        'chat_id' => $this->chatId, 'message_id' => $oldId,
-                        'reply_markup' => json_encode(['inline_keyboard' => []]),
-                    ]);
-                }
+                $this->remember($currentId);
             } else {
                 // Rate limits and transient errors must not create duplicate menu messages.
                 Log::warning('Telegram menu update rejected', ['status' => $response->status()]);
@@ -190,41 +195,50 @@ class TelegramMenu
         }
     }
 
-    private function pin(int $messageId): void
+    /** The replaced menu leaves the chat, or at least loses its buttons and old content. */
+    private function retire(int $messageId, bool $gone): void
     {
+        if ($gone) return;
         try {
-            $pin = Cache::get($this->pinKey, []);
-            if (($pin['message_id'] ?? null) === $messageId && empty($pin['previous_id'])) {
+            $response = Http::timeout(8)->post($this->api . 'deleteMessage', [
+                'chat_id' => $this->chatId, 'message_id' => $messageId,
+            ]);
+            if ($response->json('ok')) {
+                TelegramChatTail::forget($this->bot, $this->chatId, $messageId);
                 return;
             }
-
-            Cache::lock($this->pinKey . ':lock', 15)->get(function () use ($messageId) {
-                $activeId = Cache::get($this->key, [])['message_id'] ?? null;
-                if ($activeId !== $messageId) {
-                    return;
-                }
-                $pin = Cache::get($this->pinKey, []);
-                if (($pin['message_id'] ?? null) !== $messageId) {
-                    $response = Http::timeout(5)->post($this->api . 'pinChatMessage', [
-                        'chat_id' => $this->chatId, 'message_id' => $messageId, 'disable_notification' => true,
-                    ]);
-                    if (!$response->json('ok')) {
-                        return;
-                    }
-                    $pin = ['message_id' => $messageId, 'previous_id' => $pin['message_id'] ?? null];
-                    Cache::forever($this->pinKey, $pin);
-                }
-                if (!empty($pin['previous_id'])) {
-                    $response = Http::timeout(5)->post($this->api . 'unpinChatMessage', [
-                        'chat_id' => $this->chatId, 'message_id' => $pin['previous_id'],
-                    ]);
-                    if ($response->json('ok') || $response->status() === 400) {
-                        Cache::forever($this->pinKey, ['message_id' => $messageId]);
-                    }
-                }
-            });
+            // Telegram deletes only within 48 hours. Older menus are emptied instead.
+            Http::timeout(8)->post($this->api . 'editMessageText', [
+                'chat_id' => $this->chatId, 'message_id' => $messageId,
+                'text' => '⬇️ منوی ربات به پایین گفت‌وگو منتقل شد.',
+                'reply_markup' => json_encode(['inline_keyboard' => []]),
+            ]);
+            // Menus used to be pinned; a pin left on the old menu would lead back to it.
+            Http::timeout(5)->post($this->api . 'unpinChatMessage', [
+                'chat_id' => $this->chatId, 'message_id' => $messageId,
+            ]);
         } catch (\Throwable $e) {
-            Log::warning('Telegram menu pin unavailable', ['exception' => get_class($e)]);
+            Log::warning('Telegram old menu cleanup unavailable', ['exception' => get_class($e)]);
+        }
+    }
+
+    /** The last menu message outlives the 4h history, so the next render can replace it. */
+    private function remember(int $messageId): void
+    {
+        if ($messageId <= 0) return;
+        try {
+            $anchor = Cache::get($this->pinKey, []);
+            if (!empty($anchor['previous_id'])) {
+                // Left by the former pinning: an older menu whose unpin had failed.
+                Http::timeout(5)->post($this->api . 'unpinChatMessage', [
+                    'chat_id' => $this->chatId, 'message_id' => $anchor['previous_id'],
+                ]);
+            }
+            if (($anchor['message_id'] ?? null) !== $messageId || !empty($anchor['previous_id'])) {
+                Cache::forever($this->pinKey, ['message_id' => $messageId]);
+            }
+        } catch (\Throwable $e) {
+            Log::warning('Telegram menu anchor unavailable', ['exception' => get_class($e)]);
         }
     }
 }

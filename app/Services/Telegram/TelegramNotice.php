@@ -53,6 +53,8 @@ class TelegramNotice
             throw new RuntimeException('Telegram notice delivery rejected (HTTP ' . $response->status() . ').');
         }
         if ($chatId > 0 && $messageId > 0) {
+            // The notice is now below the menu; the menu's next render moves under it.
+            TelegramChatTail::note(TelegramChatTail::bot($token), $chatId, $messageId);
             try {
                 Cache::put(self::key(hash('sha256', $token), $chatId, $messageId), true, self::LIFETIME);
             } catch (Throwable $e) {

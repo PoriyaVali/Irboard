@@ -163,7 +163,7 @@ class TelegramOrderService
 
         } catch (\Exception $e) {
             DB::rollback();
-            return ['success' => false, 'message' => 'خطا: ' . $e->getMessage()];
+            return ['success' => false, 'message' => 'خطا: ' . self::reason($e, 'ثبت سفارش فعلاً ممکن نیست؛ کمی بعد دوباره تلاش کنید.')];
         }
     }
 
@@ -216,7 +216,7 @@ class TelegramOrderService
 
         } catch (\Exception $e) {
             DB::rollback();
-            return ['success' => false, 'message' => 'خطا: ' . $e->getMessage()];
+            return ['success' => false, 'message' => 'خطا: ' . self::reason($e, 'ثبت سفارش فعلاً ممکن نیست؛ کمی بعد دوباره تلاش کنید.')];
         }
     }
 
@@ -281,7 +281,7 @@ class TelegramOrderService
             ];
 
         } catch (\Exception $e) {
-            return ['success' => false, 'message' => 'خطا در اتصال به درگاه: ' . $e->getMessage()];
+            return ['success' => false, 'message' => 'خطا در اتصال به درگاه: ' . self::reason($e, 'درگاه پاسخ نداد؛ کمی بعد دوباره تلاش کنید.')];
         }
     }
 
@@ -339,5 +339,18 @@ class TelegramOrderService
             if ($claimed) continue;
             (new OrderService($order))->cancel();
         }
+    }
+
+    /**
+     * The panel's own refusals (abort) are written for the customer. Anything else
+     * (SQL, HTTP client, gateway SDK) can carry internals, so the customer gets [fallback].
+     */
+    private static function reason(\Throwable $e, string $fallback): string
+    {
+        if ($e instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface && $e->getMessage() !== '') {
+            return $e->getMessage();
+        }
+        \Illuminate\Support\Facades\Log::warning('Telegram order step failed', ['exception' => get_class($e)]);
+        return $fallback;
     }
 }
