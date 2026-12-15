@@ -175,6 +175,15 @@ before(async () => {
     const executable = [process.env.CHROME_BIN, '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].filter(Boolean).find(file => fs.existsSync(file));
     assert.ok(executable, 'Chromium is required; set CHROME_BIN');
     profile = fs.mkdtempSync(path.join(os.tmpdir(), 'irboard-mihomo-browser-'));
+    // Saved node forms hold usernames and passwords. Chrome's password manager
+    // then checks them against Google's breach list, and for a fixture password
+    // such as "pass" it opens a tab-modal warning that silently drops every
+    // later click and key press on the page, so the + menu stops opening.
+    fs.mkdirSync(path.join(profile, 'Default'));
+    fs.writeFileSync(path.join(profile, 'Default', 'Preferences'), JSON.stringify({
+        credentials_enable_service: false,
+        profile: { password_manager_enabled: false, password_manager_leak_detection: false }
+    }));
     chrome = spawn(executable, ['--headless=new', '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-component-update', '--disable-extensions', '--disable-sync', '--no-sandbox', '--user-data-dir=' + profile, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
     // Chromium's own output, kept for when it does not start: the runner image
     // is not ours, and a browser that exits or hangs says why only there.
