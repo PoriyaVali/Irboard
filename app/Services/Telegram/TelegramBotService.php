@@ -47,6 +47,11 @@ class TelegramBotService
         $this->restoringMenu = false;
 
         try {
+            $incoming = $update['message'] ?? null;
+            if (isset($incoming['message_id'], $incoming['chat']['id']) && ($incoming['chat']['type'] ?? 'private') === 'private') {
+                // The user's message is below the menu now; the next render moves the menu under it.
+                TelegramChatTail::note(TelegramChatTail::bot($this->token), (int) $incoming['chat']['id'], (int) $incoming['message_id']);
+            }
             if (isset($update['message'])) {
                 $this->handleMessage($update['message']);
             } elseif (isset($update['callback_query'])) {
@@ -429,8 +434,13 @@ class TelegramBotService
         }
 
         if ($this->menu->isStale() && !Str::startsWith($data, ['card_', 'remind_admin_'])) {
-            $this->answerCallback($callback['id'], 'این پیام قدیمی است؛ از منوی فعلی استفاده کنید.');
-            return;
+            if (!$this->isNavigationCallback($data)) {
+                $this->answerCallback($callback['id'], 'این پیام قدیمی است؛ از منوی فعلی استفاده کنید.');
+                return;
+            }
+            // Refusing a plain "open this section" sent the user looking for a menu that may be far up.
+            // The section opens in the current menu, which moves to the bottom if anything is below it.
+            $this->answerCallback($callback['id'], 'منوی ربات پایین گفت‌وگو به‌روز شد.');
         }
         if ($data === 'menu_back' || $data === 'cancel_input') {
             $this->answerCallback($callback['id']);
@@ -615,9 +625,12 @@ class TelegramBotService
             return;
         } elseif (preg_match('/^help_file_(android|ios|windows)_(\d+)$/D', $data, $matches)) {
             $this->sendHelpFile($chatId, $matches[1], (int) $matches[2]);
+            // The file is below the menu now: show the same section again under it.
+            if (!$this->pendingMenu) $this->restoreMenu($chatId, ['name' => 'help_platform', 'args' => ['platform' => $matches[1]]]);
         } elseif (preg_match('/^help_image_(android|ios|windows)$/D', $data, $matches)) {
             $image = BotText::get('help_' . $matches[1] . '_image', '');
             if ($image !== '') $this->sendPhoto($chatId, $image, 'راهنمای اتصال');
+            if (!$this->pendingMenu) $this->restoreMenu($chatId, ['name' => 'help_platform', 'args' => ['platform' => $matches[1]]]);
         } elseif (preg_match('/^help_credentials_(android|ios|windows)$/D', $data, $matches)) {
             if (BotText::get('help_' . $matches[1] . '_send_credentials', '0') === '1') $this->sendCredentials($chatId);
             else $this->sendHelpPlatform($chatId, $matches[1]);
@@ -720,6 +733,14 @@ class TelegramBotService
             '/start', '/menu', '/cancel', '/back', '‹ برگشت', '/account', '/services', '/traffic', '/orders', '/support', '/help', '/wallet',
             '🏠 منوی اصلی', '👤 حساب کاربری', '📦 سرویس‌های من', '🧾 سفارش‌های من', '📞 پشتیبانی', '📚 راهنما', '💰 کیف پول',
         ], true);
+    }
+
+    /** Opens a section and changes nothing; safe from any old message of the bot. */
+    protected function isNavigationCallback(string $data): bool
+    {
+        return in_array($data, ['main_menu', 'nav_services', 'nav_wallet', 'nav_account', 'nav_help', 'nav_affiliate',
+                'plans_list', 'support_menu', 'my_tickets', 'reserved_plans', 'help_android', 'help_ios', 'help_windows'], true)
+            || (bool) preg_match('/^(?:plans_page|orders_page|tickets_page)_\d+$/D', $data);
     }
 
     protected function isReadOnlyCallback(string $data): bool
@@ -1034,6 +1055,7 @@ class TelegramBotService
                 $response = Http::timeout(15)->post($this->apiUrl . 'sendMessage', $data);
             }
             if (!$response->json('ok')) Log::warning('Telegram sendMessage rejected', ['status' => $response->status(), 'error_code' => $response->json('error_code')]);
+            else $this->noteSent($chatId, $response);
         } catch (\Throwable $e) {
             Log::warning('Telegram sendMessage unavailable', ['exception' => get_class($e)]);
         }
@@ -1049,11 +1071,21 @@ class TelegramBotService
                 'chat_id' => $chatId,
                 'message_id' => $messageId
             ]);
-            if (!$response->json('ok')) {
+            if ($response->json('ok')) {
+                TelegramChatTail::forget(TelegramChatTail::bot($this->token), $chatId, $messageId);
+            } else {
                 Log::warning('Telegram message deletion rejected', ['status' => $response->status()]);
             }
         } catch (\Throwable $e) {
             Log::warning('Telegram message deletion unavailable', ['exception' => get_class($e)]);
+        }
+    }
+
+    /** A message the bot sent to a private chat, so the menu above it can move down. */
+    protected function noteSent(int $chatId, $response): void
+    {
+        if ($response->json('ok') === true) {
+            TelegramChatTail::note(TelegramChatTail::bot($this->token), $chatId, (int) $response->json('result.message_id'));
         }
     }
 
@@ -1335,6 +1367,7 @@ class TelegramBotService
         try {
             $resp = Http::timeout(30)->post($this->apiUrl . 'sendDocument', $data);
             if ($resp->json('ok') === true) {
+                $this->noteSent($chatId, $resp);
                 return true;
             }
             // 400 = Telegram does not know this id (any more). Anything else -
@@ -1425,6 +1458,7 @@ class TelegramBotService
         try {
             $resp = Http::post($this->apiUrl . 'sendPhoto', $data);
             Log::info('sendPhoto', ['status' => $resp->status(), 'ok' => $resp->json('ok')]);
+            $this->noteSent($chatId, $resp);
         } catch (\Throwable $e) {
             Log::error('sendPhoto error', ['msg' => $e->getMessage()]);
             $this->sendMessage($chatId, $caption, null, $inlineKeyboard);
@@ -1438,6 +1472,7 @@ class TelegramBotService
         try {
             $resp = Http::post($this->apiUrl . 'sendDocument', $data);
             Log::info('sendDocument(url)', ['status' => $resp->status(), 'ok' => $resp->json('ok')]);
+            $this->noteSent($chatId, $resp);
         } catch (\Throwable $e) {
             Log::error('sendDocument error', ['msg' => $e->getMessage()]);
         }
@@ -1457,6 +1492,7 @@ class TelegramBotService
                 ->post($this->apiUrl . 'sendDocument', $payload);
             Log::info('sendDocumentFile', ['file' => basename($path), 'size' => @filesize($path), 'status' => $resp->status(), 'ok' => $resp->json('ok')]);
             if ($resp->json('ok') === true) {
+                $this->noteSent($chatId, $resp);
                 $fileId = $resp->json('result.document.file_id');
                 return is_string($fileId) ? $fileId : '';
             }
@@ -1553,8 +1589,13 @@ class TelegramBotService
                 $this->sendMessage($chatId, '✅ هدیه شما اعمال شد. وضعیت بسته را در اشتراک و سفارش‌ها مشاهده کنید.');
                 return;
             }
-        } catch (\Throwable $e) {
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
             $this->sendMessage($chatId, '❌ ' . $e->getMessage());
+            return;
+        } catch (\Throwable $e) {
+            // Database or other internal errors are not for the customer's chat.
+            Log::warning('Telegram gift redemption failed', ['exception' => get_class($e)]);
+            $this->sendMessage($chatId, '❌ فعال‌سازی هدیه فعلاً ممکن نیست؛ کمی بعد دوباره تلاش کنید.');
             return;
         }
         // One transaction, user then card read under a lock (the same order as

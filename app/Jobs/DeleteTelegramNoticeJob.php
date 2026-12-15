@@ -2,6 +2,7 @@
 
 namespace App\Jobs;
 
+use App\Services\Telegram\TelegramChatTail;
 use App\Services\Telegram\TelegramNotice;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -52,6 +53,10 @@ class DeleteTelegramNoticeJob implements ShouldQueue
         }
         if (!$response->json('ok')) {
             Log::warning('Telegram notice deletion rejected', ['status' => $response->status()]);
+        }
+        // Deleted (or already gone): it no longer pushes the menu up from below.
+        if ($response->json('ok') || stripos((string) $response->json('description'), 'not found') !== false) {
+            TelegramChatTail::forget($this->bot, $this->chatId, $this->messageId);
         }
         Cache::forget($key);
         Cache::forget($key . ':queued');

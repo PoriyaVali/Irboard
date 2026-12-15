@@ -144,7 +144,10 @@ class BotFileCache
                     'chat_id' => $chatId,
                     'text' => $text,
                 ]);
-                $delivered = $delivered || $resp->json('ok') === true;
+                if ($resp->json('ok') === true) {
+                    TelegramChatTail::note(TelegramChatTail::bot($token), (int) $chatId, (int) $resp->json('result.message_id'));
+                    $delivered = true;
+                }
             } catch (\Throwable $e) {
                 Log::warning('bot file request to admin failed', ['msg' => $e->getMessage()]);
             }
