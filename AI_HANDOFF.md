@@ -59,6 +59,47 @@ to admins, TelegramService::sendMessageWithKeyboard) leave the menu edited in pl
 as before; two concurrent updates can still race on the id list (cosmetic).
 No migration. Not merged or deployed.
 
+## Active handoff - 2026-12-15 - Claude - admin "+" node menu stops opening in the browser test
+
+Owner: CI "Build & Test (PHP 8.2)" fails on main since Codex 3b9af62 (PR #69, its own
+CI failed the same way) in tests/AdminMihomoNodesBrowserTest.cjs, test "all seven
+gateway drafts ...": after two or three saved gateway nodes the "+" add-node menu no
+longer opens. Branch claude/fix-add-node-menu on main 4e1c00a. Codex's forms and the
+test's checks are unchanged; this does not claim that work.
+
+Cause (not in the admin bundle): the test's own Chrome profile. Saving a form with a
+username and a password ("pass", "secret") counts as a login for Chrome's password
+manager, which then checks the pair against Google's breach list
+(passwordsleakcheck-pa.googleapis.com, seen in Chrome's verbose log) and, for such a
+well-known password, opens a tab-modal "change your password" warning. That browser
+dialog is not in the page: Runtime.evaluate, requestAnimationFrame and the DOM keep
+working, but every later CDP mouse/key/wheel event is dropped before it reaches the
+page (not even a window capture listener sees it; a new tab still gets input). The
+test's CDP click on "+" then does nothing. Where it stops depended on how fast the
+breach answer came back (after gostrelay, ssh or openvpn).
+
+Files (Claude):
+- tests/AdminMihomoNodesBrowserTest.cjs: before Chrome starts, write
+  Default/Preferences with credentials_enable_service false and
+  profile.password_manager_enabled / password_manager_leak_detection false.
+  No test, assertion or timeout changed; clicks still go through CDP input.
+
+Validation (Playwright's Chromium 1243 at /opt/pw-browsers, headless=new):
+- before: the test failed the same way as CI (menu never opened); with the change the
+  breach-check request is gone from Chrome's log.
+- node --test tests/AdminMihomoNodesBrowserTest.cjs: 34/34 passed, twice.
+- The rest of the CI step: the five admin patch --check scripts, node --check of
+  both bundles and scripts, AdminTailoredPricingBrowserTest 23/23,
+  AdminNodePortsTest 16/16, patch_admin_mihomo_nodes / native_node_help --check,
+  AdminPriceInputTest 11/11.
+Not run: GitHub's google-chrome on the runner (CI on the PR is the check).
+
+Remaining risk / follow-up (not changed here): a real admin using Chrome gets the same
+"save password?" prompt and breach check for node credentials, and a saved panel
+login may be offered for node username/password fields. The inputs already set
+autocomplete="off", which Chrome ignores for password fields. If wanted, a separate
+change can keep node secrets out of the browser's password manager.
+
 ## Active handoff - 2026-12-04 - Claude - payment proxy that needs no hand setup and reports itself
 
 Owner: make the proxy never break and stay hidden, and sync the proxy secret
