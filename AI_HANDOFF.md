@@ -1,6 +1,67 @@
 # AI work log and handoff
 
-## Active handoff - 2026-12-15 - Claude - node reports and subscriptions with fewer queries and Redis round trips
+## Active handoff - 2026-12-16 - Claude - scheduled work: fewer jobs, scans and outside calls
+
+Owner: continue "lowest resource use, fastest processing" after PR #72 (merged as
+9887efe). Branch claude/perf-scheduler on main 9887efe. Measured on the same local
+MariaDB 10.11 + Redis (20,000 users, 200,000 orders, 20,000 tickets, 50,000 card
+payments, 36 nodes), best of 5:
+
+| scheduled work | before | after |
+| --- | --- | --- |
+| check:order (every minute) | 124 ms, full order scan, 300 jobs queued that did nothing | 3 ms, only orders the job acts on |
+| check:commission (every 15 min) | 143 ms, UPDATE scanned and locked every order | 1.5 ms, ~126 index rows |
+| stat:devices (every 5 min) | 320 ms | 152 ms |
+| mirror:build (hourly), 300 accounts | 29.7 s, 36,922 queries, plus one Telegram getMe per account | 4.6 s, 4,253 queries, getMe once |
+| system:fix-logs-permissions (every minute) | 2 sudo processes (+ auth log lines) every run | sudo only when a file is off |
+| bot: account lookup per update (20k users) | 3.7 ms full scan | 0.5 ms (index) |
+
+Every php artisan boot is ~110 ms here (no CLI opcache), seven per minute; not changed.
+
+Files (Claude):
+- app/Console/Commands/CheckOrder.php, app/Jobs/OrderHandleJob.php: queue only status 1
+  and status 0 older than OrderHandleJob::CANCEL_UNPAID_AFTER (the job's own 2 h, now a
+  constant), trade_no only; the job still checks both. A cancel is at most one minute later.
+- database/install.sql, database/update.sql: v2_order idx_status_created (status,
+  created_at) and idx_commission (commission_status, status, invite_user_id); v2_user
+  idx_telegram_id and idx_invite_user. Re-applying gives "Duplicate key name", which
+  v2board:update counts as already applied (checked with its splitter and on MariaDB:
+  install.sql + update.sql, and update.sql alone, both end with the four indexes).
+- app/Console/Commands/FixLogsPermissionsCommand.php: needsFixing() lstat()s the tree
+  first; anything unsure (no posix, no www user, unreadable) runs sudo as before.
+- app/Console/Commands/SampleUserDevices.php: ids as rows (toBase), no User models.
+- app/Console/Commands/MirrorBuild.php: knowledge list, plan list and bot info rendered
+  once per build (sharedExtras(); none reads the user) and the build runs inside
+  ServerService::snapshot(). Payload keys and order unchanged.
+- app/Services/ServerService.php: snapshot(): node tables, protocol tables, heartbeats
+  and user groups read once and re-read when 60 s old; getAvailableServers keeps the
+  last account's list (mirror asks four times per account). Outside snapshot() nothing
+  changes: requests read live rows as before.
+- app/Http/Controllers/V1/User/TelegramController.php: bot username cached 1 h per token
+  (botUsername()); a failed getMe is not cached and fails as before.
+- tests/Feature/ScheduledWorkTest.php (new, 6 tests).
+
+Validation:
+- mirror:build payloads for 300 accounts byte-identical between origin/main (worktree)
+  and this branch (vless/vmess/trojan/hysteria/socks5, a relay, heartbeats, a notice;
+  Telegram unreachable in both, so telegramBot absent in both - the cached path is in
+  ScheduledWorkTest).
+- subscribe and node user list: same queries and bytes as main, time within noise.
+- New tests fail on the old code (check:order queue list, mirror count 4 vs 1, snapshot
+  reads 3 vs 1) and pass now.
+- vendor/bin/phpunit --fail-on-warning --fail-on-risky: 729 tests OK (214 skipped);
+  IRBOARD_NODE_SIMULATION=1 with local Redis: 214 OK.
+Not run: production MySQL 8, webman, a real Telegram getMe, sudo/www on a real server.
+
+Remaining risk / not changed:
+- In a mirror build, serverFetch and the three files share one random pick for a node
+  with a port range (before, each picked its own); heartbeats up to 60 s old.
+- The new indexes are built by v2board:update on existing panels (online DDL; seconds
+  for a large v2_order).
+- Left alone: per-command Laravel boot (~110 ms x 7 a minute), routes with closures
+  (no route:cache), Guest\TelegramController (not routed) logs whole messages.
+
+## Handoff - 2026-12-15 - Claude - node reports and subscriptions with fewer queries and Redis round trips
 
 Owner: lowest resource use with the fastest processing. Branch claude/perf-hot-paths on
 main 8162da5. Measured first on a local MariaDB 10.11 + Redis with 20,000 users, 30

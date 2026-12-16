@@ -44,8 +44,11 @@ class SampleUserDevices extends Command
         // not worth holding in memory all at once, and Cache::many wants
         // batches anyway.
         $seen = 0;
+        // Plain rows: only the id is read, and a User model per account
+        // was most of this command's time.
         User::whereNotNull('plan_id')
             ->select('id')
+            ->toBase()
             ->chunkById(500, function ($users) use ($now, $day, &$seen) {
                 $keys = [];
                 $idOf = [];

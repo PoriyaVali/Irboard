@@ -12,6 +12,7 @@ use App\Http\Controllers\V1\User\TelegramController;
 use App\Http\Controllers\V1\User\UserController;
 use App\Models\User;
 use App\Services\AuthService;
+use App\Services\ServerService;
 use Illuminate\Console\Command;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -73,6 +74,13 @@ class MirrorBuild extends Command
         'content-disposition',
     ];
 
+    /** Optional extras that are the same for every account: see sharedExtras(). */
+    private const SHARED_EXTRAS = [
+        'knowledge' => [KnowledgeController::class, 'fetch'],
+        'plan' => [PlanController::class, 'fetch'],
+        'telegramBot' => [TelegramController::class, 'getBotInfo'],
+    ];
+
     public function handle()
     {
         $flags = (array) config('mirror.flags', []);
@@ -107,47 +115,57 @@ class MirrorBuild extends Command
          */
         $comm = $this->body((new CommController())->config());
 
-        $this->eligible()->chunkById(100, function ($users) use (
-            $flags, $comm, $now, $limit, &$built, &$unchanged, &$failed
+        // The same reasoning for three of the optional extras: rendered once
+        // here, stored for every account. See sharedExtras().
+        $shared = $this->sharedExtras();
+
+        // Node tables and heartbeats are read once a minute for the whole
+        // build, not four times per account: see ServerService::$snapshot.
+        ServerService::snapshot(function () use (
+            $flags, $comm, $shared, $now, $limit, &$built, &$unchanged, &$failed
         ) {
-            foreach ($users as $user) {
-                if ($limit > 0 && ($built + $unchanged) >= $limit) {
-                    return false;
+            $this->eligible()->chunkById(100, function ($users) use (
+                $flags, $comm, $shared, $now, $limit, &$built, &$unchanged, &$failed
+            ) {
+                foreach ($users as $user) {
+                    if ($limit > 0 && ($built + $unchanged) >= $limit) {
+                        return false;
+                    }
+                    try {
+                        $payload = $this->payloadFor($user, $flags, $comm, $shared);
+                    } catch (\Throwable $e) {
+                        // One account that cannot be rendered must not cost the
+                        // other 335 theirs. Its previous row stays exactly where it
+                        // is - stale is worth more than absent to someone who is
+                        // offline right now.
+                        $failed++;
+                        $this->warn("  user {$user->id}: " . substr($e->getMessage(), 0, 120));
+                        continue;
+                    }
+
+                    $json = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                    $hash = hash('sha256', $json);
+
+                    $existing = DB::table('v2_mirror_export')
+                        ->where('user_id', $user->id)
+                        ->value('payload_hash');
+
+                    if ($existing === $hash) {
+                        // Nothing about this account moved. Skipping the write
+                        // keeps built_at meaning "when this content was last
+                        // confirmed correct" rather than "when the command last
+                        // ran", and keeps a mostly idle table out of the binlog.
+                        $unchanged++;
+                        continue;
+                    }
+
+                    DB::table('v2_mirror_export')->updateOrInsert(
+                        ['user_id' => $user->id],
+                        ['payload' => $json, 'payload_hash' => $hash, 'built_at' => $now]
+                    );
+                    $built++;
                 }
-                try {
-                    $payload = $this->payloadFor($user, $flags, $comm);
-                } catch (\Throwable $e) {
-                    // One account that cannot be rendered must not cost the
-                    // other 335 theirs. Its previous row stays exactly where it
-                    // is - stale is worth more than absent to someone who is
-                    // offline right now.
-                    $failed++;
-                    $this->warn("  user {$user->id}: " . substr($e->getMessage(), 0, 120));
-                    continue;
-                }
-
-                $json = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-                $hash = hash('sha256', $json);
-
-                $existing = DB::table('v2_mirror_export')
-                    ->where('user_id', $user->id)
-                    ->value('payload_hash');
-
-                if ($existing === $hash) {
-                    // Nothing about this account moved. Skipping the write
-                    // keeps built_at meaning "when this content was last
-                    // confirmed correct" rather than "when the command last
-                    // ran", and keeps a mostly idle table out of the binlog.
-                    $unchanged++;
-                    continue;
-                }
-
-                DB::table('v2_mirror_export')->updateOrInsert(
-                    ['user_id' => $user->id],
-                    ['payload' => $json, 'payload_hash' => $hash, 'built_at' => $now]
-                );
-                $built++;
-            }
+            });
         });
 
         // Accounts that expired or were banned since the last build. Their rows
@@ -190,9 +208,38 @@ class MirrorBuild extends Command
     }
 
     /**
+     * The optional extras whose answer does not depend on the account.
+     *
+     * The knowledge list and the plan list read no user (the list path of
+     * both controllers never touches the user on the request), and the bot's
+     * username is whatever Telegram says for the panel's token. Rendered per
+     * account, the bot info was one HTTPS call to Telegram for every account
+     * every hour - most of the build's time - and the plan list a count over
+     * the whole user table for every account. An extra that fails here is left
+     * out for every account, as it was for each account it failed for.
+     *
+     * @return array<string, string|null> body by payload key, null when it failed
+     */
+    private function sharedExtras(): array
+    {
+        $anyone = ['id' => 0, 'email' => null, 'is_admin' => 0, 'is_staff' => 0];
+        $shared = [];
+        foreach (self::SHARED_EXTRAS as $key => [$class, $method]) {
+            try {
+                $shared[$key] = $this->body(
+                    (new $class())->$method($this->request('/api/v1/user/' . $key, [], $anyone))
+                );
+            } catch (\Throwable $e) {
+                $shared[$key] = null;
+            }
+        }
+        return $shared;
+    }
+
+    /**
      * @return array<string, mixed>
      */
-    private function payloadFor(User $user, array $flags, string $comm): array
+    private function payloadFor(User $user, array $flags, string $comm, array $shared = []): array
     {
         $payload = [
             'user_id' => $user->id,
@@ -262,6 +309,12 @@ class MirrorBuild extends Command
             // Reserved plans, for the badge the app shows.
             'reserved' => [UserController::class, 'getReservedPlans'],
         ] as $key => [$class, $method]) {
+            if (array_key_exists($key, $shared)) {
+                if ($shared[$key] !== null) {
+                    $payload[$key] = $shared[$key];
+                }
+                continue;
+            }
             try {
                 $payload[$key] = $this->body(
                     (new $class())->$method($this->request('/api/v1/user/' . $key, [], $auth))

@@ -15,6 +15,9 @@ class OrderHandleJob implements ShouldQueue
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
     protected $tradeNo;
 
+    /** An unpaid order is cancelled once it is this old (seconds). check:order uses it too. */
+    public const CANCEL_UNPAID_AFTER = 3600 * 2;
+
     public $tries = 3;
     public $timeout = 60;
     /**
@@ -43,7 +46,7 @@ class OrderHandleJob implements ShouldQueue
         $orderService = new OrderService($order);
         switch ($order->status) {
             case 0:
-                if ($order->created_at <= (time() - 3600 * 2)) {
+                if ($order->created_at <= (time() - self::CANCEL_UNPAID_AFTER)) {
                     $orderService->cancel();
                 }
                 break;

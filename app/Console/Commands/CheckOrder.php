@@ -39,12 +39,24 @@ class CheckOrder extends Command
      */
     public function handle()
     {
-        ini_set('memory_limit', -1);
-        $orders = Order::whereIn('status', [0, 1])
+        // Only the orders the job acts on: a paid one waiting to be opened,
+        // and an unpaid one old enough to be cancelled. Every unpaid order
+        // used to get a job each minute, which loaded it and left it alone
+        // until it was two hours old - a few hundred jobs a minute on a busy
+        // panel, and a scan of the whole order table to find them. The job
+        // still checks both conditions itself.
+        $cancelBefore = time() - OrderHandleJob::CANCEL_UNPAID_AFTER;
+        $tradeNos = Order::where(function ($query) use ($cancelBefore) {
+            $query->where('status', 1)
+                ->orWhere(function ($unpaid) use ($cancelBefore) {
+                    $unpaid->where('status', 0)->where('created_at', '<=', $cancelBefore);
+                });
+        })
             ->orderBy('created_at', 'ASC')
-            ->get();
-        foreach ($orders as $order) {
-            OrderHandleJob::dispatch($order->trade_no);
+            ->toBase()
+            ->pluck('trade_no');
+        foreach ($tradeNos as $tradeNo) {
+            OrderHandleJob::dispatch($tradeNo);
         }
     }
 }
