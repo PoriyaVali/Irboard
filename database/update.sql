@@ -1791,3 +1791,17 @@ ALTER TABLE `v2_server_tailscale` ADD COLUMN `gateway_host` varchar(253) DEFAULT
 ALTER TABLE `v2_server_zerotier` ADD COLUMN `gateway_host` varchar(253) DEFAULT NULL;
 
 ALTER TABLE `v2_server_easytier` ADD COLUMN `gateway_host` varchar(253) DEFAULT NULL;
+
+-- check:order every minute and check:commission every 15 minutes read the
+-- order table by these columns. Without an index each run scanned (and the
+-- commission UPDATE locked) every order ever made.
+ALTER TABLE `v2_order` ADD KEY `idx_status_created` (`status`,`created_at`);
+
+ALTER TABLE `v2_order` ADD KEY `idx_commission` (`commission_status`,`status`,`invite_user_id`);
+
+-- The bot finds the account behind every update it receives by telegram_id,
+-- and the invite counts (bot, reseller and staff pages) go by invite_user_id.
+-- Both scanned the whole user table.
+ALTER TABLE `v2_user` ADD KEY `idx_telegram_id` (`telegram_id`);
+
+ALTER TABLE `v2_user` ADD KEY `idx_invite_user` (`invite_user_id`);

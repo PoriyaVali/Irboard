@@ -343,7 +343,9 @@ CREATE TABLE `v2_order` (
   UNIQUE KEY `trade_no` (`trade_no`),
   UNIQUE KEY `gift_coupon_id` (`gift_coupon_id`),
   KEY `idx_user` (`user_id`),
-  KEY `idx_user_status` (`user_id`,`status`)
+  KEY `idx_user_status` (`user_id`,`status`),
+  KEY `idx_status_created` (`status`,`created_at`),
+  KEY `idx_commission` (`commission_status`,`status`,`invite_user_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8;
 
 DROP TABLE IF EXISTS `v2_product`;
@@ -1681,7 +1683,9 @@ CREATE TABLE `v2_user` (
   UNIQUE KEY `google_id` (`google_id`),
   UNIQUE KEY `v2_user_bot_ref_code_unique` (`bot_ref_code`),
   KEY `idx_phone` (`phone`),
-  KEY `idx_sms_reminders` (`phone_verified`,`remind_traffic`,`remind_expire`)
+  KEY `idx_sms_reminders` (`phone_verified`,`remind_traffic`,`remind_expire`),
+  KEY `idx_telegram_id` (`telegram_id`),
+  KEY `idx_invite_user` (`invite_user_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8;
 
 DROP TABLE IF EXISTS `v2_user_banned_backup`;
