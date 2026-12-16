@@ -1,5 +1,67 @@
 # AI work log and handoff
 
+## Active handoff - 2026-12-15 - Claude - node reports and subscriptions with fewer queries and Redis round trips
+
+Owner: lowest resource use with the fastest processing. Branch claude/perf-hot-paths on
+main 8162da5. Measured first on a local MariaDB 10.11 + Redis with 20,000 users, 30
+classic nodes and every protocol table (install.sql), through Laravel's HTTP kernel;
+changed only what the numbers showed. Best of 5 runs:
+
+| path (each node calls it every minute) | before | after |
+| --- | --- | --- |
+| push, 1500 users (jobs synchronous) | 759 ms, 3004 queries | 138 ms, 6 queries |
+| alive, 1500 users | 268 ms, ~6000 Redis round trips | 14-16 ms, 4 round trips |
+| alivelist rebuild (after every alive) | 126 ms | 28 ms |
+| user list, node with ~6000 users | 47 ms | 20-21 ms |
+| subscribe (any client) | 42 queries, ~22 ms | 27 queries, ~16 ms |
+
+Files (Claude):
+- app/Jobs/StatUserJob.php: one INSERT ... ON DUPLICATE KEY UPDATE u = u + values(u)
+  (SQLite: excluded.u) per 500 users, rows sorted by user id, instead of a SELECT and an
+  UPDATE per user. Also fixes a lost update: the UPDATE wrote back a total read before
+  the transaction, and the old retry loop re-added rows it had already queued.
+  addToStored() spells the expression per driver. Unique key (server_rate, user_id,
+  record_at) is in install.sql.
+- app/Http/Controllers/V1/Server/UniProxyController.php:
+  - alive: mergeAliveReport() (the old per-user logic, unchanged) and
+    storeAliveReports(): with a phpredis RedisStore, each user's lock is taken with SET NX
+    EX 30 in one pipeline (same key and owner check as Cache::lock, so b24a10f's per-user
+    exclusion holds), records read with one MGET, written with SETEX and the locks
+    released with Laravel's releaseLock script in two more pipelines. Users whose lock
+    is held, and every user when the cache is not phpredis, go through the old
+    one-by-one locked path (3 s wait, then 503 as before).
+  - alivelist: ids without User models (getDeviceLimitedUsers(true), toBase pluck:
+    Eloquent pluck('id') built a model per row because of the key cast).
+  - user: rows without models (getAvailableUsers($groups, true)).
+- app/Services/ServerService.php: getAvailableUsers(..., bool $rows); tableExists()
+  remembers, per DB connection (WeakMap), tables found to exist; a missing one is asked
+  again. Used for the protocol tables in subscriptions, getAllServers and getServer.
+- app/Services/UserService.php: getDeviceLimitedUsers(bool $idsOnly = false).
+- tests: StatUserJobTest (new: sums per user and rate, 1200 users = 3 INSERTs and no
+  SELECT, MySQL/SQLite spelling), NodeHotPathTest (new: schema asked once per table,
+  model-free user list equals the model one, ids list),
+  NodeLifecycleSimulationTest::testABatchedAliveReportHonoursEachUsersLockAndReleasesIt
+  (real Redis; fails when the batch path is disabled).
+
+Validation:
+- Byte-for-byte: node user lists (JSON and msgpack, 3 vless + vmess), config,
+  alivelist, the stored alive record, v2_stat_user/v2_stat_server after three pushes,
+  user u/d after traffic:update, and subscriptions for clash.meta, sing-box, v2rayng,
+  hiddify, shadowrocket and no flag: identical between origin/main (separate worktree,
+  checked to load its own classes) and this branch on the same seeded MariaDB.
+- StatUserJob sums checked on MariaDB (two rates, 1200 users, '1.50' and 1.5 one row).
+- vendor/bin/phpunit --fail-on-warning --fail-on-risky: 723 tests, OK (214 skipped are
+  the Redis simulation); IRBOARD_NODE_SIMULATION=1 with local Redis: 214 OK.
+Not run: production MySQL 8 (VALUES() in ON DUPLICATE KEY is deprecated there but works,
+and Laravel's own upsert uses it), a remote Redis (there the alive saving is larger), webman.
+
+Remaining risk / not changed:
+- A protocol table dropped while a worker runs would error until restart (updates only add).
+- storeAliveReports depends on Laravel 8's RedisStore lock naming; other stores fall back.
+- Seen but left: check:order loads every pending order each minute and queues a job per
+  order; system:fix-logs-permissions runs chown -R and chmod -R every minute; each
+  scheduled command boots Laravel in its own process.
+
 ## Active handoff - 2026-12-15 - Claude - Telegram menu stays at the bottom of the chat
 
 Owner: messages that arrive after the editable menu (and are not deleted) push it up

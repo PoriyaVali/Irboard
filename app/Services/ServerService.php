@@ -24,6 +24,7 @@ use App\Services\AddonBillingService;
 use App\Utils\CacheKey;
 use App\Utils\Helper;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 class ServerService
@@ -414,7 +415,7 @@ class ServerService
         $servers = [];
         foreach (ProtocolRegistry::types() as $type) {
             $model = ProtocolRegistry::model($type);
-            if (!Schema::hasTable(ProtocolRegistry::table($type))) continue;
+            if (!self::tableExists(ProtocolRegistry::table($type))) continue;
             $rows = $model::orderBy('sort')->orderBy('id')->get()->keyBy('id')->toArray();
             foreach ($rows as $row) {
                 if (!$row['show'] || !$this->groupCanReach($groups, $row['group_id'])) continue;
@@ -532,7 +533,11 @@ class ServerService
         return array_values(array_unique(array_map('strval', $groups)));
     }
 
-    public function getAvailableUsers($groupId)
+    /**
+     * @param bool $rows plain rows instead of User models: what the node API
+     *                   sends, without building a model per account
+     */
+    public function getAvailableUsers($groupId, bool $rows = false)
     {
         // Which of this node's groups are, right now, priced tiers. A grant is
         // free unless its group is on this list - mirrors activeGrants() so the
@@ -540,7 +545,7 @@ class ServerService
         // flag instead would drop a user from a node the moment the admin turned
         // that tier's sale off, even though the subscription still offered it.
         $pricedIds = array_keys(AddonBillingService::paidGroups());
-        return User::where(function ($query) use ($groupId, $pricedIds) {
+        $query = User::where(function ($query) use ($groupId, $pricedIds) {
                 // Reachable either through the plan's group or through one an
                 // admin granted. This OR *must* stay wrapped in its own closure:
                 // at the top level it would break the AND-chain below, and every
@@ -587,8 +592,8 @@ class ServerService
                 'uuid',
                 'speed_limit',
                 'device_limit'
-            ])
-            ->get();
+            ]);
+        return $rows ? $query->toBase()->get() : $query->get();
     }
 
     public function log(int $userId, int $serverId, int $u, int $d, float $rate, string $method)
@@ -755,7 +760,7 @@ class ServerService
     {
         $servers = [];
         foreach (ProtocolRegistry::types() as $type) {
-            if (!Schema::hasTable(ProtocolRegistry::table($type))) continue;
+            if (!self::tableExists(ProtocolRegistry::table($type))) continue;
             $model = ProtocolRegistry::model($type);
             $nodes = $model::orderBy('sort')->orderBy('id')->get()->keyBy('id')->toArray();
             foreach ($nodes as $row) {
@@ -836,11 +841,33 @@ class ServerService
         return $routes;
     }
 
+    /**
+     * Tables this database connection was seen to have. Every subscription
+     * and every node request asked the database for each protocol's table,
+     * fifteen information_schema queries for one subscription. An update
+     * adds tables and never drops them, so a table found once is not asked
+     * about again; a missing one is, until it appears.
+     */
+    private static function tableExists(string $table): bool
+    {
+        $connection = DB::connection();
+        self::$tables = self::$tables ?? new \WeakMap();
+        $known = self::$tables[$connection] ?? [];
+        if (isset($known[$table])) return true;
+        if (!Schema::hasTable($table)) return false;
+        $known[$table] = true;
+        self::$tables[$connection] = $known;
+        return true;
+    }
+
+    /** @var \WeakMap|null connection => [table => true] */
+    private static $tables;
+
     public function getServer($serverId, $serverType)
     {
         if (ProtocolRegistry::has($serverType)) {
             $model = ProtocolRegistry::model($serverType);
-            return Schema::hasTable(ProtocolRegistry::table($serverType)) ? $model::find($serverId) : false;
+            return self::tableExists(ProtocolRegistry::table($serverType)) ? $model::find($serverId) : false;
         }
         switch ($serverType) {
             case 'v2node':

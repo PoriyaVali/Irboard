@@ -197,17 +197,16 @@ class UserService
             ->get();
     }
 
-    public function getDeviceLimitedUsers()
+    public function getDeviceLimitedUsers(bool $idsOnly = false)
     {
-        return User::whereRaw('u + d < transfer_enable')
+        $query = User::whereRaw('u + d < transfer_enable')
             ->where(function ($query) {
                 $query->where('expired_at', '>=', time())
                 ->orWhereNull('expired_at');
             })
             ->where('banned', 0)
-            ->where('device_limit','>', 0)
-            ->select('id')
-            ->get();
+            ->where('device_limit','>', 0);
+        return $idsOnly ? $query->toBase()->pluck('id')->all() : $query->select('id')->get();
     }
 
     public function getUnAvailbaleUsers()
