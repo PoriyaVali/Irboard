@@ -6,6 +6,7 @@ use Illuminate\Console\Command;
 use Illuminate\Encryption\Encrypter;
 use App\Models\User;
 use App\Utils\Helper;
+use App\Utils\SqlScript;
 use Illuminate\Support\Facades\DB;
 
 class V2boardInstall extends Command
@@ -90,27 +91,36 @@ class V2boardInstall extends Command
             if (!$file) {
                 abort(500, 'database/install.sql not found.');
             }
-            $sql = str_replace("\n", "", $file);
-            $sql = preg_split("/;/", $sql);
-            if (!is_array($sql)) {
-                abort(500, 'install.sql has an invalid format.');
-            }
+            // Split on statement boundaries only (App\Utils\SqlScript). The old
+            // split on every ";" after joining all lines cut CREATE TABLE
+            // statements whose column comments contain ";" and let a "--"
+            // comment hide the statement after it, and the errors were
+            // swallowed: a fresh install finished without v2_product,
+            // v2_user_network, v2_stat_user_device and v2_mirror_export.
+            $sql = SqlScript::statements($file);
             $this->info('Importing the database, please wait...');
+            $problems = [];
             foreach ($sql as $item) {
-                $item = trim($item);
-                // preg_split leaves an empty tail after the final ';'. An empty query
-                // makes PDO::prepare() throw a ValueError, which on PHP 8 is an Error
-                // and NOT an \Exception — it escaped the catch below and crashed the
-                // whole installer, so a fresh install could never finish.
-                if ($item === '') {
-                    continue;
-                }
                 try {
+                    // \Throwable: on PHP 8 an invalid query can raise an Error.
                     DB::select(DB::raw($item));
                 } catch (\Throwable $e) {
+                    // The driver's own message: Laravel's repeats the whole statement.
+                    $why = $e->getPrevious() ? $e->getPrevious()->getMessage() : $e->getMessage();
+                    $problems[] = substr(preg_replace('/\s+/', ' ', $item), 0, 110) . ' -- ' . $why;
                 }
             }
-            $this->info('Database import complete.');
+            if ($problems) {
+                // A fresh database must take every statement. Stop before the
+                // admin account exists, so a half-built schema is not mistaken
+                // for a working panel.
+                foreach ($problems as $p) {
+                    $this->error('  ' . $p);
+                }
+                abort(500, count($problems) . ' statement(s) of database/install.sql failed (listed above). '
+                    . 'Fix the cause, empty the database, delete .env and run the installer again.');
+            }
+            $this->info('Database import complete (' . count($sql) . ' statements).');
             $email = '';
             while (!$email) {
                 $email = $this->ask('Admin email');
@@ -146,8 +156,11 @@ class V2boardInstall extends Command
 
             $site = $domain ? ('https://' . $domain) : 'http(s)://<your-domain>';
             $this->info("Open the admin panel at: {$site}/{$securePath}  (you can change the password in the user center).");
+            return 0;
         } catch (\Exception $e) {
             $this->error($e->getMessage());
+            // Non-zero, so init.sh's "|| die" and CI see a failed install.
+            return 1;
         }
     }
 
