@@ -195,6 +195,7 @@ CREATE TABLE `v2_coupon` (
   `limit_use_with_user` int(11) DEFAULT NULL,
   `limit_plan_ids` varchar(255) DEFAULT NULL,
   `limit_period` varchar(255) DEFAULT NULL,
+  `owner_user_id` int(11) DEFAULT NULL COMMENT 'Only this account may use it (a loyalty reward)',
   `started_at` int(11) NOT NULL,
   `ended_at` int(11) NOT NULL,
   `created_at` int(11) NOT NULL,
@@ -277,6 +278,21 @@ CREATE TABLE `v2_log` (
   PRIMARY KEY (`id`),
   KEY `idx_created_at` (`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+DROP TABLE IF EXISTS `v2_loyalty_log`;
+CREATE TABLE `v2_loyalty_log` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `user_id` int(11) NOT NULL,
+  `points` int(11) NOT NULL COMMENT 'Earned (+) or spent (-)',
+  `balance` int(11) NOT NULL COMMENT 'Points of the account after this row',
+  `type` varchar(16) NOT NULL COMMENT 'order, gb, day, coupon, admin',
+  `order_id` int(11) DEFAULT NULL COMMENT 'The paid order behind an order row, one row per order',
+  `detail` varchar(255) DEFAULT NULL,
+  `created_at` int(11) NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uniq_order` (`order_id`),
+  KEY `idx_user` (`user_id`,`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Loyalty points earned and spent';
 
 DROP TABLE IF EXISTS `v2_mail_log`;
 CREATE TABLE `v2_mail_log` (
@@ -1653,6 +1669,7 @@ CREATE TABLE `v2_user` (
   `commission_type` tinyint(4) NOT NULL DEFAULT '0' COMMENT '0: system 1: period 2: onetime',
   `commission_rate` int(11) DEFAULT NULL,
   `commission_balance` int(11) NOT NULL DEFAULT '0',
+  `loyalty_points` int(11) NOT NULL DEFAULT '0' COMMENT 'Loyalty points, see LoyaltyService (negative after a refund is possible)',
   `t` int(11) NOT NULL DEFAULT '0',
   `u` bigint(20) NOT NULL DEFAULT '0',
   `d` bigint(20) NOT NULL DEFAULT '0',

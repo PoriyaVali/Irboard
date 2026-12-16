@@ -112,6 +112,10 @@ class CouponService
         if (!$this->coupon || !$this->coupon->show) {
             abort(500, __('Invalid coupon'));
         }
+        // A loyalty reward code belongs to the account that spent the points.
+        if (LoyaltyService::isPersonalCoupon($this->coupon) && (int)$this->coupon->owner_user_id !== (int)$this->userId) {
+            abort(500, __('Invalid coupon'));
+        }
         if ($this->coupon->limit_use <= 0 && $this->coupon->limit_use !== NULL) {
             abort(500, __('This coupon is no longer available'));
         }

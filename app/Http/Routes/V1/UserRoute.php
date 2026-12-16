@@ -53,6 +53,10 @@ class UserRoute
             $router->post('/addon/enable', 'V1\\User\\AddonController@enable');
             $router->post('/addon/disable', 'V1\\User\\AddonController@disable');
             $router->get ('/addon/usage', 'V1\\User\\AddonController@usage');
+            // Loyalty points (LoyaltyService): the account is the session's.
+            $router->get ('/loyalty/info', 'V1\\User\\LoyaltyController@info');
+            $router->get ('/loyalty/history', 'V1\\User\\LoyaltyController@history');
+            $router->post('/loyalty/redeem', 'V1\\User\\LoyaltyController@redeem');
             // Invite
             $router->get ('/invite/save', 'V1\\User\\InviteController@save');
             $router->get ('/invite/fetch', 'V1\\User\\InviteController@fetch');

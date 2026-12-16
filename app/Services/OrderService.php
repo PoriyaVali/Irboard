@@ -58,6 +58,8 @@ class OrderService
                 return; // already opened
             }
             $this->openOnce();
+            // Points for what this order took (or gave back); once per order.
+            LoyaltyService::afterOpen((int)$this->order->id);
         } finally {
             // A failure half way through openOnce() must not leave its
             // transaction open on a queue worker's long-lived connection,
@@ -383,7 +385,8 @@ class OrderService
                 // Cancellation released the customer's slot. Another order may
                 // have claimed it before the payment callback arrived.
                 $coupon = Coupon::lockForUpdate()->find($fresh->coupon_id);
-                if (GiftOrderService::sourceForCoupon($fresh->coupon_id)) {
+                if (GiftOrderService::sourceForCoupon($fresh->coupon_id) || LoyaltyService::isPersonalCoupon($coupon)) {
+                    // Cancelling gave the code back to its owner; it is not spent twice.
                     $creditWallet = true;
                 } elseif ($coupon && !CouponService::hasRemainingUse($coupon, $fresh->user_id)) {
                     // A wallet-only credit must not consume another coupon slot.
@@ -459,6 +462,7 @@ class OrderService
                 return false;
             }
             GiftOrderService::restoreCancelledCoupon($fresh);
+            LoyaltyService::restoreCancelledCoupon($fresh);
             // A product order's reserved unit goes back on the shelf.
             ProductOrderService::release($fresh);
             if ($fresh->balance_amount) {
