@@ -926,15 +926,16 @@ jobs:
         run: |
           set -e
           MYSQL="mysql -h127.0.0.1 -uroot -proot"
-          # The installer catches its own exceptions and still exits 0, so the
-          # result is what we must assert — never the exit code.
+          # The installer exits 1 when it stops, but assert the result as well.
           [ -f .env ] || { echo "::error::installer did not create .env"; exit 1; }
           grep -q '^APP_KEY=base64:' .env || { echo "::error::installer did not set APP_KEY"; exit 1; }
           T=$($MYSQL irboard_install -N -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='irboard_install';")
-          echo "tables created by the installer: $T"
-          # Also proves install.sql survives the installer's strip-newline/split-on-';'
-          # parsing — a stray comment or a ';' inside a string would drop statements.
-          [ "$T" -ge 47 ] || { echo "::error::installer only created $T tables (expected >= 47)"; exit 1; }
+          # Every table in install.sql, not "at least N": the old split on every ';'
+          # silently dropped four tables (a ';' in a column comment, a '--' comment
+          # glued to the next statement) and a minimum count never noticed.
+          WANT=$(grep -oE '^CREATE TABLE `[^`]+`' database/install.sql | sort -u | wc -l)
+          echo "tables created by the installer: $T of $WANT"
+          [ "$T" -eq "$WANT" ] || { echo "::error::installer created $T tables, install.sql has $WANT"; exit 1; }
           A=$($MYSQL irboard_install -N -e "SELECT COUNT(*) FROM v2_user WHERE is_admin=1;")
           [ "$A" -eq 1 ] || { echo "::error::installer did not create exactly one admin (got $A)"; exit 1; }
           echo "✓ v2board:install produced a complete schema ($T tables) and an admin account."
@@ -1002,7 +1003,8 @@ jobs:
           grep -q '^DB_USERNAME=root' .env       || { echo "::error::DB user not auto-filled from the panel"; exit 1; }
           [ -f config/v2board.php ]               || { echo "::error::config/v2board.php not created"; exit 1; }
           T=$(mysql -h127.0.0.1 -uroot -proot irboard_install -N -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='irboard_install';")
-          [ "$T" -ge 47 ] || { echo "::error::schema not imported via the aaPanel path ($T tables)"; exit 1; }
+          WANT=$(grep -oE '^CREATE TABLE `[^`]+`' database/install.sql | sort -u | wc -l)
+          [ "$T" -eq "$WANT" ] || { echo "::error::schema not imported via the aaPanel path ($T of $WANT tables)"; exit 1; }
           echo "✓ aaPanel path: DB creds pulled from the panel SQLite; only the admin email was asked."
           sudo rm -rf /www/server/panel
 

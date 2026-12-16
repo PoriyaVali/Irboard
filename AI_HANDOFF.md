@@ -1,6 +1,46 @@
 # AI work log and handoff
 
-## Active handoff - 2026-12-16 - Claude - node pull/push intervals: how low is safe, with floors
+## Active handoff - 2026-12-16 - Claude - fresh install dropped four tables
+
+Owner approved fixing it in its own PR. Branch claude/install-sql-split on main 8460290.
+
+Bug: v2board:install joined every line of database/install.sql and split on every ";",
+then ignored every error. A ";" inside four column comments cut those CREATE TABLE
+statements, and a "--" comment glued to the next statement hid it, so a fresh install
+(init.sh) finished without v2_product, v2_user_network, v2_stat_user_device and
+v2_mirror_export (68 of 72 tables) until the first ./update.sh. CI only checked >= 47.
+The installer also exited 0 when it failed, so init.sh's "|| die" never fired.
+
+Change
+- New app/Utils/SqlScript.php: the quote- and comment-aware splitter that
+  V2boardUpdate already had, moved as is, and it drops empty statements.
+- app/Console/Commands/V2boardUpdate.php: uses it (same 151 statements as before,
+  checked against the old private method on update.sql and install.sql).
+- app/Console/Commands/V2boardInstall.php: uses it; lists failed statements with the
+  driver's message and stops before the admin account if any failed; returns 0 / 1.
+- .github/workflows/ci.yml: installer and aaPanel steps require exactly the number of
+  tables in install.sql instead of >= 47.
+- tests/Unit/SqlScriptTest.php: quotes, comments, empty pieces, every install.sql
+  table as one whole statement, update.sql statements start with a keyword.
+
+Validation that actually ran
+- SqlScriptTest 5 tests; with quote tracking removed 3 fail. Full phpunit 737 OK,
+  214 skipped (first run had 44 RedisException errors because local Redis had stopped;
+  green after starting it).
+- Local MariaDB 10.11, real `php artisan v2board:install` in a clean copy, CI prompts:
+  fixed -> exit 0, 72 of 72 tables, 1 admin; main's installer -> exit 0, 68 tables;
+  a broken install.sql -> exit 1, the statement and error listed, no admin, no config.
+- Replaying install.sql with SqlScript twice into one database (the aaPanel CI step):
+  0 failures both times. Schema from the installer path is identical (columns, indexes,
+  comments) to `mysql < install.sql`.
+
+Not run / risks
+- Not run on MySQL 8 or 5.7. The installer now stops on any failed statement, where it
+  used to carry on with a partial schema: an older server that rejects a statement now
+  stops the install with the reason instead.
+- Existing panels are not affected: update.sql already creates those four tables.
+
+## Previous handoff - 2026-12-16 - Claude - node pull/push intervals: how low is safe, with floors
 
 Owner asked how far "فاصله زمانی بررسی دریافت نود" (server_pull_interval) and
 "فاصله زمانی بررسی ارسال نود" (server_push_interval) can go down without crashing or
