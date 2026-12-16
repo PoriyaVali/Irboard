@@ -214,6 +214,9 @@ class AdminRoute
             $router->post('/user/resetSecret', 'V1\\Admin\\UserController@resetSecret');
             $router->post('/user/delUser', 'V1\\Admin\\UserController@delUser');
             $router->post('/user/deleteReservedPlan', 'V1\\Admin\\UserController@deleteReservedPlan');
+            // Loyalty points of one account: history and a recorded correction
+            $router->get ('/user/loyalty/fetch', 'V1\\Admin\\LoyaltyController@fetch');
+            $router->post('/user/loyalty/adjust', 'V1\\Admin\\LoyaltyController@adjust');
             // Extra access groups granted on top of the one the plan gives
             $router->get ('/user/group/fetch', 'V1\\Admin\\UserGroupController@fetch');
             $router->post('/user/group/save', 'V1\\Admin\\UserGroupController@save');

@@ -89,7 +89,14 @@ class ConfigController extends Controller
                 'commission_distribution_enable' => config('v2board.commission_distribution_enable', 0),
                 'commission_distribution_l1' => config('v2board.commission_distribution_l1'),
                 'commission_distribution_l2' => config('v2board.commission_distribution_l2'),
-                'commission_distribution_l3' => config('v2board.commission_distribution_l3')
+                'commission_distribution_l3' => config('v2board.commission_distribution_l3'),
+                // Loyalty points share the invite tab: both reward customers.
+                'loyalty_enable' => \App\Services\LoyaltyService::setting('loyalty_enable'),
+                'loyalty_toman_per_point' => \App\Services\LoyaltyService::setting('loyalty_toman_per_point'),
+                'loyalty_gb_points' => \App\Services\LoyaltyService::setting('loyalty_gb_points'),
+                'loyalty_day_points' => \App\Services\LoyaltyService::setting('loyalty_day_points'),
+                'loyalty_coupon_toman' => \App\Services\LoyaltyService::setting('loyalty_coupon_toman'),
+                'loyalty_daily_limit' => \App\Services\LoyaltyService::setting('loyalty_daily_limit'),
             ],
             'site' => [
                 'logo' => config('v2board.logo'),
