@@ -44,7 +44,7 @@ class LoyaltyPointsTest extends TestCase
             'v2board.loyalty_toman_per_point' => 1000,
             'v2board.loyalty_gb_points' => 100,
             'v2board.loyalty_day_points' => 150,
-            'v2board.loyalty_coupon_toman' => 40,
+            'v2board.loyalty_point_toman' => 40,
             'v2board.loyalty_daily_limit' => 3,
             'v2board.telegram_bot_token' => 'fake-token',
             'v2board.app_url' => 'https://panel.example.com',
@@ -277,11 +277,11 @@ class LoyaltyPointsTest extends TestCase
         $messages = (new ConfigSave())->messages();
         $check = fn (array $data) => Validator::make($data, array_intersect_key(ConfigSave::RULES, $data), $messages);
         $this->assertFalse($check(['loyalty_enable' => 1, 'loyalty_toman_per_point' => '1000', 'loyalty_gb_points' => 0,
-            'loyalty_day_points' => '150', 'loyalty_coupon_toman' => 40, 'loyalty_daily_limit' => 0])->fails());
-        $bad = $check(['loyalty_toman_per_point' => 0, 'loyalty_gb_points' => -1, 'loyalty_coupon_toman' => 'x', 'loyalty_daily_limit' => 500]);
+            'loyalty_day_points' => '150', 'loyalty_point_toman' => 40, 'loyalty_daily_limit' => 0])->fails());
+        $bad = $check(['loyalty_toman_per_point' => 0, 'loyalty_gb_points' => -1, 'loyalty_point_toman' => 'x', 'loyalty_daily_limit' => 500]);
         $this->assertSame('مبلغ خرید برای هر امتیاز دست‌کم ۱ تومان است', $bad->errors()->first('loyalty_toman_per_point'));
         $this->assertStringContainsString('صفر یعنی خاموش', $bad->errors()->first('loyalty_gb_points'));
-        $this->assertStringContainsString('صفر یعنی خاموش', $bad->errors()->first('loyalty_coupon_toman'));
+        $this->assertStringContainsString('صفر یعنی', $bad->errors()->first('loyalty_point_toman'));
         $this->assertStringContainsString('۰ تا ۱۰۰', $bad->errors()->first('loyalty_daily_limit'));
 
         $admin = $this->makeUser(['is_admin' => 1]);

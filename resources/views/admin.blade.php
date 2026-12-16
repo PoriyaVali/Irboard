@@ -43,7 +43,7 @@
     // so a genuinely different umi-fa.js build would still be picked up.
     window.adminLang = localStorage.getItem('admin_lang') || 'fa';
     var umiFile = window.adminLang === 'fa' ? 'umi-fa.js' : 'umi.js';
-    document.write('<script src="/assets/admin/' + umiFile + '?v={{$version}}-native-admin-forms-node-endpoints-3-serve-ips-1-products-1-node-tap-1-gateways-1-intervals-1-loyalty-1"><\/script>');
+    document.write('<script src="/assets/admin/' + umiFile + '?v={{$version}}-native-admin-forms-node-endpoints-3-serve-ips-1-products-1-node-tap-1-gateways-1-intervals-1-loyalty-2"><\/script>');
 </script>
 </body>
 

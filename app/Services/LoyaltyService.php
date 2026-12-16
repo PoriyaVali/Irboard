@@ -12,8 +12,9 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Loyalty points: earned on paid orders, spent on extra traffic, extra days or
- * a personal discount code.
+ * Loyalty points: earned on paid orders and on runs of back-to-back purchases,
+ * spent on extra traffic, extra days, a personal discount code, or towards the
+ * price of a plan or a tailored package.
  *
  * Points follow the money. An order is worth what it took from the customer
  * (gateway and wallet) less what it handed back to the wallet, so a plan
@@ -21,6 +22,10 @@ use Illuminate\Support\Facades\Schema;
  * and a wallet top-up earns nothing until the wallet is spent (otherwise the
  * same toman would earn twice). When points already spent are taken back the
  * balance goes below zero, and nothing can be spent until it is positive.
+ *
+ * A purchase continues a run when it was placed at most two days after the
+ * previous subscription ran out (or before). The 3rd and the 6th purchase of a
+ * run earn a bonus, then the count starts over: the 9th is a "3rd" again.
  *
  * Every change is one v2_loyalty_log row, written in the same transaction as
  * the balance and under the account's row lock: two taps or two queue workers
@@ -31,11 +36,18 @@ final class LoyaltyService
     public const DEFAULTS = [
         'loyalty_enable' => 0,
         'loyalty_toman_per_point' => 1000,
+        // What one point is worth when it is spent: discount codes and paying
+        // for a plan. 0 turns both off.
+        'loyalty_point_toman' => 40,
         'loyalty_gb_points' => 100,
         'loyalty_day_points' => 150,
-        'loyalty_coupon_toman' => 40,
         'loyalty_daily_limit' => 3,
+        'loyalty_streak3_points' => 100,
+        'loyalty_streak6_points' => 300,
     ];
+
+    /** A run of purchases survives this long after the subscription ran out. */
+    public const STREAK_GAP = 2 * 86400;
 
     /** The reward sizes on offer: gigabytes, days, and points turned into a discount code. */
     public const PACKS = [
@@ -54,7 +66,10 @@ final class LoyaltyService
 
     public static function setting(string $key): int
     {
-        return max(0, (int)config('v2board.' . $key, self::DEFAULTS[$key]));
+        $value = config('v2board.' . $key);
+        // The first version called the point's value loyalty_coupon_toman.
+        if ($value === null && $key === 'loyalty_point_toman') $value = config('v2board.loyalty_coupon_toman');
+        return max(0, (int)($value ?? self::DEFAULTS[$key]));
     }
 
     public static function enabled(): bool
@@ -74,7 +89,9 @@ final class LoyaltyService
         if (isset(self::$ready[$connection])) return true;
         if (!Schema::hasTable('v2_loyalty_log')
             || !Schema::hasColumn('v2_user', 'loyalty_points')
-            || !Schema::hasColumn('v2_coupon', 'owner_user_id')) {
+            || !Schema::hasColumn('v2_coupon', 'owner_user_id')
+            || !Schema::hasColumn('v2_user', 'loyalty_streak')
+            || !Schema::hasColumn('v2_order', 'loyalty_points')) {
             return false;
         }
         self::$ready[$connection] = true;
@@ -90,41 +107,232 @@ final class LoyaltyService
         return $net >= 0 ? intdiv($net, $rate) : -intdiv(-$net, $rate);
     }
 
-    /** After OrderService::open(). Never fails the opening: a problem here is only logged. */
-    public static function afterOpen(int $orderId): void
+    /**
+     * After OrderService::open(). $prior is the account's plan_id and
+     * expired_at from just before the order took effect (null: unknown, no
+     * streak). Never fails the opening: a problem here is only logged.
+     */
+    public static function afterOpen(int $orderId, ?array $prior = null): void
     {
         try {
-            self::awardForOrder($orderId);
+            self::awardForOrder($orderId, $prior);
         } catch (\Throwable $e) {
             Log::warning('Loyalty points not awarded', ['order_id' => $orderId, 'exception' => get_class($e)]);
         }
     }
 
-    /** Award (or take back) the points of one opened order, once. Returns the change. */
-    public static function awardForOrder(int $orderId): int
+    /**
+     * Award (or take back) the points of one opened order, and count it in the
+     * account's run of purchases, once each. Returns the change in points.
+     */
+    public static function awardForOrder(int $orderId, ?array $prior = null): int
     {
         if (!self::enabled()) return 0;
-        $done = DB::transaction(function () use ($orderId) {
+        $done = DB::transaction(function () use ($orderId, $prior) {
             $order = Order::find($orderId);
             if (!$order || (int)$order->status !== 3) return null;
             $points = self::pointsFor($order);
-            if ($points === 0) return null;
+            $streakable = $prior !== null && self::countsForStreak($order);
+            if ($points === 0 && !$streakable) return null;
             $user = User::lockForUpdate()->find($order->user_id);
             if (!$user) return null;
+            $balance = (int)$user->loyalty_points;
+            $lines = [];
             // Under the account lock a second worker waits here. A locking read,
             // so it sees the row the first one committed meanwhile: a plain read
             // would use this transaction's snapshot, taken at the order read
             // above, and run into the unique key instead.
-            if (LoyaltyLog::where('order_id', $order->id)->lockForUpdate()->exists()) return null;
-            $balance = (int)$user->loyalty_points + $points;
-            DB::table('v2_user')->where('id', $user->id)->update(['loyalty_points' => $balance]);
-            self::log((int)$user->id, $points, $balance, 'order', (string)$order->trade_no, (int)$order->id);
-            return [$user, $points, $balance];
+            if ($points !== 0 && !LoyaltyLog::where('order_id', $order->id)->lockForUpdate()->exists()) {
+                $balance += $points;
+                DB::table('v2_user')->where('id', $user->id)->update(['loyalty_points' => $balance]);
+                self::log((int)$user->id, $points, $balance, 'order', (string)$order->trade_no, (int)$order->id);
+                $lines[] = $points > 0
+                    ? '🎁 ' . number_format($points) . ' امتیاز وفاداری برای این خرید گرفتید.'
+                    : 'ℹ️ چون بخشی از مبلغ یک سفارش به کیف پول شما برگشت، ' . number_format(-$points) . ' امتیاز وفاداری کم شد.';
+            }
+            // Orders are counted in id order, so a replay cannot count one twice.
+            if ($streakable && (int)$order->id > (int)$user->loyalty_streak_order) {
+                $streak = self::continues($prior, (int)$order->created_at) ? (int)$user->loyalty_streak + 1 : 1;
+                $bonus = self::streakBonus($streak);
+                $balance += $bonus;
+                DB::table('v2_user')->where('id', $user->id)->update([
+                    'loyalty_streak' => $streak, 'loyalty_streak_order' => $order->id, 'loyalty_points' => $balance,
+                ]);
+                if ($bonus > 0) {
+                    self::log((int)$user->id, $bonus, $balance, 'streak', $order->trade_no . ' #' . $streak);
+                    $lines[] = '🔥 ' . self::ordinal($streak) . ' خرید پشت‌سرهم: ' . number_format($bonus) . ' امتیاز جایزه گرفتید.';
+                }
+            }
+            return $lines ? [$user, $lines, $balance - (int)$user->loyalty_points, $balance] : null;
         });
         if (!$done) return 0;
-        [$user, $points, $balance] = $done;
-        self::notify($user, $points, $balance);
-        return $points;
+        [$user, $lines, $change, $balance] = $done;
+        self::notify($user, $lines, $balance);
+        return $change;
+    }
+
+    /** Whether an opened order counts as a purchase in a run: something was paid for a plan, in money or points. */
+    public static function countsForStreak(Order $order): bool
+    {
+        if (!$order->plan_id || (int)$order->type === 9 || $order->is_gift) return false;
+        if (in_array($order->period, ['deposit', 'reset_price', ProductOrderService::PERIOD], true)) return false;
+        return (int)$order->total_amount + (int)$order->balance_amount + (int)$order->loyalty_amount > 0;
+    }
+
+    /** Whether a purchase placed at $at continues the run: the subscription before it had not been over for more than two days. */
+    public static function continues(?array $prior, int $at): bool
+    {
+        if (!$prior || empty($prior['plan_id'])) return false;
+        return $prior['expired_at'] === null || (int)$prior['expired_at'] >= $at - self::STREAK_GAP;
+    }
+
+    /** Bonus for the n-th purchase of a run: the 3rd and the 6th, then again from the start. */
+    public static function streakBonus(int $streak): int
+    {
+        if ($streak < 1) return 0;
+        $step = ($streak - 1) % 6 + 1;
+        if ($step === 3) return self::setting('loyalty_streak3_points');
+        if ($step === 6) return self::setting('loyalty_streak6_points');
+        return 0;
+    }
+
+    /**
+     * The account's run as it stands: purchases in it (0 once it has lapsed),
+     * how many more until the next bonus, and that bonus.
+     */
+    public static function streakStatus(User $user): array
+    {
+        $alive = self::continues(['plan_id' => $user->plan_id, 'expired_at' => $user->expired_at], time());
+        $count = $alive ? (int)$user->loyalty_streak : 0;
+        $step = $count % 6;
+        $target = $step < 3 ? 3 : 6;
+        $next = $count + ($target - $step);
+        return ['count' => $count, 'remaining' => $target - $step, 'next_bonus' => self::streakBonus($next),
+            'gap_days' => intdiv(self::STREAK_GAP, 86400)];
+    }
+
+    private static function ordinal(int $n): string
+    {
+        $words = [1 => 'اولین', 2 => 'دومین', 3 => 'سومین', 4 => 'چهارمین', 5 => 'پنجمین', 6 => 'ششمین',
+            7 => 'هفتمین', 8 => 'هشتمین', 9 => 'نهمین', 10 => 'دهمین', 11 => 'یازدهمین', 12 => 'دوازدهمین'];
+        return $words[$n] ?? ($n . 'ام');
+    }
+
+    /** The toman value of one point when it is spent; 0 when spending on codes and plans is off. */
+    public static function pointToman(): int
+    {
+        return self::setting('loyalty_point_toman');
+    }
+
+    /** Points that pay $amount tomans in full, rounded up; null when points cannot pay. */
+    public static function pointsToCover(int $amount): ?int
+    {
+        $unit = self::pointToman();
+        if ($unit <= 0 || $amount <= 0) return null;
+        return intdiv($amount + $unit - 1, $unit);
+    }
+
+    /** Why points cannot pay towards this order now, or null when they can. */
+    public static function payProblem(Order $order, User $user): ?string
+    {
+        if (!self::enabled() || self::pointToman() <= 0) return 'پرداخت با امتیاز در حال حاضر فعال نیست.';
+        if ((int)$order->status !== 0) return 'این سفارش دیگر در انتظار پرداخت نیست.';
+        if ($order->period === 'deposit' || (int)$order->type === 9) return 'شارژ کیف پول با امتیاز ممکن نیست.';
+        if ($order->is_gift) return 'خرید هدیه با امتیاز ممکن نیست.';
+        if (ProductOrderService::isProduct($order) || !$order->plan_id) return 'این سفارش با امتیاز پرداخت نمی‌شود.';
+        if ($user->is_staff) return 'حساب‌های کارمند با امتیاز خرید نمی‌کنند.';
+        if ((int)$order->total_amount <= 0) return 'مبلغی برای پرداخت باقی نمانده است.';
+        if (self::paymentStarted($order)) {
+            return 'پرداخت این سفارش شروع شده است؛ برای استفاده از امتیاز، سفارش را لغو و دوباره ثبت کنید.';
+        }
+        if ((int)$user->loyalty_points <= 0) return 'امتیازی برای پرداخت ندارید.';
+        return null;
+    }
+
+    /**
+     * A gateway link or a card-to-card request was made for the amount as it
+     * is. Changing the amount under it would make the payment and the order
+     * disagree, so points go on (or come off) only before that.
+     */
+    public static function paymentStarted(Order $order): bool
+    {
+        return $order->payment_id !== null
+            || DB::table('v2_card_payments')->where('trade_no', $order->trade_no)->exists();
+    }
+
+    /**
+     * Pay what is left of a pending order with points: all of it when they are
+     * enough, otherwise every point and the customer pays the rest. A second
+     * tap returns the order as it is.
+     *
+     * @throws LoyaltyException with a message for the customer
+     */
+    public static function payOrder(int $userId, string $tradeNo): Order
+    {
+        return DB::transaction(function () use ($userId, $tradeNo) {
+            // Order before account, as OrderService::cancel() locks them.
+            $order = Order::where('user_id', $userId)->where('trade_no', $tradeNo)->lockForUpdate()->first();
+            if (!$order) throw new LoyaltyException('سفارش یافت نشد.');
+            $user = User::lockForUpdate()->find($userId);
+            if (!$user || $user->banned) throw new LoyaltyException('حساب شما در دسترس نیست.');
+            if ((int)$order->loyalty_points > 0 && (int)$order->status === 0) return $order;
+            if ($problem = self::payProblem($order, $user)) throw new LoyaltyException($problem);
+            $points = min((int)$user->loyalty_points, self::pointsToCover((int)$order->total_amount));
+            $amount = min((int)$order->total_amount, $points * self::pointToman());
+            $order->loyalty_points = $points;
+            $order->loyalty_amount = $amount;
+            $order->total_amount = (int)$order->total_amount - $amount;
+            $order->saveOrFail();
+            $balance = (int)$user->loyalty_points - $points;
+            DB::table('v2_user')->where('id', $user->id)->update(['loyalty_points' => $balance]);
+            self::log((int)$user->id, -$points, $balance, 'pay', (string)$order->trade_no);
+            return $order;
+        });
+    }
+
+    /**
+     * Take the points off a pending order again, before its payment starts.
+     *
+     * @throws LoyaltyException with a message for the customer
+     */
+    public static function unpayOrder(int $userId, string $tradeNo): Order
+    {
+        return DB::transaction(function () use ($userId, $tradeNo) {
+            $order = Order::where('user_id', $userId)->where('trade_no', $tradeNo)->lockForUpdate()->first();
+            if (!$order) throw new LoyaltyException('سفارش یافت نشد.');
+            if ((int)$order->loyalty_points <= 0) return $order;
+            if ((int)$order->status !== 0) throw new LoyaltyException('این سفارش دیگر در انتظار پرداخت نیست.');
+            if (self::paymentStarted($order)) {
+                throw new LoyaltyException('پرداخت این سفارش شروع شده است؛ برای برگرداندن امتیاز، سفارش را لغو کنید.');
+            }
+            $user = User::lockForUpdate()->find($userId);
+            if (!$user) throw new LoyaltyException('حساب شما در دسترس نیست.');
+            $points = (int)$order->loyalty_points;
+            $order->total_amount = (int)$order->total_amount + (int)$order->loyalty_amount;
+            $order->loyalty_points = 0;
+            $order->loyalty_amount = 0;
+            $order->saveOrFail();
+            $balance = (int)$user->loyalty_points + $points;
+            DB::table('v2_user')->where('id', $user->id)->update(['loyalty_points' => $balance]);
+            self::log((int)$user->id, $points, $balance, 'unpay', (string)$order->trade_no);
+            return $order;
+        });
+    }
+
+    /**
+     * A cancelled order gives its points back. cancel() holds the order lock
+     * and moves 0 -> 2 only once, so this runs once per order. The order keeps
+     * its loyalty_points, which tells a late payment to go to the wallet.
+     */
+    public static function restoreCancelledPoints(Order $order): void
+    {
+        $points = (int)$order->loyalty_points;
+        if ($points <= 0 || !self::ready()) return;
+        $user = User::lockForUpdate()->find($order->user_id);
+        if (!$user) return;
+        $balance = (int)$user->loyalty_points + $points;
+        DB::table('v2_user')->where('id', $user->id)->update(['loyalty_points' => $balance]);
+        self::log((int)$user->id, $points, $balance, 'refund', (string)$order->trade_no);
     }
 
     /** Points one pack costs, or null when that pack is not on offer. */
@@ -139,7 +347,7 @@ final class LoyaltyService
                 $unit = self::setting('loyalty_day_points');
                 return $unit > 0 ? $unit * $size : null;
             case 'coupon':
-                return self::setting('loyalty_coupon_toman') > 0 ? $size : null;
+                return self::pointToman() > 0 ? $size : null;
         }
         return null;
     }
@@ -153,7 +361,7 @@ final class LoyaltyService
                 $cost = self::cost($type, $size);
                 if ($cost === null) continue;
                 $item = ['type' => $type, 'size' => $size, 'cost' => $cost];
-                if ($type === 'coupon') $item['value'] = $size * self::setting('loyalty_coupon_toman');
+                if ($type === 'coupon') $item['value'] = $size * self::pointToman();
                 $list[] = $item;
             }
         }
@@ -215,7 +423,7 @@ final class LoyaltyService
                     $detail = $size . ' days';
                     break;
                 default: // coupon
-                    $coupon = self::issueCoupon($user, $size * self::setting('loyalty_coupon_toman'), $now);
+                    $coupon = self::issueCoupon($user, $size * self::pointToman(), $now);
                     $result['code'] = $coupon->code;
                     $result['value'] = (int)$coupon->value;
                     $result['ends_at'] = (int)$coupon->ended_at;
@@ -316,14 +524,11 @@ final class LoyaltyService
         ]);
     }
 
-    private static function notify(User $user, int $points, int $balance): void
+    private static function notify(User $user, array $lines, int $balance): void
     {
         if (!$user->telegram_id || (string)config('v2board.telegram_bot_token', '') === '') return;
-        $n = number_format(abs($points));
-        $b = number_format($balance);
-        $text = $points > 0
-            ? "🎁 {$n} امتیاز وفاداری گرفتید.\nموجودی امتیاز شما: {$b}\n\nاز دکمه «⭐ امتیاز من» در ربات می‌توانید امتیاز را به حجم، روز یا کد تخفیف تبدیل کنید."
-            : "ℹ️ چون بخشی از مبلغ یک سفارش به کیف پول شما برگشت، {$n} امتیاز وفاداری کم شد.\nموجودی امتیاز شما: {$b}";
+        $text = implode("\n", $lines) . "\nموجودی امتیاز شما: " . number_format($balance)
+            . "\n\nاز دکمه «⭐ امتیاز من» در ربات می‌توانید امتیاز را به حجم، روز یا کد تخفیف تبدیل کنید یا با آن اشتراک بخرید.";
         $chatId = (int)$user->telegram_id;
         $send = function () use ($chatId, $text) {
             try {

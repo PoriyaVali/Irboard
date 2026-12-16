@@ -57,9 +57,13 @@ class OrderService
             if (!$fresh || (int)$fresh->status === 3) {
                 return; // already opened
             }
+            // The subscription as it was before this order: whether the purchase
+            // continues a run of back-to-back purchases (loyalty bonus).
+            $before = User::query()->whereKey($fresh->user_id)->first(['plan_id', 'expired_at']);
+            $prior = $before ? ['plan_id' => $before->plan_id, 'expired_at' => $before->expired_at === null ? null : (int)$before->expired_at] : null;
             $this->openOnce();
             // Points for what this order took (or gave back); once per order.
-            LoyaltyService::afterOpen((int)$this->order->id);
+            LoyaltyService::afterOpen((int)$this->order->id, $prior);
         } finally {
             // A failure half way through openOnce() must not leave its
             // transaction open on a queue worker's long-lived connection,
@@ -380,7 +384,9 @@ class OrderService
                 return true;
             }
             // A cancelled quote no longer reserves the previous plan's value.
-            $creditWallet = $status === 2 && ((int)$fresh->balance_amount > 0 || (int)$fresh->surplus_amount > 0);
+            // Points it used went back to the account on cancel as well.
+            $creditWallet = $status === 2 && ((int)$fresh->balance_amount > 0 || (int)$fresh->surplus_amount > 0
+                || (int)$fresh->loyalty_points > 0);
             if ($status === 2 && !$creditWallet && $fresh->coupon_id) {
                 // Cancellation released the customer's slot. Another order may
                 // have claimed it before the payment callback arrived.
@@ -463,6 +469,7 @@ class OrderService
             }
             GiftOrderService::restoreCancelledCoupon($fresh);
             LoyaltyService::restoreCancelledCoupon($fresh);
+            LoyaltyService::restoreCancelledPoints($fresh);
             // A product order's reserved unit goes back on the shelf.
             ProductOrderService::release($fresh);
             if ($fresh->balance_amount) {
