@@ -40,6 +40,82 @@ Not run / risks
   stops the install with the reason instead.
 - Existing panels are not affected: update.sql already creates those four tables.
 
+## Previous handoff - 2026-12-16 - Claude - loyalty points, phase 1
+
+Owner asked for a loyalty points feature ("فاز اول را بساز"). Branch claude/loyalty-points,
+stacked on claude/node-intervals (3921cab, PR 74, not merged yet) so admin.blade.php,
+umi.js and ConfigSave do not conflict. Feature is OFF by default.
+
+What it does
+- Earn: when an order reaches status 3 (OrderService::open, after openOnce) the buyer gets
+  floor((total_amount + balance_amount - refund_amount) / loyalty_toman_per_point) points,
+  once per order (UNIQUE order_id in v2_loyalty_log, checked with a locking read). Wallet
+  top-ups (type 9) earn nothing; spending the wallet later earns. A plan change whose
+  refund exceeds the price gives negative points, so the balance can go below zero and
+  then nothing can be spent until it is positive again. Failures are logged, never thrown
+  into the order flow. A Telegram notice goes out after commit when the user has a bot.
+- Spend (LoyaltyService::redeem, user row locked, per-user daily limit over 24 h):
+  gb 1/5/10 GB of traffic, day 1/7/30 days (both need an active plan; days also need an
+  expiry and then AddonBillingService::syncGrantExpiry), coupon 250/500/1000 points ->
+  personal one-use coupon of points x loyalty_coupon_toman toman, valid 30 days, code LP..
+  Personal coupons (v2_coupon.owner_user_id) only work for their owner (CouponService),
+  come back on cancel (restoreCancelledCoupon) and a late payment on a cancelled order
+  that used one is credited to the wallet, as with gift coupons.
+- Settings (admin, System settings -> invite tab, saved with the invite group):
+  loyalty_enable 0, loyalty_toman_per_point 1000, loyalty_gb_points 100,
+  loyalty_day_points 150, loyalty_coupon_toman 40, loyalty_daily_limit 3. A unit of 0
+  turns that reward off. Before v2board:update has run, ready() keeps it off.
+- Bot: "⭐ امتیاز من" in the main menu and /points: balance, rewards (🔒 when short),
+  confirm screen, one-shot "✅ تأیید و دریافت" (claimAction), history pages. A coupon code
+  is also sent as its own message so it stays in the chat. Account screen shows points.
+- API: user GET /loyalty/info, GET /loyalty/history, POST /loyalty/redeem (type, size);
+  admin GET /user/loyalty/fetch, POST /user/loyalty/adjust (user_id, points, note).
+
+Files
+- New: app/Services/LoyaltyService.php, app/Services/LoyaltyException.php,
+  app/Models/LoyaltyLog.php, app/Http/Controllers/V1/User/LoyaltyController.php,
+  app/Http/Controllers/V1/Admin/LoyaltyController.php, tests/Feature/LoyaltyPointsTest.php
+- Changed: database/install.sql and database/update.sql (v2_user.loyalty_points,
+  v2_coupon.owner_user_id, table v2_loyalty_log), app/Services/OrderService.php (open,
+  paid, cancel hooks), app/Services/CouponService.php (owner check),
+  app/Http/Routes/V1/UserRoute.php, app/Http/Routes/V1/AdminRoute.php,
+  app/Http/Controllers/V1/Admin/ConfigController.php, app/Http/Requests/Admin/ConfigSave.php,
+  app/Services/Telegram/TelegramBotService.php, app/Services/Telegram/TelegramMenu.php,
+  public/assets/admin/umi.js and umi-fa.js (same bytes), resources/views/admin.blade.php
+  (cache buster -loyalty-1).
+
+Validation that actually ran
+- tests/Feature/LoyaltyPointsTest.php: 12 tests, 103 assertions. Mutation checks: removing
+  the owner check, restore on cancel, late-payment guard, once-per-order, top-up skip,
+  refund handling or the bot's loyalty_ok_ claimAction each makes a test fail.
+- Full phpunit (SQLite): 744 tests, 10630 assertions, OK, 214 skipped (the Redis
+  simulation), then NodeLifecycleSimulationTest with local Redis: 214 OK.
+- MariaDB (local, not MySQL 8): update.sql loyalty statements applied and re-run gives only
+  the duplicate errors v2board:update ignores; install.sql loaded with the mysql client has
+  the table and both columns. Race script, 8 parallel awards of one order x 3 rounds: one
+  award each round, no errors (the first version used a plain read inside the transaction
+  and 6 of 8 hit the unique key; fixed with lockForUpdate). Parallel redeems with points for
+  exactly two: 2 succeed, 6 refused.
+- Admin UI in headless Chromium, both umi.js and umi-fa.js: fields hidden while off, the
+  switch shows 5 inputs, autosave sends all six loyalty keys with the invite group.
+- node --test tests/*.cjs: AdminMihomoNodesBrowserTest 34, AdminNodePortsTest 16,
+  AdminPriceInputTest 11, AdminTailoredPricingBrowserTest 23 pass, 0 fail.
+
+Not run / risks
+- Not run on production MySQL 8, webman workers, live Telegram, or a real browser login.
+- Run php artisan v2board:update on the server before turning it on.
+- Wallet money from gift cards or deposit bonus earns points when spent (it cannot be told
+  apart from paid money). Orders an admin marks paid earn too.
+- No web user-panel or app screen yet (API only); no admin screen for per-user adjust
+  (API only); no points expiry in phase 1.
+- Found, not fixed here (also on main 8460290): v2board:install splits install.sql on every
+  ";" and ignores errors, and four older column comments contain ";". Replayed on MariaDB,
+  a fresh install finishes without v2_product, v2_user_network, v2_stat_user_device and
+  v2_mirror_export (main: 68 of 72 tables, this branch: 69 of 73). init.sh does not run v2board:update, so they stay
+  missing until the first ./update.sh. CI only checks for at least 47 tables. The loyalty
+  table, both new columns and its keys do come through the fresh install.
+  Fixed by claude/install-sql-split (PR 76), see the entry above.
+
 ## Previous handoff - 2026-12-16 - Claude - node pull/push intervals: how low is safe, with floors
 
 Owner asked how far "فاصله زمانی بررسی دریافت نود" (server_pull_interval) and

@@ -76,7 +76,7 @@ class TelegramMenu
             $this->state['history'] = [];
         } elseif ($next !== $this->state['current']) {
             $current = $this->state['current'];
-            $sameList = $current['name'] === $name && in_array($name, ['plans', 'orders', 'tickets'], true);
+            $sameList = $current['name'] === $name && in_array($name, ['plans', 'orders', 'tickets', 'loyalty_history'], true);
             $sameThread = $name === 'ticket' && $current['name'] === 'ticket'
                 && ($args['id'] ?? null) === ($current['args']['id'] ?? null);
             if (!$replace && !$sameList && !$sameThread) {

@@ -1805,3 +1805,23 @@ ALTER TABLE `v2_order` ADD KEY `idx_commission` (`commission_status`,`status`,`i
 ALTER TABLE `v2_user` ADD KEY `idx_telegram_id` (`telegram_id`);
 
 ALTER TABLE `v2_user` ADD KEY `idx_invite_user` (`invite_user_id`);
+
+-- Loyalty points (LoyaltyService): the account's points, the personal reward
+-- coupons and the record of every point earned or spent.
+ALTER TABLE `v2_user` ADD COLUMN `loyalty_points` int(11) NOT NULL DEFAULT '0' COMMENT 'Loyalty points, see LoyaltyService' AFTER `commission_balance`;
+
+ALTER TABLE `v2_coupon` ADD COLUMN `owner_user_id` int(11) DEFAULT NULL COMMENT 'Only this account may use it (a loyalty reward)' AFTER `limit_period`;
+
+CREATE TABLE `v2_loyalty_log` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `user_id` int(11) NOT NULL,
+  `points` int(11) NOT NULL COMMENT 'Earned (+) or spent (-)',
+  `balance` int(11) NOT NULL COMMENT 'Points of the account after this row',
+  `type` varchar(16) NOT NULL COMMENT 'order, gb, day, coupon, admin',
+  `order_id` int(11) DEFAULT NULL COMMENT 'The paid order behind an order row, one row per order',
+  `detail` varchar(255) DEFAULT NULL,
+  `created_at` int(11) NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uniq_order` (`order_id`),
+  KEY `idx_user` (`user_id`,`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Loyalty points earned and spent';

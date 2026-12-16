@@ -14,6 +14,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use App\Services\LoyaltyException;
+use App\Services\LoyaltyService;
 use App\Services\ProductOrderService;
 use App\Services\Telegram\TelegramOrderService;
 
@@ -243,6 +245,11 @@ class TelegramBotService
                 $this->sendAffiliateInfo($chatId);
                 break;
 
+            case '⭐ امتیاز من':
+            case '/points':
+                $this->showLoyalty($chatId);
+                break;
+
             case '📞 پشتیبانی':
             case '/support':
                 $this->sendSupportInfo($chatId);
@@ -287,9 +294,14 @@ class TelegramBotService
             [['text' => '📞 پشتیبانی', 'callback_data' => 'support_menu'], ['text' => '📚 راهنما', 'callback_data' => 'nav_help']],
             [['text' => '👥 زیرمجموعه', 'callback_data' => 'nav_affiliate']],
         ];
+        if (LoyaltyService::enabled()) {
+            $keyboard[4][] = ['text' => '⭐ امتیاز من', 'callback_data' => 'nav_loyalty'];
+        }
         if (config('v2board.try_out_plan_id') && (int) BotSetting::get('test_limit', 1) > 0
             && !$this->user->plan_id && !$this->user->bot_test_count) {
-            $keyboard[4][] = ['text' => '🎁 اکانت تست', 'callback_data' => 'nav_trial'];
+            $trial = ['text' => '🎁 اکانت تست', 'callback_data' => 'nav_trial'];
+            if (count($keyboard[4]) < 2) $keyboard[4][] = $trial;
+            else $keyboard[] = [$trial];
         }
         $panelUrl = TelegramLoginLink::make($this->user, 'dashboard');
         if (filter_var($panelUrl, FILTER_VALIDATE_URL) && parse_url($panelUrl, PHP_URL_SCHEME) === 'https') {
@@ -341,6 +353,7 @@ class TelegramBotService
         $text .= 'ایمیل: <code>' . BotView::escape($user->email) . "</code>\n";
         $text .= 'عضویت: ' . $this->jalaliDate($user->created_at, 'Y/m/d') . "\n\n";
         $text .= BotView::status($user) . "\n💰 کیف پول: " . BotView::money($user->balance);
+        if (LoyaltyService::enabled()) $text .= "\n⭐ امتیاز وفاداری: " . number_format((int) $user->loyalty_points);
         $buttons = [
             [['text' => '📦 جزئیات سرویس', 'callback_data' => 'nav_services'], ['text' => '💰 کیف پول', 'callback_data' => 'nav_wallet']],
             [['text' => '🧾 سفارش‌های من', 'callback_data' => 'orders_page_1']],
@@ -464,7 +477,7 @@ class TelegramBotService
             return;
         }
 
-        $action = Str::startsWith($data, ['buy_', 'pay_', 'charge_amount_', 'coupon_yes_', 'coupon_no_', 'cancel_order_'])
+        $action = Str::startsWith($data, ['buy_', 'pay_', 'charge_amount_', 'coupon_yes_', 'coupon_no_', 'cancel_order_', 'loyalty_ok_'])
             || in_array($data, ['trial_activate', 'cred_reset_yes', 'ticket_send_now', 'transfer_commission', 'create_invite_code'], true);
         if ($action && !$this->menu->claimAction($data)) {
             $this->answerCallback($callback['id'], 'این مرحله تغییر کرده است؛ با /menu دوباره منو را باز کنید.');
@@ -473,7 +486,7 @@ class TelegramBotService
 
         // Stop Telegram's spinner before doing database or gateway work.
         if (!Str::startsWith($data, ['card_', 'remind_admin_'])) $this->answerCallback($callback['id']);
-        if (Str::startsWith($data, ['nav_', 'orders_page_', 'order_view_', 'plans_page_', 'tickets_page_', 'plan_', 'renew_', 'help_', 'test_'])
+        if (Str::startsWith($data, ['nav_', 'orders_page_', 'order_view_', 'plans_page_', 'tickets_page_', 'plan_', 'renew_', 'help_', 'test_', 'loyalty_'])
             || in_array($data, ['plans_list', 'support_menu', 'my_tickets', 'main_menu', 'cancel_input', 'get_sub_link', 'reserved_plans'], true)) {
             $this->clearInput();
         }
@@ -495,6 +508,14 @@ class TelegramBotService
             $this->handleTestAccount($chatId);
         } elseif ($data === 'nav_help') {
             $this->sendHelpInfo($chatId);
+        } elseif ($data === 'nav_loyalty') {
+            $this->showLoyalty($chatId);
+        } elseif (preg_match('/^loyalty_history_(\d+)$/D', $data, $matches)) {
+            $this->showLoyaltyHistory($chatId, (int) $matches[1]);
+        } elseif (preg_match('/^loyalty_pick_(gb|day|coupon)_(\d+)$/D', $data, $matches)) {
+            $this->showLoyaltyConfirm($chatId, $matches[1], (int) $matches[2]);
+        } elseif (preg_match('/^loyalty_ok_(gb|day|coupon)_(\d+)$/D', $data, $matches)) {
+            $this->redeemLoyalty($chatId, $matches[1], (int) $matches[2]);
         } elseif (preg_match('/^plans_page_(\d+)$/D', $data, $matches)) {
             $this->sendPlansList($chatId, (int) $matches[1]);
         } elseif (preg_match('/^orders_page_(\d+)$/D', $data, $matches)) {
@@ -687,6 +708,9 @@ class TelegramBotService
             case 'charge': $this->askChargeAmount($chatId); break;
             case 'gift': $this->askForGiftCard($chatId); break;
             case 'affiliate': $this->sendAffiliateInfo($chatId); break;
+            case 'loyalty': $this->showLoyalty($chatId); break;
+            case 'loyalty_history': $this->showLoyaltyHistory($chatId, (int) ($args['page'] ?? 1)); break;
+            case 'loyalty_confirm': $this->showLoyaltyConfirm($chatId, (string) ($args['type'] ?? ''), (int) ($args['size'] ?? 0)); break;
             case 'trial': $this->handleTestAccount($chatId); break;
             case 'reserved': $this->showReservedPlans($chatId, 0); break;
             case 'support': $this->sendSupportInfo($chatId); break;
@@ -730,24 +754,24 @@ class TelegramBotService
     protected function isReadOnlyCommand(string $text): bool
     {
         return in_array($text, [
-            '/start', '/menu', '/cancel', '/back', '‹ برگشت', '/account', '/services', '/traffic', '/orders', '/support', '/help', '/wallet',
-            '🏠 منوی اصلی', '👤 حساب کاربری', '📦 سرویس‌های من', '🧾 سفارش‌های من', '📞 پشتیبانی', '📚 راهنما', '💰 کیف پول',
+            '/start', '/menu', '/cancel', '/back', '‹ برگشت', '/account', '/services', '/traffic', '/orders', '/support', '/help', '/wallet', '/points',
+            '🏠 منوی اصلی', '👤 حساب کاربری', '📦 سرویس‌های من', '🧾 سفارش‌های من', '📞 پشتیبانی', '📚 راهنما', '💰 کیف پول', '⭐ امتیاز من',
         ], true);
     }
 
     /** Opens a section and changes nothing; safe from any old message of the bot. */
     protected function isNavigationCallback(string $data): bool
     {
-        return in_array($data, ['main_menu', 'nav_services', 'nav_wallet', 'nav_account', 'nav_help', 'nav_affiliate',
+        return in_array($data, ['main_menu', 'nav_services', 'nav_wallet', 'nav_account', 'nav_help', 'nav_affiliate', 'nav_loyalty',
                 'plans_list', 'support_menu', 'my_tickets', 'reserved_plans', 'help_android', 'help_ios', 'help_windows'], true)
-            || (bool) preg_match('/^(?:plans_page|orders_page|tickets_page)_\d+$/D', $data);
+            || (bool) preg_match('/^(?:plans_page|orders_page|tickets_page|loyalty_history)_\d+$/D', $data);
     }
 
     protected function isReadOnlyCallback(string $data): bool
     {
-        return in_array($data, ['main_menu', 'cancel_input', 'menu_back', 'nav_account', 'nav_services', 'nav_wallet', 'nav_help', 'get_sub_link', 'reserved_plans',
+        return in_array($data, ['main_menu', 'cancel_input', 'menu_back', 'nav_account', 'nav_services', 'nav_wallet', 'nav_help', 'nav_loyalty', 'get_sub_link', 'reserved_plans',
                 'support_menu', 'my_tickets', 'new_ticket', 'ticket_add_message', 'ticket_send_now'], true)
-            || Str::startsWith($data, ['orders_page_', 'order_view_', 'tickets_page_', 'ticket_thread_', 'view_ticket_', 'reply_ticket_', 'ticket_close_', 'help_']);
+            || Str::startsWith($data, ['orders_page_', 'order_view_', 'tickets_page_', 'ticket_thread_', 'view_ticket_', 'reply_ticket_', 'ticket_close_', 'help_', 'loyalty_history_', 'loyalty_pick_']);
     }
 
     protected function appendPagination(array &$buttons, int $page, int $pages, string $prefix): void
@@ -2050,11 +2074,12 @@ class TelegramBotService
             '📦 سرویس‌های من',
             '🎁 گیفت کارت',
             '👥 زیرمجموعه',
+            '⭐ امتیاز من',
             '📞 پشتیبانی',
             '📚 راهنما',
             '🧾 سفارش‌های من',
             '/start', '/menu', '/cancel', '/back', '‹ برگشت', '/help', '/plans', '/account',
-            '/services', '/traffic', '/wallet', '/orders', '/support',
+            '/services', '/traffic', '/wallet', '/orders', '/support', '/points',
         ];
         return in_array($text, $menuButtons);
     }
@@ -2328,6 +2353,137 @@ class TelegramBotService
     /**
      * انتقال کمیسیون به کیف پول
      */
+    /** Loyalty points: balance, how points are earned, and the rewards on offer. */
+    protected function showLoyalty(int $chatId): void
+    {
+        $this->setMenuScreen('loyalty');
+        if (!LoyaltyService::enabled()) {
+            $this->sendMessage($chatId, '⭐ امتیاز وفاداری در حال حاضر فعال نیست.', null, [BotView::home()]);
+            return;
+        }
+        $points = (int) $this->user->loyalty_points;
+        $text = "⭐ <b>امتیاز وفاداری</b>\n\nموجودی شما: <b>" . number_format($points) . " امتیاز</b>\n";
+        $text .= 'هر ' . BotView::money(LoyaltyService::setting('loyalty_toman_per_point')) . " خرید = ۱ امتیاز\n";
+        $text .= "شارژ کیف پول امتیاز ندارد؛ خریدی که از کیف پول پرداخت شود امتیاز دارد.\n";
+        if ($points < 0) $text .= "\nچون مبلغ یک سفارش به کیف پول برگشت، موجودی منفی است و با خریدهای بعدی جبران می‌شود.\n";
+        $rewards = LoyaltyService::rewards();
+        $text .= $rewards ? "\nیک جایزه را انتخاب کنید ↓" : "\nفعلاً جایزه‌ای برای خرج امتیاز تعریف نشده است.";
+        $buttons = [];
+        foreach ($rewards as $reward) {
+            $mark = $points >= $reward['cost'] ? '' : '🔒 ';
+            $buttons[] = [['text' => $mark . $this->loyaltyRewardName($reward['type'], $reward['size']) . ' · ' . number_format($reward['cost']) . ' امتیاز',
+                'callback_data' => 'loyalty_pick_' . $reward['type'] . '_' . $reward['size']]];
+        }
+        $buttons[] = [['text' => '🧾 تاریخچه امتیاز', 'callback_data' => 'loyalty_history_1']];
+        $buttons[] = BotView::home();
+        $this->sendMessage($chatId, $text, null, $buttons, 'HTML');
+    }
+
+    protected function loyaltyRewardName(string $type, int $size): string
+    {
+        switch ($type) {
+            case 'gb': return "＋{$size} گیگابایت حجم";
+            case 'day': return "＋{$size} روز اشتراک";
+            default: return 'کد تخفیف ' . BotView::money($size * LoyaltyService::setting('loyalty_coupon_toman'));
+        }
+    }
+
+    protected function showLoyaltyConfirm(int $chatId, string $type, int $size): void
+    {
+        $this->setMenuScreen('loyalty_confirm', ['type' => $type, 'size' => $size]);
+        $cost = LoyaltyService::enabled() ? LoyaltyService::cost($type, $size) : null;
+        $back = [['text' => '‹ بازگشت به امتیازها', 'callback_data' => 'nav_loyalty']];
+        if ($cost === null) {
+            $this->sendMessage($chatId, 'این جایزه دیگر ارائه نمی‌شود.', null, [$back, BotView::home()]);
+            return;
+        }
+        $points = (int) $this->user->loyalty_points;
+        $text = '⭐ <b>' . BotView::escape($this->loyaltyRewardName($type, $size)) . "</b>\n\n";
+        $text .= 'هزینه: ' . number_format($cost) . " امتیاز\nموجودی شما: " . number_format($points) . " امتیاز\n\n";
+        switch ($type) {
+            case 'gb':
+                $text .= 'حجم همین حالا به اشتراک فعلی اضافه می‌شود و تا تمدید یا تغییر اشتراک بعدی می‌ماند.';
+                break;
+            case 'day':
+                $text .= "پایان اشتراک فعلی {$size} روز عقب می‌رود.";
+                break;
+            default:
+                $text .= 'یک کد تخفیف فقط برای حساب شما ساخته می‌شود و ' . LoyaltyService::COUPON_DAYS
+                    . ' روز اعتبار دارد. اگر مبلغ سفارش از کد کمتر باشد، باقی‌مانده‌ی کد از بین می‌رود.';
+        }
+        if ($points < $cost) {
+            $text .= "\n\n🔒 امتیاز شما برای این جایزه کافی نیست.";
+            $this->sendMessage($chatId, $text, null, [$back, BotView::home()], 'HTML');
+            return;
+        }
+        $this->sendMessage($chatId, $text . "\n\nانجام شود؟", null, [
+            [['text' => '✅ تأیید و دریافت', 'callback_data' => "loyalty_ok_{$type}_{$size}"]],
+            $back, BotView::home(),
+        ], 'HTML');
+    }
+
+    protected function redeemLoyalty(int $chatId, string $type, int $size): void
+    {
+        $again = [[['text' => '⭐ امتیاز من', 'callback_data' => 'nav_loyalty']], BotView::home()];
+        try {
+            $result = LoyaltyService::redeem((int) $this->user->id, $type, $size);
+        } catch (LoyaltyException $e) {
+            $this->sendMessage($chatId, 'ℹ️ ' . $e->getMessage(), null, $again);
+            return;
+        }
+        $this->user->refresh();
+        $text = "✅ <b>انجام شد</b>\n\n";
+        switch ($type) {
+            case 'gb':
+                $text .= "{$size} گیگابایت به حجم اشتراک شما اضافه شد.\nحجم کل: " . $this->formatBytes($result['transfer_enable']);
+                break;
+            case 'day':
+                $text .= "{$size} روز به اشتراک شما اضافه شد.\nپایان جدید: " . $this->jalaliDate($result['expired_at']);
+                break;
+            default:
+                $code = BotView::escape($result['code']);
+                $coupon = "🎟 کد تخفیف شما: <code>{$code}</code>\nمبلغ: " . BotView::money($result['value'])
+                    . "\nاعتبار تا: " . $this->jalaliDate($result['ends_at'], 'Y/m/d')
+                    . "\nهنگام خرید اشتراک، در مرحله‌ی کد تخفیف این کد را وارد کنید. فقط حساب شما می‌تواند از آن استفاده کند.";
+                $text .= $coupon;
+                // A copy that stays in the chat after the menu moves on.
+                try {
+                    TelegramNotice::send($chatId, $coupon, 'HTML', [], $this->token);
+                } catch (\Throwable $e) {
+                    Log::warning('Loyalty coupon notice unavailable', ['exception' => get_class($e)]);
+                }
+        }
+        $text .= "\n\nموجودی امتیاز: " . number_format($result['balance']);
+        $this->sendMessage($chatId, $text, null, $again, 'HTML');
+    }
+
+    protected function showLoyaltyHistory(int $chatId, int $page = 1): void
+    {
+        $this->setMenuScreen('loyalty_history', ['page' => $page]);
+        $history = LoyaltyService::ready() ? LoyaltyService::history((int) $this->user->id, $page)
+            : ['data' => [], 'page' => 1, 'pages' => 1];
+        $text = "🧾 <b>تاریخچه امتیاز</b>\n";
+        if (!$history['data']) $text .= "\nهنوز امتیازی ثبت نشده است. با هر خرید امتیاز می‌گیرید.";
+        foreach ($history['data'] as $row) {
+            $points = (int) $row['points'];
+            $amount = (int) $row['detail'];
+            switch ($row['type']) {
+                case 'order': $why = $points > 0 ? 'خرید' : 'برگشت مبلغ سفارش به کیف پول'; break;
+                case 'gb': $why = "＋{$amount} گیگابایت حجم"; break;
+                case 'day': $why = "＋{$amount} روز اشتراک"; break;
+                case 'coupon': $why = 'کد تخفیف <code>' . BotView::escape($row['detail']) . '</code>'; break;
+                default: $why = 'اصلاح توسط پشتیبانی';
+            }
+            $text .= "\n<b>" . ($points > 0 ? '+' : '−') . number_format(abs($points)) . "</b> · {$why}\n"
+                . $this->jalaliDate($row['created_at']) . ' · موجودی: ' . number_format((int) $row['balance']) . "\n";
+        }
+        $buttons = [];
+        $this->appendPagination($buttons, (int) $history['page'], (int) $history['pages'], 'loyalty_history_');
+        $buttons[] = [['text' => '⭐ امتیاز من', 'callback_data' => 'nav_loyalty']];
+        $buttons[] = BotView::home();
+        $this->sendMessage($chatId, $text, null, $buttons, 'HTML');
+    }
+
     protected function transferCommission(int $chatId): void
     {
         [$commission, $user] = (new \App\Services\UserService())->transferCommission($this->user->id);
