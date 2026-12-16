@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Utils\SqlScript;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -45,19 +46,13 @@ class V2boardUpdate extends Command
         if (!$file) {
             abort(500, 'database/update.sql is missing.');
         }
-        $sql = $this->splitStatements($file);
-        if (!is_array($sql)) {
-            abort(500, 'database/update.sql could not be parsed.');
-        }
+        // Quote- and comment-aware: see App\Utils\SqlScript.
+        $sql = SqlScript::statements($file);
         $this->info('Applying database updates, please wait...');
         $applied = 0;
         $skipped = 0;
         $problems = [];
         foreach ($sql as $item) {
-            $item = trim($item);
-            if ($item === '') {
-                continue;
-            }
             try {
                 // catch \Throwable: on PHP 8 an invalid query raises ValueError,
                 // which is an Error rather than an \Exception and would escape.
@@ -119,56 +114,6 @@ class V2boardUpdate extends Command
             $this->warn(sprintf('  #%d %s "%s"%s', $node->id, $node->protocol, $node->name, $address !== '' ? " ({$address})" : ''));
         }
         $this->warn('Their settings are still in v2_server_mihomo (outbound_settings); the table is left as it is.');
-    }
-
-    /**
-     * Split the file on statement boundaries only.
-     *
-     * A plain explode on ";" cuts a statement in half as soon as a semicolon
-     * appears inside a quoted string - a COLUMN COMMENT containing one is
-     * enough - and because failures used to be swallowed, the update simply
-     * reported success while the change never happened. Quotes and comments
-     * are tracked so a semicolon inside them is treated as text.
-     *
-     * @return array<int,string>
-     */
-    private function splitStatements(string $file): array
-    {
-        $statements = [];
-        $current = '';
-        $quote = null;          // ' or " while inside a string
-        $lineComment = false;   // -- or # to end of line
-        $blockComment = false;  /* ... */
-        $len = strlen($file);
-
-        for ($i = 0; $i < $len; $i++) {
-            $c = $file[$i];
-            $next = $i + 1 < $len ? $file[$i + 1] : '';
-
-            if ($lineComment) {
-                if ($c === "\n") $lineComment = false;
-                continue;
-            }
-            if ($blockComment) {
-                if ($c === '*' && $next === '/') { $blockComment = false; $i++; }
-                continue;
-            }
-            if ($quote !== null) {
-                $current .= $c;
-                if ($c === '\\' && $next !== '') { $current .= $next; $i++; continue; }
-                if ($c === $quote) $quote = null;
-                continue;
-            }
-            if ($c === '-' && $next === '-') { $lineComment = true; $i++; continue; }
-            if ($c === '#') { $lineComment = true; continue; }
-            if ($c === '/' && $next === '*') { $blockComment = true; $i++; continue; }
-            if ($c === "'" || $c === '"') { $quote = $c; $current .= $c; continue; }
-            if ($c === ';') { $statements[] = $current; $current = ''; continue; }
-            $current .= $c;
-        }
-        $statements[] = $current;
-
-        return $statements;
     }
 
     /** Whether the failure just means this statement had already been applied. */
