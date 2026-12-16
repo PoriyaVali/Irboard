@@ -60,7 +60,11 @@ Validation that actually ran
 
 Not run / risks
 - Not run on MySQL 8, webman, live Telegram, a real gateway or the web user panel (no UI
-  there; the API is there). The Doctor Mobile app does not show any of this yet.
+  there; the API is there).
+- Doctor Mobile app: PoriyaVali/drmobile claude/nifty-archimedes-pwayib 9857416e uses
+  /loyalty/info and /loyalty/pay (prices in points on plans and the tailored builder, a
+  "pay with points" switch on the payment page). It does not call /loyalty/unpay and has
+  no history or redeem screen. Its tests run against a fake panel, not this server.
 - A run can be pushed with cheap back-to-back purchases (each one is still paid for);
   admins set the bonus sizes, 0 turns them off.
 - After checkout started, points need a cancel and a new order (by design, see above).
