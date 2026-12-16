@@ -68,9 +68,12 @@ Not run / risks
   apart from paid money). Orders an admin marks paid earn too.
 - No web user-panel or app screen yet (API only); no admin screen for per-user adjust
   (API only); no points expiry in phase 1.
-- v2board:install splits install.sql on every ";", and an older table comment already has
-  one ("...; null when unknown"), so install from scratch was broken before this branch.
-  Not changed here.
+- Found, not fixed here (also on main 8460290): v2board:install splits install.sql on every
+  ";" and ignores errors, and four older column comments contain ";". Replayed on MariaDB,
+  a fresh install finishes without v2_product, v2_user_network, v2_stat_user_device and
+  v2_mirror_export (main: 68 of 72 tables, this branch: 69 of 73). init.sh does not run v2board:update, so they stay
+  missing until the first ./update.sh. CI only checks for at least 47 tables. The loyalty
+  table, both new columns and its keys do come through the fresh install.
 
 ## Previous handoff - 2026-12-16 - Claude - node pull/push intervals: how low is safe, with floors
 
