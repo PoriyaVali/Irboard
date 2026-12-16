@@ -59,8 +59,8 @@ class ConfigSave extends FormRequest
         // server
         'server_api_url' => 'nullable|string',
         'server_token' => 'nullable|min:16',
-        'server_pull_interval' => 'integer',
-        'server_push_interval' => 'integer',
+        'server_pull_interval' => 'integer|min:' . \App\Services\NodeIntervals::PULL_MIN,
+        'server_push_interval' => 'integer|min:' . \App\Services\NodeIntervals::PUSH_MIN,
         'device_limit_mode' => 'in:0,1',
         'server_node_report_min_traffic' => 'integer', 
         'server_device_online_min_traffic' => 'integer', 
@@ -154,6 +154,8 @@ class ConfigSave extends FormRequest
             'logo.url' => 'فرمت آدرس لوگو نادرست است؛ باید شامل https:// باشد',
             'secure_path.min' => 'حداقل طول مسیر پنل مدیریت ۸ کاراکتر است',
             'secure_path.regex' => 'مسیر پنل مدیریت فقط می‌تواند حروف یا اعداد باشد',
+            'server_pull_interval.min' => 'فاصله زمانی بررسی دریافت نود دست‌کم ' . \App\Services\NodeIntervals::PULL_MIN . ' ثانیه است (پیشنهاد: ۱۰ تا ۱۵)',
+            'server_push_interval.min' => 'فاصله زمانی بررسی ارسال نود دست‌کم ' . \App\Services\NodeIntervals::PUSH_MIN . ' ثانیه است (پیشنهاد: ۲۰ تا ۳۰)',
         ];
     }
 }
