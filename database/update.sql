@@ -1817,7 +1817,7 @@ CREATE TABLE `v2_loyalty_log` (
   `user_id` int(11) NOT NULL,
   `points` int(11) NOT NULL COMMENT 'Earned (+) or spent (-)',
   `balance` int(11) NOT NULL COMMENT 'Points of the account after this row',
-  `type` varchar(16) NOT NULL COMMENT 'order, streak, gb, day, coupon, pay, unpay, refund, admin',
+  `type` varchar(16) NOT NULL COMMENT 'order, history, streak, gb, day, coupon, pay, unpay, refund, admin',
   `order_id` int(11) DEFAULT NULL COMMENT 'The paid order behind an order row, one row per order',
   `detail` varchar(255) DEFAULT NULL,
   `created_at` int(11) NOT NULL,

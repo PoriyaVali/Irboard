@@ -511,7 +511,8 @@ final class LoyaltyService
         ]);
     }
 
-    private static function log(int $userId, int $points, int $balance, string $type, ?string $detail, ?int $orderId = null, ?int $at = null): void
+    /** One row of the account's history. Call it under the account's row lock, with the balance just written. */
+    public static function log(int $userId, int $points, int $balance, string $type, ?string $detail, ?int $orderId = null, ?int $at = null): void
     {
         LoyaltyLog::create([
             'user_id' => $userId,
@@ -524,15 +525,21 @@ final class LoyaltyService
         ]);
     }
 
-    private static function notify(User $user, array $lines, int $balance): void
+    /**
+     * Tell the account's Telegram chat what changed, once the transaction
+     * commits. $delay (seconds) spreads a mass notice under Telegram's rate limit.
+     */
+    public static function notify(User $user, array $lines, int $balance, int $delay = 0): void
     {
         if (!$user->telegram_id || (string)config('v2board.telegram_bot_token', '') === '') return;
         $text = implode("\n", $lines) . "\nموجودی امتیاز شما: " . number_format($balance)
             . "\n\nاز دکمه «⭐ امتیاز من» در ربات می‌توانید امتیاز را به حجم، روز یا کد تخفیف تبدیل کنید یا با آن اشتراک بخرید.";
         $chatId = (int)$user->telegram_id;
-        $send = function () use ($chatId, $text) {
+        $send = function () use ($chatId, $text, $delay) {
             try {
-                SendTelegramJob::dispatch($chatId, $text);
+                // One statement: the job is queued when this temporary goes
+                // away, so a queue failure is still caught here.
+                SendTelegramJob::dispatch($chatId, $text)->delay($delay > 0 ? $delay : null);
             } catch (\Throwable $e) {
                 Log::warning('Loyalty notice not queued', ['exception' => get_class($e)]);
             }
