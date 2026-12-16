@@ -95,8 +95,10 @@ class ConfigController extends Controller
                 'loyalty_toman_per_point' => \App\Services\LoyaltyService::setting('loyalty_toman_per_point'),
                 'loyalty_gb_points' => \App\Services\LoyaltyService::setting('loyalty_gb_points'),
                 'loyalty_day_points' => \App\Services\LoyaltyService::setting('loyalty_day_points'),
-                'loyalty_coupon_toman' => \App\Services\LoyaltyService::setting('loyalty_coupon_toman'),
+                'loyalty_point_toman' => \App\Services\LoyaltyService::setting('loyalty_point_toman'),
                 'loyalty_daily_limit' => \App\Services\LoyaltyService::setting('loyalty_daily_limit'),
+                'loyalty_streak3_points' => \App\Services\LoyaltyService::setting('loyalty_streak3_points'),
+                'loyalty_streak6_points' => \App\Services\LoyaltyService::setting('loyalty_streak6_points'),
             ],
             'site' => [
                 'logo' => config('v2board.logo'),

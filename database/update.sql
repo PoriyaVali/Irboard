@@ -1817,7 +1817,7 @@ CREATE TABLE `v2_loyalty_log` (
   `user_id` int(11) NOT NULL,
   `points` int(11) NOT NULL COMMENT 'Earned (+) or spent (-)',
   `balance` int(11) NOT NULL COMMENT 'Points of the account after this row',
-  `type` varchar(16) NOT NULL COMMENT 'order, gb, day, coupon, admin',
+  `type` varchar(16) NOT NULL COMMENT 'order, streak, gb, day, coupon, pay, unpay, refund, admin',
   `order_id` int(11) DEFAULT NULL COMMENT 'The paid order behind an order row, one row per order',
   `detail` varchar(255) DEFAULT NULL,
   `created_at` int(11) NOT NULL,
@@ -1825,3 +1825,13 @@ CREATE TABLE `v2_loyalty_log` (
   UNIQUE KEY `uniq_order` (`order_id`),
   KEY `idx_user` (`user_id`,`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Loyalty points earned and spent';
+
+-- Loyalty points, second part: the run of back-to-back purchases on the
+-- account, and the points an order was paid with.
+ALTER TABLE `v2_user` ADD COLUMN `loyalty_streak` int(11) NOT NULL DEFAULT '0' COMMENT 'Back-to-back purchases in the current run (LoyaltyService)' AFTER `loyalty_points`;
+
+ALTER TABLE `v2_user` ADD COLUMN `loyalty_streak_order` int(11) NOT NULL DEFAULT '0' COMMENT 'Last order counted in the run' AFTER `loyalty_streak`;
+
+ALTER TABLE `v2_order` ADD COLUMN `loyalty_points` int(11) NOT NULL DEFAULT '0' COMMENT 'Loyalty points paid towards it' AFTER `balance_amount`;
+
+ALTER TABLE `v2_order` ADD COLUMN `loyalty_amount` int(11) NOT NULL DEFAULT '0' COMMENT 'Tomans those points covered' AFTER `loyalty_points`;

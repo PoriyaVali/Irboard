@@ -57,6 +57,8 @@ class UserRoute
             $router->get ('/loyalty/info', 'V1\\User\\LoyaltyController@info');
             $router->get ('/loyalty/history', 'V1\\User\\LoyaltyController@history');
             $router->post('/loyalty/redeem', 'V1\\User\\LoyaltyController@redeem');
+            $router->post('/loyalty/pay', 'V1\\User\\LoyaltyController@pay');
+            $router->post('/loyalty/unpay', 'V1\\User\\LoyaltyController@unpay');
             // Invite
             $router->get ('/invite/save', 'V1\\User\\InviteController@save');
             $router->get ('/invite/fetch', 'V1\\User\\InviteController@fetch');

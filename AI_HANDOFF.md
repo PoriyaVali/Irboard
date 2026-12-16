@@ -1,6 +1,75 @@
 # AI work log and handoff
 
-## Active handoff - 2026-12-16 - Claude - fresh install dropped four tables
+## Active handoff - 2026-12-16 - Claude - loyalty points, phase 2 (streak bonus, paying with points)
+
+Owner asked for more ways to earn and for points to pay plans: "3 / 6 renewals or purchases
+without a gap over 2 days" (owner confirmed: the 3rd and 6th back-to-back purchase) and
+"plans and the tailored package priced in points from an admin-set point value, paying all
+of it or part and the rest by the customer". Branch claude/loyalty-phase2, on top of
+claude/loyalty-points (PR 75, merged as 967db28), PR 77; server and bot only. The Doctor Mobile app
+part is separate (drmobile repo).
+
+What it does
+- Streak: OrderService::open() reads the account's plan_id/expired_at before openOnce()
+  and passes it to LoyaltyService::afterOpen(). A purchase continues the run when it was
+  placed (order created_at, not paid_at, so a late receipt approval does not break it)
+  at most 2 days after the previous subscription ended, or before. Counted: completed
+  plan orders with money or points paid (not top-ups, reset_price, products, gift
+  purchases, free orders). The 3rd and 6th of a run get loyalty_streak3_points (100) /
+  loyalty_streak6_points (300), then it starts over (9th = 3rd). v2_user.loyalty_streak and
+  loyalty_streak_order (last counted order id, so a replay cannot count twice).
+- Paying: loyalty_point_toman (40, replaces loyalty_coupon_toman, which is still read as a
+  fallback) is the value of a point for both codes and paying. LoyaltyService::payOrder
+  puts points on a pending order: ceil(total / value) when the points are enough,
+  otherwise all of them and the rest at the gateway. v2_order.loyalty_points and
+  loyalty_amount; total_amount is reduced. unpayOrder takes them off. Only before payment
+  starts (no payment_id, no v2_card_payments row) so a gateway link or card-to-card
+  request never disagrees with the order. Not for top-ups, gifts, products or staff.
+  cancel() gives the points back (restoreCancelledPoints) and a late payment on such a
+  cancelled order goes to the wallet. Points paid earn no points. Order lock then account
+  lock, as cancel() does.
+- API: /loyalty/info adds point_toman, pay_enabled, streak, streak_bonus; POST /loyalty/pay
+  and /loyalty/unpay (trade_no, session's own orders only). A fully covered order is then
+  checked out as free by /order/checkout.
+- Bot: checkout shows "⭐ پرداخت ... با N امتیاز" (or the share and "↩️ برگرداندن امتیاز"),
+  a full cover is paid at once; a code is refused once points are on (it changes the
+  price); plan screen lists each period in points; loyalty screen shows the point value
+  and the run; order details and history show the new rows (streak, pay, unpay, refund).
+- Admin: invite tab, "ارزش هر امتیاز (تومان)" and the two streak bonuses
+  (umi.js/umi-fa.js same bytes, blade -loyalty-2).
+
+Files
+- app/Services/LoyaltyService.php, app/Services/OrderService.php,
+  app/Http/Controllers/V1/User/LoyaltyController.php, app/Http/Routes/V1/UserRoute.php,
+  app/Http/Controllers/V1/Admin/ConfigController.php, app/Http/Requests/Admin/ConfigSave.php,
+  app/Services/Telegram/TelegramBotService.php, database/install.sql, database/update.sql,
+  public/assets/admin/umi.js, public/assets/admin/umi-fa.js, resources/views/admin.blade.php,
+  tests/Feature/LoyaltyPayAndStreakTest.php (new), tests/Feature/LoyaltyPointsTest.php
+  (renamed setting).
+
+Validation that actually ran
+- LoyaltyPayAndStreakTest 11 tests, LoyaltyPointsTest 12; full phpunit 755 OK, 214 skipped.
+- Mutations, each fails a test: gap ignored, paid_at instead of created_at, replay guard,
+  free orders counting, rounding down, payment-started guard, double tap, restore on
+  cancel, late payment to wallet, bot code guard, bot claimAction.
+- MariaDB 10.11 (local): update.sql part two applies and re-runs with only the ignored
+  duplicate errors. Races x3 each: 8 parallel pays -> points taken once; 4 pays vs 4
+  cancels -> no deadlock, account always back to 5000; 4 pays vs 4 unpays -> account +
+  order points always 5000 and the log matches.
+- Admin form in headless Chromium, both bundles: 7 fields, saves the new keys, no old key.
+
+Not run / risks
+- Not run on MySQL 8, webman, live Telegram, a real gateway or the web user panel (no UI
+  there; the API is there).
+- Doctor Mobile app: PoriyaVali/drmobile claude/nifty-archimedes-pwayib 9857416e uses
+  /loyalty/info and /loyalty/pay (prices in points on plans and the tailored builder, a
+  "pay with points" switch on the payment page). It does not call /loyalty/unpay and has
+  no history or redeem screen. Its tests run against a fake panel, not this server.
+- A run can be pushed with cheap back-to-back purchases (each one is still paid for);
+  admins set the bonus sizes, 0 turns them off.
+- After checkout started, points need a cancel and a new order (by design, see above).
+
+## Previous handoff - 2026-12-16 - Claude - fresh install dropped four tables
 
 Owner approved fixing it in its own PR. Branch claude/install-sql-split on main 8460290.
 

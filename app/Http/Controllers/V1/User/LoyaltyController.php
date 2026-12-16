@@ -27,7 +27,49 @@ class LoyaltyController extends Controller
             'daily_limit' => LoyaltyService::setting('loyalty_daily_limit'),
             'redeemed_today' => $user ? LoyaltyService::redeemedToday((int)$user->id) : 0,
             'coupon_days' => LoyaltyService::COUPON_DAYS,
+            // Paying with points: what one point is worth in tomans (0: off).
+            // A price in points is ceil(price / point_toman).
+            'point_toman' => $enabled ? LoyaltyService::pointToman() : 0,
+            'pay_enabled' => $enabled && LoyaltyService::pointToman() > 0 && $user && !$user->is_staff,
+            'streak' => $user ? LoyaltyService::streakStatus($user) : null,
+            'streak_bonus' => [3 => LoyaltyService::setting('loyalty_streak3_points'), 6 => LoyaltyService::setting('loyalty_streak6_points')],
         ]]);
+    }
+
+    /** Pay what is left of a pending order with points (all of it, or every point and the rest at the gateway). */
+    public function pay(Request $request)
+    {
+        $request->validate(['trade_no' => 'required|string|max:64']);
+        try {
+            $order = LoyaltyService::payOrder((int)$request->user['id'], (string)$request->input('trade_no'));
+        } catch (LoyaltyException $e) {
+            abort(422, $e->getMessage());
+        }
+        return response(['data' => $this->orderMoney($order)]);
+    }
+
+    /** Take the points off a pending order again, before its payment starts. */
+    public function unpay(Request $request)
+    {
+        $request->validate(['trade_no' => 'required|string|max:64']);
+        try {
+            $order = LoyaltyService::unpayOrder((int)$request->user['id'], (string)$request->input('trade_no'));
+        } catch (LoyaltyException $e) {
+            abort(422, $e->getMessage());
+        }
+        return response(['data' => $this->orderMoney($order)]);
+    }
+
+    private function orderMoney($order): array
+    {
+        return [
+            'trade_no' => $order->trade_no,
+            'total_amount' => (int)$order->total_amount,
+            'balance_amount' => (int)$order->balance_amount,
+            'loyalty_points' => (int)$order->loyalty_points,
+            'loyalty_amount' => (int)$order->loyalty_amount,
+            'points' => (int)User::whereKey($order->user_id)->value('loyalty_points'),
+        ];
     }
 
     public function history(Request $request)
