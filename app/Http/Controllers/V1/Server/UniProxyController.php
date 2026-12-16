@@ -4,6 +4,7 @@ namespace App\Http\Controllers\V1\Server;
 
 use App\Http\Controllers\Controller;
 use App\Protocols\Mihomo\Gateway;
+use App\Services\NodeIntervals;
 use App\Services\ServerService;
 use App\Services\UserService;
 use App\Utils\CacheKey;
@@ -192,7 +193,7 @@ class UniProxyController extends Controller
             if ($reportKey !== null && !Cache::put($reportKey, true, 86400)) {
                 throw new \RuntimeException('Could not save traffic report receipt.');
             }
-            Cache::put(CacheKey::get('SERVER_' . strtoupper($this->nodeType) . '_ONLINE_USER', $this->nodeInfo->id), count($data), max(180, 3 * (int)config('v2board.server_push_interval', 60)));
+            Cache::put(CacheKey::get('SERVER_' . strtoupper($this->nodeType) . '_ONLINE_USER', $this->nodeInfo->id), count($data), max(180, 3 * NodeIntervals::push()));
             Cache::put(CacheKey::get('SERVER_' . strtoupper($this->nodeType) . '_LAST_PUSH_AT', $this->nodeInfo->id), time(), 3600);
         };
         if ($reportKey === null) {
@@ -323,7 +324,7 @@ class UniProxyController extends Controller
                 'error' => 'Invalid online data format'
             ], 400);
         }
-        [$staleAfter, $keepFor] = self::aliveWindows((int)config('v2board.server_push_interval', 60));
+        [$staleAfter, $keepFor] = self::aliveWindows(NodeIntervals::push());
         $nodeKey = $this->nodeType . $this->nodeInfo->id;
         $countUniqueIPs = config('v2board.device_limit_mode', 0) == 1;
         $merge = function ($devices, array $ips) use ($nodeKey, $staleAfter, $countUniqueIPs) {
@@ -667,8 +668,8 @@ class UniProxyController extends Controller
             $response['host'] = $this->nodeInfo->host;
         }
         $response['base_config'] = [
-            'push_interval' => (int)config('v2board.server_push_interval', 60),
-            'pull_interval' => (int)config('v2board.server_pull_interval', 60),
+            'push_interval' => NodeIntervals::push(),
+            'pull_interval' => NodeIntervals::pull(),
             'node_report_min_traffic' => (int)config('v2board.server_node_report_min_traffic', 0),
             'device_online_min_traffic' => (int)config('v2board.server_device_online_min_traffic', 0)
         ];

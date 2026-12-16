@@ -1,6 +1,64 @@
 # AI work log and handoff
 
-## Active handoff - 2026-12-16 - Claude - scheduled work: fewer jobs, scans and outside calls
+## Active handoff - 2026-12-16 - Claude - node pull/push intervals: how low is safe, with floors
+
+Owner asked how far "فاصله زمانی بررسی دریافت نود" (server_pull_interval) and
+"فاصله زمانی بررسی ارسال نود" (server_push_interval) can go down without crashing or
+loading the nodes or the panel. Branch claude/node-intervals on main 7fdd8d6.
+
+What one node does (V2bX dev_new 74638df, read only): every pull = GET config (ETag),
+GET user (ETag, msgpack), GET alivelist; every push = POST push (X-Report-Id when there
+is traffic) + POST alive; status every 60 s, fixed. The next run is timed after the last
+one ends, so cycles never overlap; HTTP timeout 5 s; 0 or non-numeric means 60 s.
+
+Cost per request on the local MariaDB 10.11 + Redis (best of 7, ms):
+
+| panel users (node sees / active per push) | config 304 | user 304 | alivelist rebuilt | push + 3 jobs | alive | pull cycle | push cycle |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1,000 (228 / 50) | 0.77 | 2.20 | 2.36 | 7.26 | 1.52 | 5.33 | 8.78 |
+| 5,000 (1,143 / 250) | - | 5.58 | 7.06 | 25.25 | 2.93 | 13.52 | 28.17 |
+| 20,000 (4,571 / 1,000) | - | 18.5 | 20.3 | 86.6 | 8.7 | 39.6 | 95.3 |
+
+One whole minute of 20 nodes replayed through the HTTP kernel at 20,000 users and
+1,000 active per push (scratchpad sim.php), wall time incl. MariaDB/Redis = share of
+one core: 60/60 5.3%, 15/30 14.3%, 10/20 20.4%, 5/10 40.0% (120/340/500/980 requests a
+minute). Model N x (pull/Tpull + push/Tpush + status/60) agrees within ~15-20%.
+Redis: each push with traffic keeps a ~217-byte receipt 24 h (20 nodes at push 10 s =
+~37.5 MB, at 30 s ~12.5 MB); idle pushes keep none.
+Lower push gains little: usage reaches v2_user once a minute (traffic:update) and a
+device stays counted >= 100 s (aliveWindows). Lower pull makes a new/renewed account
+work, and a banned/expired one stop, sooner.
+Advice given: pull 10-15 s, push 20-30 s.
+
+Files (Claude):
+- app/Services/NodeIntervals.php (new): pull()/push() effective values; floors
+  PULL_MIN 5, PUSH_MIN 10; 0, empty or non-numeric -> 60 (as V2bX does).
+- app/Http/Controllers/V1/Server/UniProxyController.php: base_config intervals,
+  ONLINE_USER TTL and aliveWindows() use NodeIntervals.
+- app/Http/Controllers/V2/Server/ServerController.php: base_config intervals likewise.
+- app/Http/Requests/Admin/ConfigSave.php: integer|min:5 and integer|min:10 with Persian
+  messages that carry the advice.
+- public/assets/admin/umi.js and umi-fa.js (same bytes, still parse in node vm.Script):
+  the two field hints now say the minimum and the advice. public/assets/admin/1/umi.js
+  (Chinese) not changed.
+- resources/views/admin.blade.php: umi cache-buster + "-intervals-1".
+- tests/Feature/NodeIntervalsTest.php (new, 3 tests).
+
+Validation:
+- NodeIntervalsTest 3 OK; NodeApiContractTest 10, NodeApiCompatTest 10, NodeHotPathTest 3 OK.
+- vendor/bin/phpunit --fail-on-warning --fail-on-risky: 732 tests OK (214 skipped);
+  IRBOARD_NODE_SIMULATION=1 with local Redis: 214 OK.
+Not run: production MySQL 8, webman, Horizon with real workers, real V2bX nodes.
+
+Remaining risk / not changed:
+- A panel that already stores a value under the floor keeps working (the node is sent
+  the floor), but saving the admin "server" tab is refused until the field is raised.
+- Not changed: the node user list is still built in full before a 304 (18.5 ms at
+  20,000 users) and ALIVE_LIST is rebuilt after every alive report. Both matter only
+  at large scale with very low intervals.
+- Push receipts kept 24 h on purpose (long outages); lower push = more Redis memory.
+
+## Handoff - 2026-12-16 - Claude - scheduled work: fewer jobs, scans and outside calls
 
 Owner: continue "lowest resource use, fastest processing" after PR #72 (merged as
 9887efe). Branch claude/perf-scheduler on main 9887efe. Measured on the same local
