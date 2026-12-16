@@ -322,7 +322,7 @@ class OrderService
         foreach ($orders as $item) {
             $start = (int)($item->activated_at ?? $item->paid_at ?? $item->created_at);
             // Use the same calendar as subscription fulfilment.
-            $seconds = $this->periodEnd($item->period, $start) - $start;
+            $seconds = self::periodEnd($item->period, $start) - $start;
             if ($start + $seconds <= $now) break;
             $duration += $seconds;
             $paid += $item->total_amount + $item->balance_amount + $item->surplus_amount - $item->refund_amount;
@@ -558,10 +558,11 @@ class OrderService
         if ($timestamp < time()) {
             $timestamp = time();
         }
-        return $this->periodEnd($str, $timestamp);
+        return self::periodEnd($str, $timestamp);
     }
 
-    private function periodEnd($str, $timestamp)
+    /** When a period bought at $timestamp ends, in the Jalali calendar subscriptions are sold in. */
+    public static function periodEnd($str, $timestamp)
     {
         $months = self::STR_TO_TIME[$str] ?? 0;
         $result = $timestamp;

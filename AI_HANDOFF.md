@@ -1,6 +1,73 @@
 # AI work log and handoff
 
-## Active handoff - 2026-12-16 - Claude - loyalty points, phase 2 (streak bonus, paying with points)
+## Active handoff - 2026-12-16 - Claude - loyalty points for past purchases (loyalty:backfill)
+
+Owner asked that every account, old and new, gets the points of its existing purchase
+history. Owner chose: purchase points plus the back-to-back bonus (replayed), and one
+Telegram notice per account. Branch claude/loyalty-backfill on main 0c3bc98 (PRs 75-77
+merged). No PR opened yet.
+
+What it does
+- `php artisan loyalty:backfill` reports only (nothing written). `--apply` credits;
+  `--no-notify` skips the Telegram notice; `--user=ID` one account; `--per-second=20`
+  notices queued per second. Apply refuses while loyalty_enable is off; the report runs
+  whenever the schema is there.
+- Purchase points, exact: every opened order (status 3, or status 4 only when an opened
+  order's surplus_order_ids names it; a status 4 late payment that went to the wallet never
+  opened) with no v2_loyalty_log row gets one row of type 'history' worth
+  LoyaltyService::pointsFor() (top-ups 0, refunds negative), order_id set, so the unique key
+  and the live "row exists" check keep it once. A second run credits nothing.
+- Bonus, a replay: the account's plan and end date are rebuilt from its orders by today's
+  rules (buyByPeriod: change and no-carry renewal start now, else from the end; one-time no
+  end; tailored package its days; a reserved plan counts at purchase and takes effect at
+  v2_reserved_plans.activated_at, a waiting or cancelled one not yet). The 3rd and 6th of a
+  run get 'streak' rows like live ("TRADE_NO #n"); an order with any streak row is skipped.
+  Only orders before the account's first live 'order' row or first points-paid order are
+  replayed (the live run counted the rest). If the live run has not counted anything, the
+  account's loyalty_streak / loyalty_streak_order are set to the replay's end, so the next
+  live purchase continues the run.
+- An account whose history is worth <= 0 in total (refunds to wallet) is left alone and
+  counted in the report.
+- Notice after commit, not for banned accounts or without telegram_id/bot token:
+  "🎁 بابت N خرید قبلی شما X امتیاز ..." (+ "🔥 جایزهٔ خریدهای پشت‌سرهم: B") and the usual
+  balance/footer. SendTelegramJob is dispatched with delay floor(k / per-second).
+- Bot history shows 'history' rows as "خرید قبلی".
+
+Files
+- app/Services/LoyaltyHistoryService.php (new), app/Console/Commands/LoyaltyBackfill.php
+  (new), tests/Feature/LoyaltyBackfillTest.php (new, 19 tests).
+- app/Services/LoyaltyService.php: log() and notify() public, notify() takes a delay.
+- app/Services/OrderService.php: periodEnd() public static (same body).
+- app/Services/Telegram/TelegramBotService.php: 'history' label.
+- database/install.sql, database/update.sql: log type column comment lists 'history'.
+
+Validation that actually ran
+- LoyaltyBackfillTest 19 tests. Full phpunit 779 OK, 214 skipped (the opt-in
+  NodeLifecycleSimulationTest, as before).
+- 19 mutations, each fails a test: all/no status 4, logged orders recredited, cutoff from
+  live rows or from points-paid orders ignored, queued plan at purchase, tailored days
+  ignored, bonus dedupe, negative accounts credited, live state overwritten, banned told,
+  carry-over always/never, gaps ignored, --no-notify, --user, apply while off, dry run
+  writing, bot label.
+- Local MariaDB 10.11 + Redis queue, schema from install.sql, 2,000 synthetic accounts and
+  11,338 orders (random renewals, gaps, changes with surplus, refunds, top-ups, cancelled,
+  pending, reserved, tailored, 84 live accounts): report 2.6 s; apply equals the report;
+  balance = sum of rows and = last row's balance for every account; no history row on an
+  unopened/top-up/foreign order or a never-offset status 4; no order with two bonuses; no
+  replayed bonus at or after a live order; 505 notices in send_telegram (20 ready, the
+  rest delayed over ~25 s); second apply: 0.
+
+Not run / risks
+- Not run on production data, MySQL 8, live Telegram or Horizon actually sending the
+  delayed jobs.
+- The bonus is an estimate: plans set by hand, gift cards, trials and later rule changes
+  are not in the order table. The points are exact at today's loyalty_toman_per_point.
+- If some accounts bought after loyalty went live but before the backfill, their live run
+  started at 1 and is not joined with the replayed one (their older bonuses are still
+  credited). Run it soon after switching loyalty on.
+- The cost: report the total and its toman value first (dry run); admins decide.
+
+## Previous handoff - 2026-12-16 - Claude - loyalty points, phase 2 (streak bonus, paying with points)
 
 Owner asked for more ways to earn and for points to pay plans: "3 / 6 renewals or purchases
 without a gap over 2 days" (owner confirmed: the 3rd and 6th back-to-back purchase) and

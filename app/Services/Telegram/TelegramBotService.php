@@ -2504,6 +2504,7 @@ class TelegramBotService
             $amount = (int) $row['detail'];
             switch ($row['type']) {
                 case 'order': $why = $points > 0 ? 'خرید' : 'برگشت مبلغ سفارش به کیف پول'; break;
+                case 'history': $why = $points > 0 ? 'خرید قبلی' : 'برگشت مبلغ سفارش قبلی به کیف پول'; break;
                 case 'gb': $why = "＋{$amount} گیگابایت حجم"; break;
                 case 'day': $why = "＋{$amount} روز اشتراک"; break;
                 case 'coupon': $why = 'کد تخفیف <code>' . BotView::escape($row['detail']) . '</code>'; break;
