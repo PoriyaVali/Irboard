@@ -60,25 +60,27 @@ LUA;
         }
 
         $userIds = array_unique(array_merge(array_keys($uploads), array_keys($downloads)));
+        sort($userIds, SORT_NUMERIC);
         $time = time();
-        $casesU = [];
-        $casesD = [];
-        $idList = [];
 
-        foreach ($userIds as $userId) {
-            $casesU[] = "WHEN {$userId} THEN " . ($uploads[$userId] ?? 0);
-            $casesD[] = "WHEN {$userId} THEN " . ($downloads[$userId] ?? 0);
-            $idList[] = $userId;
-        }
-        $idListStr = implode(',', $idList);
-        $casesUStr = implode(' ', $casesU);
-        $casesDStr = implode(' ', $casesD);
         // Add inside SQL instead of writing a previously read counter value.
-        // Concurrent drains/admin increments cannot overwrite one another.
-        $sql = "UPDATE v2_user SET u = u + CASE id {$casesUStr} ELSE 0 END, d = d + CASE id {$casesDStr} ELSE 0 END, t = {$time}, updated_at = {$time} WHERE id IN ({$idListStr})";
+        // Sorted numeric chunks avoid max_allowed_packet limits and reduce lock deadlocks.
         try {
             DB::beginTransaction();
-            DB::statement($sql);
+            foreach (array_chunk($userIds, 500) as $batchIds) {
+                $casesU = [];
+                $casesD = [];
+                foreach ($batchIds as $userId) {
+                    $uid = (int)$userId;
+                    $casesU[] = "WHEN {$uid} THEN " . (int)($uploads[$uid] ?? 0);
+                    $casesD[] = "WHEN {$uid} THEN " . (int)($downloads[$uid] ?? 0);
+                }
+                $idListStr = implode(',', array_map('intval', $batchIds));
+                $casesUStr = implode(' ', $casesU);
+                $casesDStr = implode(' ', $casesD);
+                $sql = "UPDATE v2_user SET u = u + CASE id {$casesUStr} ELSE 0 END, d = d + CASE id {$casesDStr} ELSE 0 END, t = {$time}, updated_at = {$time} WHERE id IN ({$idListStr})";
+                DB::statement($sql);
+            }
             DB::commit();
         } catch (\Throwable $e) {
             DB::rollBack();

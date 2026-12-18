@@ -196,7 +196,7 @@ class UserController extends Controller
         }
         DB::beginTransaction();
         try {
-            $user = User::find($request->user['id']);
+            $user = User::lockForUpdate()->find($request->user['id']);
             if (!$user) {
                 abort(500, __('The user does not exist'));
             }
@@ -339,6 +339,9 @@ class UserController extends Controller
                 case 5:
                     if ($user->plan_id == null || ($user->expired_at !== null && $user->expired_at < $currentTime)) {
                         $plan = Plan::where('id', $giftcard->plan_id)->first();
+                        if (!$plan) {
+                            abort(500, __('Subscription plan does not exist'));
+                        }
                         $user->plan_id = $plan->id;
                         $user->group_id = $plan->group_id;
                         $user->transfer_enable = $plan->transfer_enable * 1073741824;
@@ -694,13 +697,16 @@ class UserController extends Controller
      */
     private function calculateBonus($amount, $bonusConfig)
     {
-        if (empty($bonusConfig) || $bonusConfig[0] === null) {
+        if (empty($bonusConfig) || !is_array($bonusConfig) || ($bonusConfig[0] ?? null) === null) {
             return 0;
         }
         
         $bonus = 0;
         foreach ($bonusConfig as $tier) {
-            list($minAmount, $bonusAmount) = explode(':', $tier);
+            if (!is_string($tier) || strpos($tier, ':') === false) {
+                continue;
+            }
+            list($minAmount, $bonusAmount) = explode(':', $tier, 2);
             $minAmount = (int)((float)$minAmount * 100);
             $bonusAmount = (int)((float)$bonusAmount * 100);
             
@@ -747,6 +753,10 @@ class UserController extends Controller
             ->get()
             ->map(function($item) {
                 $custom = $item->order && (int)$item->order->user_id === (int)$item->user_id && \App\Services\CustomPlanService::isCustom($item->order) ? $item->order->custom_snapshot : null;
+                $period = (string)$item->period;
+                $months = \App\Services\OrderService::STR_TO_TIME[$period]
+                    ?? (preg_match('/^month_(\d+)$/', $period, $m) ? (int)$m[1]
+                    : (preg_match('/^year_(\d+)$/', $period, $m) ? (int)$m[1] * 12 : 0));
                 return [
                     'id' => $item->id,
                     'plan_name' => $custom ? 'تعرفه دست‌دوز' : ($item->plan ? $item->plan->name : 'نامشخص'),
@@ -755,7 +765,7 @@ class UserController extends Controller
                     'custom_volume_gb' => $custom ? (int)$custom['volume_gb'] : null,
                     'custom_duration_days' => $custom ? (int)$custom['duration_days'] : null,
                     'period' => $item->period,
-                    'months' => (function($p) { if(preg_match('/^month_(\d+)$/', $p, $m)) return (int)$m[1]; if(preg_match('/^year_(\d+)$/', $p, $m)) return (int)$m[1]*12; return 0; })($item->period),
+                    'months' => $months,
                     'created_at' => $item->created_at
                 ];
             });

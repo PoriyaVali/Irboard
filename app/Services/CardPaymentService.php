@@ -329,18 +329,18 @@ class CardPaymentService
                 $cardPayment->status = CardPayment::STATUS_VERIFIED_PARTIAL;
                 $cardPayment->wallet_amount = $actualAmount;
 
-                // اضافه کردن به کیف پول
-                $userService = new UserService();
-                if (!$userService->addBalance($user->id, $actualAmount)) {
-                    throw new \RuntimeException('wallet credit failed');
-                }
-
-                // کنسل کردن سفارش
+                // کنسل کردن سفارش (before addBalance so lock order stays CardPayment -> Order -> User)
                 // Through OrderService, which also gives back the part of the
                 // order paid from the wallet (a no-op if it is already
                 // cancelled - the expiry job may have done it).
                 if ($order && (int)$order->status === 0) {
-                    (new OrderService($order))->cancel();
+                    (new OrderService($order))->cancel(true);
+                }
+
+                // اضافه کردن به کیف پول
+                $userService = new UserService();
+                if (!$userService->addBalance($user->id, $actualAmount)) {
+                    throw new \RuntimeException('wallet credit failed');
                 }
 
                 $resultMessage = "مبلغ {$this->formatAmount($actualAmount)} به کیف پول اضافه شد. سفارش لغو شد.";

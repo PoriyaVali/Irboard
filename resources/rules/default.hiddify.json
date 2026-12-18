@@ -81,7 +81,7 @@
       "tolerance": 80,
       "idle_timeout": "10m",
       "interrupt_exist_connections": false,
-      "outbounds": ["دکتر‌موبایل"]
+      "outbounds": []
     }
   ],
 

@@ -170,10 +170,14 @@ class MirrorBuild extends Command
 
         // Accounts that expired or were banned since the last build. Their rows
         // would otherwise sit there forever, and the relay would keep serving a
-        // subscription to someone who no longer has one.
-        $dropped = DB::table('v2_mirror_export')
-            ->whereNotIn('user_id', $this->eligible()->select('id'))
-            ->delete();
+        // subscription to someone who no longer has one. Never prune when building
+        // a single account (--user) or partial subset (--limit).
+        $dropped = 0;
+        if (!$this->option('user') && $limit <= 0) {
+            $dropped = DB::table('v2_mirror_export')
+                ->whereNotIn('user_id', $this->eligible()->select('id'))
+                ->delete();
+        }
 
         $this->info(sprintf(
             '  %d built, %d unchanged, %d dropped, %d failed in %.1fs',

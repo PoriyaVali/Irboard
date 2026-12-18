@@ -12,7 +12,7 @@ class WebmanRequest
     {
         Request::enableHttpMethodParameterOverride();
         $content = $GLOBALS['HTTP_RAW_REQUEST_DATA'] ?? '';
-        $parameters = $_POST;
+        $parameters = is_array($_POST ?? null) ? $_POST : [];
         // Mirror Symfony's capture behavior for forms sent with PUT/PATCH/DELETE.
         // Adapterman puts those in $_REQUEST, while Symfony needs the body bag.
         if (str_starts_with($_SERVER['CONTENT_TYPE'] ?? '', 'application/x-www-form-urlencoded')
@@ -21,7 +21,13 @@ class WebmanRequest
             parse_str($content, $parameters);
         }
         return Request::createFromBase(new SymfonyRequest(
-            $_GET, $parameters, [], $_COOKIE, $_FILES, $_SERVER, $content
+            is_array($_GET ?? null) ? $_GET : [],
+            $parameters,
+            [],
+            is_array($_COOKIE ?? null) ? $_COOKIE : [],
+            is_array($_FILES ?? null) ? $_FILES : [],
+            is_array($_SERVER ?? null) ? $_SERVER : [],
+            $content
         ));
     }
 }

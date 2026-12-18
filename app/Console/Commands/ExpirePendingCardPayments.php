@@ -18,7 +18,8 @@ class ExpirePendingCardPayments extends Command
         $debug = $this->option('debug');
         $now = time();
 
-        $rows = CardPayment::where('status', CardPayment::STATUS_PENDING)
+        $rows = CardPayment::with('order')
+            ->where('status', CardPayment::STATUS_PENDING)
             ->where('expires_at', '<', $now)
             ->limit(2000)
             ->get();
@@ -26,27 +27,38 @@ class ExpirePendingCardPayments extends Command
         $expired = 0; $fixedPaid = 0; $cancelledOrders = 0;
 
         foreach ($rows as $c) {
-            $order = Order::find($c->order_id);
+            $order = $c->order;
 
-            // سفارش پرداخت‌شده → رکورد کارت رو تأییدشده کن (نه منقضی)
-            if ($order && $order->status == 3) {
-                $c->status = CardPayment::STATUS_VERIFIED_FULL;
-                $c->updated_at = $now;
-                $c->save();
-                $fixedPaid++;
+            // سفارش از طریق درگاه دیگر پرداخت شده → رکورد کارت بلااستفاده را لغو کن (بدون تورم آمار کارت‌به‌کارت)
+            if ($order && in_array((int)$order->status, [1, 3, 4], true)) {
+                $updated = CardPayment::where('id', $c->id)
+                    ->where('status', CardPayment::STATUS_PENDING)
+                    ->update([
+                        'status' => CardPayment::STATUS_CANCELLED,
+                        'updated_at' => $now,
+                    ]);
+                if ($updated) {
+                    $fixedPaid++;
+                }
                 continue;
             }
 
-            // در غیر این صورت منقضی کن
-            $c->status = CardPayment::STATUS_EXPIRED;
-            $c->updated_at = $now;
-            $c->save();
+            // Atomic transition: skip if the user claimed or an admin settled it meanwhile.
+            $updated = CardPayment::where('id', $c->id)
+                ->where('status', CardPayment::STATUS_PENDING)
+                ->update([
+                    'status' => CardPayment::STATUS_EXPIRED,
+                    'updated_at' => $now,
+                ]);
+            if (!$updated) {
+                continue;
+            }
             $expired++;
 
             // اگه سفارش هنوز بازه، کنسلش کن
             // Through OrderService, which gives back the wallet part of the
             // order; the bare status write here kept it.
-            if ($order && $order->status == 0 && (new OrderService($order))->cancel()) {
+            if ($order && (int)$order->status === 0 && (new OrderService($order))->cancel()) {
                 $cancelledOrders++;
             }
         }

@@ -277,9 +277,11 @@ class Singbox
         }
         if ($server['network'] === 'tcp') {
             $tcpSettings = $server['networkSettings'] ?? ($server['network_settings'] ?? []);
-            if (isset($tcpSettings['header']['type']) && $tcpSettings['header']['type'] == 'http') $array['transport']['type'] = $tcpSettings['header']['type'];
-            if (isset($tcpSettings['header']['request']['headers']['Host'])) $array['transport']['host'] = $tcpSettings['header']['request']['headers']['Host'];
-            if (isset($tcpSettings['header']['request']['path'][0])) $array['transport']['path'] = $tcpSettings['header']['request']['path'][0];
+            if (isset($tcpSettings['header']['type']) && $tcpSettings['header']['type'] == 'http') {
+                $array['transport']['type'] = $tcpSettings['header']['type'];
+                if (isset($tcpSettings['header']['request']['headers']['Host'])) $array['transport']['host'] = $tcpSettings['header']['request']['headers']['Host'];
+                if (isset($tcpSettings['header']['request']['path'][0])) $array['transport']['path'] = $tcpSettings['header']['request']['path'][0];
+            }
         }
         if ($server['network'] === 'ws') {
             $array['transport']['type'] ='ws';
@@ -330,8 +332,8 @@ class Singbox
                 if ($server['tls'] == 2) {
                     $tlsConfig['reality'] = [
                         'enabled' => true,
-                        'public_key' => $tlsSettings['public_key'],
-                        'short_id' => $tlsSettings['short_id']
+                        'public_key' => $tlsSettings['public_key'] ?? '',
+                        'short_id' => $tlsSettings['short_id'] ?? ''
                     ];
                 }
                 $fingerprints = $tlsSettings['fingerprint'] ?? 'chrome';
@@ -351,10 +353,12 @@ class Singbox
         }
 
         if ($server['network'] === 'tcp') {
-            $tcpSettings = $server['network_settings'];
-            if (isset($tcpSettings['header']['type']) && $tcpSettings['header']['type'] == 'http') $array['transport']['type'] = $tcpSettings['header']['type'];
-            if (isset($tcpSettings['header']['request']['headers']['Host'])) $array['transport']['host'] = $tcpSettings['header']['request']['headers']['Host'];
-            if (isset($tcpSettings['header']['request']['path'][0])) $array['transport']['path'] = $tcpSettings['header']['request']['path'][0];
+            $tcpSettings = $server['network_settings'] ?? [];
+            if (isset($tcpSettings['header']['type']) && $tcpSettings['header']['type'] == 'http') {
+                $array['transport']['type'] = $tcpSettings['header']['type'];
+                if (isset($tcpSettings['header']['request']['headers']['Host'])) $array['transport']['host'] = $tcpSettings['header']['request']['headers']['Host'];
+                if (isset($tcpSettings['header']['request']['path'][0])) $array['transport']['path'] = $tcpSettings['header']['request']['path'][0];
+            }
         }
         if ($server['network'] === 'ws') {
             $array['transport']['type'] ='ws';
@@ -507,8 +511,8 @@ class Singbox
             if ($server['tls'] == 2) {
                 $tlsConfig['reality'] = [
                     'enabled' => true,
-                    'public_key' => $tlsSettings['public_key'],
-                    'short_id' => $tlsSettings['short_id']
+                    'public_key' => $tlsSettings['public_key'] ?? '',
+                    'short_id' => $tlsSettings['short_id'] ?? ''
                 ];
                 // REALITY authenticates the borrowed site's real certificate.
                 // Leaving insecure on would throw that away and turn the whole
@@ -532,10 +536,12 @@ class Singbox
         $array['tls'] = $tlsConfig;
 
         if ($server['network'] === 'tcp') {
-            $tcpSettings = $server['network_settings'];
-            if (isset($tcpSettings['header']['type']) && $tcpSettings['header']['type'] == 'http') $array['transport']['type'] = $tcpSettings['header']['type'];
-            if (isset($tcpSettings['header']['request']['headers']['Host'])) $array['transport']['host'] = $tcpSettings['header']['request']['headers']['Host'];
-            if (isset($tcpSettings['header']['request']['path'][0])) $array['transport']['path'] = $tcpSettings['header']['request']['path'][0];
+            $tcpSettings = $server['network_settings'] ?? [];
+            if (isset($tcpSettings['header']['type']) && $tcpSettings['header']['type'] == 'http') {
+                $array['transport']['type'] = $tcpSettings['header']['type'];
+                if (isset($tcpSettings['header']['request']['headers']['Host'])) $array['transport']['host'] = $tcpSettings['header']['request']['headers']['Host'];
+                if (isset($tcpSettings['header']['request']['path'][0])) $array['transport']['path'] = $tcpSettings['header']['request']['path'][0];
+            }
         }
         if ($server['network'] === 'ws') {
             $array['transport']['type'] ='ws';
@@ -559,18 +565,23 @@ class Singbox
 
     protected function buildHysteria($password, $server, $user)
     {
-        $parts = array_map('trim', explode(',', $server['port']));
+        $parts = array_map('trim', explode(',', (string)$server['port']));
         $portConfig = [];
         
         // 检查是否为单端口
         if (count($parts) === 1 && !str_contains($parts[0], '-')) {
             $port = (int)$parts[0];
         } else {
-            // 处理多端口情况 舍弃单独的端口 只保留范围端口
+            // 处理多端口情况: ranges become "a:b", single ports become "p:p"
             foreach ($parts as $part) {
                 if (str_contains($part, '-')) {
                     $portConfig[] = str_replace('-', ':', $part);
+                } elseif (ctype_digit($part)) {
+                    $portConfig[] = "{$part}:{$part}";
                 }
+            }
+            if (empty($portConfig) && isset($parts[0])) {
+                $port = (int)$parts[0];
             }
         }
 
@@ -580,8 +591,8 @@ class Singbox
             'domain_resolver' => 'local',
             'tls' => [
                 'enabled' => true,
-                'insecure' => $server['insecure'] ? true : false,
-                'server_name' => $server['server_name']
+                'insecure' => !empty($server['insecure']),
+                'server_name' => $server['server_name'] ?? ''
             ]
         ];
 

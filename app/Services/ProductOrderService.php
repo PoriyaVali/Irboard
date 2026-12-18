@@ -201,16 +201,23 @@ class ProductOrderService
     {
         if (!$product->show) self::fail(404, 'این محصول در دسترس نیست');
         if ((int)$product->price < 0) self::fail(422, 'قیمت این محصول معتبر نیست');
-        if ($product->per_user_limit !== null) {
-            $bought = Order::where('user_id', $user->id)->where('product_id', $product->id)
-                ->whereIn('status', [0, 1, 3])->count();
-            if ($bought >= (int)$product->per_user_limit) self::fail(422, 'به سقف خرید این محصول رسیده‌اید');
-        }
+        $exchangeRate = ExchangeService::getCurrentRate();
 
         DB::beginTransaction();
         try {
+            $lockedUser = User::lockForUpdate()->find($user->id);
+            if (!$lockedUser) self::fail(404, 'کاربر یافت نشد');
+            if ((new UserService())->isNotCompleteOrderByUserId((int)$lockedUser->id)) {
+                self::fail(422, 'شما یک سفارش در انتظار پرداخت دارید');
+            }
+            if ($product->per_user_limit !== null) {
+                $bought = Order::where('user_id', $lockedUser->id)->where('product_id', $product->id)
+                    ->whereIn('status', [0, 1, 3])->count();
+                if ($bought >= (int)$product->per_user_limit) self::fail(422, 'به سقف خرید این محصول رسیده‌اید');
+            }
+
             $order = new Order();
-            $order->user_id = $user->id;
+            $order->user_id = $lockedUser->id;
             $order->plan_id = 0;
             $order->product_id = $product->id;
             $order->product_snapshot = json_encode([
@@ -224,16 +231,16 @@ class ProductOrderService
             $order->type = self::ORDER_TYPE;
             $order->trade_no = Helper::generateOrderNo();
             $order->total_amount = (int)$product->price;
-            $order->exchange_rate = ExchangeService::getCurrentRate();
+            $order->exchange_rate = $exchangeRate;
 
-            if ($useWallet && $user->balance > 0 && $order->total_amount > 0 && !$user->is_staff) {
+            if ($useWallet && $lockedUser->balance > 0 && $order->total_amount > 0 && !$lockedUser->is_staff) {
                 $userService = new UserService();
-                $take = min((int)$user->balance, (int)$order->total_amount);
-                if (!$userService->addBalance($user->id, -$take)) self::fail(500, 'موجودی کافی نیست');
+                $take = min((int)$lockedUser->balance, (int)$order->total_amount);
+                if (!$userService->addBalance($lockedUser->id, -$take)) self::fail(500, 'موجودی کافی نیست');
                 $order->balance_amount = $take;
                 $order->total_amount -= $take;
             }
-            (new OrderService($order))->setInvite($user);
+            (new OrderService($order))->setInvite($lockedUser);
             if (!$order->save()) self::fail(500, 'ثبت سفارش ناموفق بود');
 
             if ($product->delivery === Product::DELIVERY_STOCK) {
@@ -275,7 +282,7 @@ class ProductOrderService
         DB::beginTransaction();
         try {
             $fresh = Order::lockForUpdate()->find($order->id);
-            if (!$fresh || (int)$fresh->status === 3) {
+            if (!$fresh || (int)$fresh->status !== 1) {
                 DB::rollBack();
                 return;
             }

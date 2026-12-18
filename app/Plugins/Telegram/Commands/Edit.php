@@ -466,16 +466,16 @@ class Edit extends Telegram {
             return;
         }
         
-        $amountInCents = $amount * 100; // تبدیل تومان به سنت
+        $amountToman = (int)$amount;
         $updatedCount = 0;
         $examples = [];
         
         DB::beginTransaction();
         try {
             foreach ($users as $user) {
-                $currentBalance = $user->balance ?: 0;
-                $oldBalanceToman = $currentBalance / 100;
-                $newBalance = $currentBalance + $amountInCents;
+                $currentBalance = (int)($user->balance ?: 0);
+                $oldBalanceToman = $currentBalance;
+                $newBalance = $currentBalance + $amountToman;
                 
                 // جلوگیری از موجودی منفی
                 if ($newBalance < 0) {
@@ -488,10 +488,10 @@ class Edit extends Telegram {
                 
                 // نمونه‌هایی برای نمایش (فقط 3 مورد اول)
                 if (count($examples) < 3) {
-                    $newBalanceToman = $newBalance / 100;
+                    $newBalanceToman = $newBalance;
                     $examples[] = "📧 " . substr($user->email, 0, 20) . "...\n" .
-                                 "   قبل: {$oldBalanceToman} تومان\n" .
-                                 "   بعد: {$newBalanceToman} تومان";
+                                 "   قبل: " . number_format($oldBalanceToman) . " تومان\n" .
+                                 "   بعد: " . number_format($newBalanceToman) . " تومان";
                 }
             }
             
@@ -751,7 +751,15 @@ class Edit extends Telegram {
     
     private function getUsersByFilter($filter)
     {
+        $filter = trim((string)$filter);
         $query = User::query();
+
+        if (strpos($filter, '@') !== false) {
+            return $query->where('email', $filter)->get();
+        }
+        if (ctype_digit($filter)) {
+            return $query->where('id', (int)$filter)->get();
+        }
         
         switch ($filter) {
             case 'active':
@@ -781,9 +789,11 @@ class Edit extends Telegram {
                 $query->where('is_admin', 0);
                 break;
             case 'all':
-            default:
                 // همه کاربران
                 break;
+            default:
+                // Never silently mutate every user on a typo or unknown filter.
+                return collect();
         }
         
         return $query->get();

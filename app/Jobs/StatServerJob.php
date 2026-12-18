@@ -47,37 +47,28 @@ class StatServerJob implements ShouldQueue
     public function handle()
     {
         $recordAt = strtotime(date('Y-m-d'));
-        if ($this->recordType === 'm') {
-            //
+        $u = 0;
+        $d = 0;
+        foreach ($this->data as $traffic) {
+            $u += (int)($traffic[0] ?? 0);
+            $d += (int)($traffic[1] ?? 0);
         }
+        $now = time();
+        $update = StatUserJob::addToStored(['u', 'd']);
+        $update['updated_at'] = $now;
+
         try {
             DB::beginTransaction();
-            $u = 0;
-            $d = 0;
-            foreach(array_keys($this->data) as $userId){
-                $u += $this->data[$userId][0];
-                $d += $this->data[$userId][1];
-            }
-            $serverdata = StatServer::lockForUpdate()
-                ->where('record_at', $recordAt)
-                ->where('server_id', $this->server['id'])
-                ->where('server_type', $this->protocol)
-                ->lockForUpdate()->first();
-            if ($serverdata) {
-                $serverdata->update([
-                    'u' => $serverdata['u'] + $u,
-                    'd' => $serverdata['d'] + $d
-                ]);
-            } else {
-                StatServer::create([
-                    'server_id' => $this->server['id'],
-                    'server_type' => $this->protocol,
-                    'u' => $u,
-                    'd' => $d,
-                    'record_type' => $this->recordType,
-                    'record_at' => $recordAt
-                ]);
-            }
+            StatServer::upsert([[
+                'server_id' => $this->server['id'],
+                'server_type' => $this->protocol,
+                'u' => $u,
+                'd' => $d,
+                'record_type' => $this->recordType,
+                'record_at' => $recordAt,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]], ['server_id', 'server_type', 'record_at'], $update);
             DB::commit();
         } catch (\Exception $e) {
             DB::rollback();

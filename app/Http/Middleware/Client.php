@@ -31,13 +31,16 @@ class Client
                     abort(403, 'token is error');
                 }
                 $usertoken = Cache::pull("otpn_{$token}");
+                if (!$usertoken) {
+                    abort(403, 'token is error');
+                }
                 Cache::forget("otp_{$usertoken}");
                 $token = $usertoken;
                 break;
             case 2:
                 $usertoken = Cache::get("totp_{$token}");
                 if (!$usertoken) {
-                    $timestep = (int)config('v2board.show_subscribe_expire', 5) * 60;
+                    $timestep = max(1, (int)config('v2board.show_subscribe_expire', 5)) * 60;
                     $counter = floor(time() / $timestep);
                     $counterBytes = pack('N*', 0) . pack('N*', $counter);
                     $idhash = Helper::base64DecodeUrlSafe($token);
@@ -55,7 +58,7 @@ class Client
                     }
                     $usertoken = $user->token;
                     $hash = hash_hmac('sha1', $counterBytes, $usertoken, false);
-                    if ($clienthash !== $hash) {
+                    if (!hash_equals($hash, (string)$clienthash)) {
                         abort(403, 'token is error');
                     }
                     Cache::put("totp_{$token}", $usertoken, $timestep);

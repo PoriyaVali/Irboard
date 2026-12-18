@@ -54,16 +54,18 @@ class OrderService
         $level = DB::transactionLevel();
         try {
             $fresh = Order::find($this->order->id);
-            if (!$fresh || (int)$fresh->status === 3) {
-                return; // already opened
+            if (!$fresh || (int)$fresh->status !== 1) {
+                return; // already opened, cancelled, or refunded
             }
             // The subscription as it was before this order: whether the purchase
             // continues a run of back-to-back purchases (loyalty bonus).
             $before = User::query()->whereKey($fresh->user_id)->first(['plan_id', 'expired_at']);
             $prior = $before ? ['plan_id' => $before->plan_id, 'expired_at' => $before->expired_at === null ? null : (int)$before->expired_at] : null;
-            $this->openOnce();
+            $opened = $this->openOnce();
             // Points for what this order took (or gave back); once per order.
-            LoyaltyService::afterOpen((int)$this->order->id, $prior);
+            if ($opened) {
+                LoyaltyService::afterOpen((int)$this->order->id, $prior);
+            }
         } finally {
             // A failure half way through openOnce() must not leave its
             // transaction open on a queue worker's long-lived connection,
@@ -77,42 +79,49 @@ class OrderService
         }
     }
 
-    private function openOnce()
+    private function openOnce(): bool
     {
         $order = $this->order;
         if ($order->is_gift) {
             GiftOrderService::fulfil($order);
-            return;
+            return true;
         }
         if (CustomPlanService::isCustom($order)) {
             CustomPlanService::fulfil($order);
-            return;
+            return true;
         }
         if (ProductOrderService::isProduct($order)) {
             ProductOrderService::fulfil($order);
-            return;
+            return true;
         }
         $this->user = User::find($order->user_id);
         if ($order->type == 9) {
             DB::beginTransaction();
+            $lockedOrder = Order::lockForUpdate()->find($order->id);
+            if (!$lockedOrder || (int)$lockedOrder->status !== 1) {
+                DB::rollBack();
+                return false;
+            }
             // Read the balance under a row lock, inside the transaction. The
             // user used to be read before the transaction without a lock, so a
             // top-up landing together with an auto-renewal or a gift card wrote
             // back a stale balance and one of the two changes was lost.
-            $this->user = User::lockForUpdate()->find($order->user_id);
-            $this->user->balance += $order->total_amount + $this->getbounus($order->total_amount);
+            $this->user = User::lockForUpdate()->find($lockedOrder->user_id);
+            $this->user->balance += $lockedOrder->total_amount + $this->getbounus($lockedOrder->total_amount);
 
             if (!$this->user->save()) {
                 DB::rollBack();
                 abort(500, 'شارژ حساب ناموفق بود');
             }
-            $order->status = 3;
-            if (!$order->save()) {
+            $lockedOrder->status = 3;
+            if (!$lockedOrder->save()) {
                 DB::rollBack();
                 abort(500, 'شارژ حساب ناموفق بود');
             }
             DB::commit();
-            return;
+            $order->status = 3;
+            $order->syncOriginalAttribute('status');
+            return true;
         }
 
         $plan = GiftOrderService::fixedPlan($order) ?? Plan::find($order->plan_id);
@@ -128,20 +137,24 @@ class OrderService
         // credited and used (and, since the old orders stayed un-offset, could
         // be credited again on the next order).
         if ($order->period !== 'reset_price' && empty($order->surplus_order_ids) && $this->shouldReserve($order)) {
-            $this->reservePlan($order, $plan);
-            return;
+            return $this->reservePlan($order, $plan);
         }
 
         DB::beginTransaction();
+        $lockedOrder = Order::lockForUpdate()->find($order->id);
+        if (!$lockedOrder || (int)$lockedOrder->status !== 1) {
+            DB::rollBack();
+            return false;
+        }
         // Same reason as the top-up above: take the balance fresh and locked
         // before this path writes the whole user row back.
-        $this->user = User::lockForUpdate()->find($order->user_id);
-        if ($order->refund_amount) {
-            $this->user->balance = $this->user->balance + $order->refund_amount;
+        $this->user = User::lockForUpdate()->find($lockedOrder->user_id);
+        if ($lockedOrder->refund_amount) {
+            $this->user->balance = $this->user->balance + $lockedOrder->refund_amount;
         }
-        if ($order->surplus_order_ids) {
+        if ($lockedOrder->surplus_order_ids) {
             try {
-                Order::whereIn('id', $order->surplus_order_ids)->update([
+                Order::whereIn('id', $lockedOrder->surplus_order_ids)->update([
                     'status' => 4
                 ]);
             } catch (\Exception $e) {
@@ -149,18 +162,18 @@ class OrderService
                 abort(500, 'فعال‌سازی ناموفق بود');
             }
         }
-        switch ((string)$order->period) {
+        switch ((string)$lockedOrder->period) {
             case 'onetime_price':
-                $this->buyByOneTime($order, $plan);
+                $this->buyByOneTime($lockedOrder, $plan);
                 break;
             case 'reset_price':
                 $this->buyByResetTraffic();
                 break;
             default:
-                $this->buyByPeriod($order, $plan);
+                $this->buyByPeriod($lockedOrder, $plan);
         }
 
-        switch ((int)$order->type) {
+        switch ((int)$lockedOrder->type) {
             case 1:
                 $this->openEvent(config('v2board.new_order_event_id', 0));
                 break;
@@ -178,8 +191,8 @@ class OrderService
             DB::rollBack();
             abort(500, 'فعال‌سازی ناموفق بود');
         }
-        $order->status = 3;
-        if (!$order->save()) {
+        $lockedOrder->status = 3;
+        if (!$lockedOrder->save()) {
             DB::rollBack();
             abort(500, 'فعال‌سازی ناموفق بود');
         }
@@ -191,6 +204,9 @@ class OrderService
         AddonBillingService::syncGrantExpiry($this->user->id, $this->user->expired_at);
 
         DB::commit();
+        $order->status = 3;
+        $order->syncOriginalAttribute('status');
+        return true;
     }
 
 
@@ -367,7 +383,7 @@ class OrderService
      * share. Such a payment is credited to the wallet instead, where it buys
      * the plan again at its full price.
      */
-    public function paid(string $callbackNo)
+    public function paid(string $callbackNo, bool $requireZeroAmount = false)
     {
         $order = $this->order;
         $dispatch = false;
@@ -379,6 +395,12 @@ class OrderService
                 return false;
             }
             $status = (int)$fresh->status;
+            if ($requireZeroAmount) {
+                if ($status !== 0 || (int)$fresh->total_amount > 0) {
+                    DB::rollBack();
+                    return false;
+                }
+            }
             if ($status !== 0 && $status !== 2) {
                 DB::rollBack();
                 return true;
@@ -448,11 +470,20 @@ class OrderService
      * and refunded on top. Cancelling one that is already cancelled is a no-op
      * that reports success, so a repeated cancel never refunds twice.
      */
-    public function cancel():bool
+    public function cancel(bool $allowClaimedCard = false):bool
     {
         $order = $this->order;
         DB::beginTransaction();
         try {
+            // Lock CardPayment before Order (matching CardPaymentService) so a
+            // concurrent card claim cannot race with cancel or deadlock.
+            if (!$allowClaimedCard && \App\Models\CardPayment::where('order_id', $order->id)
+                ->where('status', \App\Models\CardPayment::STATUS_CLAIMED)
+                ->lockForUpdate()
+                ->exists()) {
+                DB::rollBack();
+                return false;
+            }
             $fresh = Order::lockForUpdate()->find($order->id);
             if (!$fresh) {
                 DB::rollBack();
@@ -514,11 +545,7 @@ class OrderService
         if ($order->type === 1) $this->buyByResetTraffic();
 
         // 到期当天续费刷新流量
-        $expireDay = date('d', $this->user->expired_at);
-        $expireMonth = date('m', $this->user->expired_at);
-        $today = date('d');
-        $currentMonth = date('m');
-        if ($order->type === 2 && $expireMonth == $currentMonth && $expireDay === $today ) {
+        if ($order->type === 2 && $this->user->expired_at !== null && date('Y-m-d', (int)$this->user->expired_at) === date('Y-m-d')) {
             $this->buyByResetTraffic();
         }
 
@@ -587,12 +614,15 @@ class OrderService
 
     private function getbounus($total_amount) {
         $deposit_bounus = config('v2board.deposit_bounus', []);
-        if (empty($deposit_bounus) || $deposit_bounus[0] === null) {
+        if (empty($deposit_bounus) || !is_array($deposit_bounus) || ($deposit_bounus[0] ?? null) === null) {
             return 0;
         }
         $add = 0;
         foreach ($deposit_bounus as $tier) {
-            list($amount, $bounus) = explode(':', $tier);
+            if (!is_string($tier) || strpos($tier, ':') === false) {
+                continue;
+            }
+            list($amount, $bounus) = explode(':', $tier, 2);
             $amount = (float)$amount * 100;
             $bounus = (float)$bounus * 100;
             $amount = (int)$amount;
@@ -674,24 +704,32 @@ class OrderService
         return $user && empty($order->surplus_order_ids) && self::hasPlanToWaitFor($user);
     }
 
-    private function reservePlan($order, $plan)
+    private function reservePlan($order, $plan): bool
     {
         DB::beginTransaction();
         try {
+            $lockedOrder = Order::lockForUpdate()->find($order->id);
+            if (!$lockedOrder || (int)$lockedOrder->status !== 1) {
+                DB::rollBack();
+                return false;
+            }
             ReservedPlan::create([
                 'user_id' => $this->user->id,
-                'order_id' => $order->id,
+                'order_id' => $lockedOrder->id,
                 'plan_id' => $plan->id,
-                'period' => $order->period,
+                'period' => $lockedOrder->period,
                 'status' => 0,
                 'created_at' => time(),
                 'updated_at' => time()
             ]);
 
-            $order->status = 3;
-            $order->save();
+            $lockedOrder->status = 3;
+            $lockedOrder->save();
 
             DB::commit();
+            $order->status = 3;
+            $order->syncOriginalAttribute('status');
+            return true;
         } catch (\Exception $e) {
             DB::rollBack();
             abort(500, 'خطا در رزرو بسته');

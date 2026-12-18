@@ -76,20 +76,19 @@ class Stash
             }
         }
 
-        $config['proxies'] = array_merge($config['proxies'] ? $config['proxies'] : [], $proxy);
+        $config['proxies'] = array_merge($config['proxies'] ?? [], $proxy);
         foreach ($config['proxy-groups'] as $k => $v) {
             if (!is_array($config['proxy-groups'][$k]['proxies'])) continue;
             $isFilter = false;
             foreach ($config['proxy-groups'][$k]['proxies'] as $src) {
+                if (!$this->isRegex($src)) continue;
+                $isFilter = true;
+                $config['proxy-groups'][$k]['proxies'] = array_values(array_diff($config['proxy-groups'][$k]['proxies'], [$src]));
                 foreach ($proxies as $dst) {
-                    if (!$this->isRegex($src)) continue;
-                    $isFilter = true;
-                    $config['proxy-groups'][$k]['proxies'] = array_values(array_diff($config['proxy-groups'][$k]['proxies'], [$src]));
                     if ($this->isMatch($src, $dst)) {
                         array_push($config['proxy-groups'][$k]['proxies'], $dst);
                     }
                 }
-                if ($isFilter) continue;
             }
             if ($isFilter) continue;
             $config['proxy-groups'][$k]['proxies'] = array_merge($config['proxy-groups'][$k]['proxies'], $proxies);
@@ -226,8 +225,8 @@ class Stash
                    $array['servername'] = $tlsSettings['server_name'];
                 if ($server['tls'] == 2) {
                    $array['reality-opts'] = [];
-                   $array['reality-opts']['public-key'] = $tlsSettings['public_key'];
-                   $array['reality-opts']['short-id'] = $tlsSettings['short_id'];
+                   $array['reality-opts']['public-key'] = $tlsSettings['public_key'] ?? '';
+                   $array['reality-opts']['short-id'] = $tlsSettings['short_id'] ?? '';
                 }
                 $array['skip-cert-verify'] = ($tlsSettings['allow_insecure'] ?? 0) == 1 ? true : false;
                 $array['client-fingerprint'] = $tlsSettings['fingerprint'] ?? null;

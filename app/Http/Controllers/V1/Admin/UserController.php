@@ -33,11 +33,40 @@ class UserController extends Controller
         ]);
     }
 
+    private const ALLOWED_FILTER_KEYS = [
+        'id', 'email', 'transfer_enable', 'd', 'u', 'expired_at', 'uuid', 'token',
+        'plan_id', 'invite_by_email', 'invite_user_id', 'remarks', 'banned',
+        'is_admin', 'is_staff', 'balance', 'commission_balance', 'device_limit',
+        'speed_limit', 'telegram_id', 'created_at', 'updated_at', 't',
+    ];
+
+    private const ALLOWED_FILTER_CONDITIONS = ['=', '!=', '>', '>=', '<', '<=', 'like', '模糊', 'تقریبی'];
+
+    private const ALLOWED_SORT_COLUMNS = [
+        'id', 'email', 'u', 'd', 'total_used', 'transfer_enable', 'expired_at',
+        'balance', 'commission_balance', 'created_at', 'updated_at', 't',
+        'plan_id', 'banned', 'device_limit', 'speed_limit', 'last_login_at',
+    ];
+
+    private function safeSort($sort): string
+    {
+        return (is_string($sort) && in_array($sort, self::ALLOWED_SORT_COLUMNS, true)) ? $sort : 'created_at';
+    }
+
     private function filter(Request $request, $builder)
     {
         $filters = $request->input('filter');
-        if ($filters) {
+        if ($filters && is_array($filters)) {
             foreach ($filters as $k => $filter) {
+                if (!is_array($filter) || !isset($filter['key'], $filter['condition'])) {
+                    continue;
+                }
+                if (!in_array($filter['key'], self::ALLOWED_FILTER_KEYS, true)) {
+                    abort(422, 'فیلتر نامعتبر است');
+                }
+                if (!in_array($filter['condition'], self::ALLOWED_FILTER_CONDITIONS, true)) {
+                    abort(422, 'شرط فیلتر نامعتبر است');
+                }
                 if ($filter['condition'] === '模糊' || $filter['condition'] === 'تقریبی') {
                     $filter['condition'] = 'like';
                     $filter['value'] = "%{$filter['value']}%";
@@ -66,7 +95,7 @@ class UserController extends Controller
         $current = $request->input('current') ? $request->input('current') : 1;
         $pageSize = $request->input('pageSize') >= 10 ? $request->input('pageSize') : 10;
         $sortType = in_array($request->input('sort_type'), ['ASC', 'DESC']) ? $request->input('sort_type') : 'DESC';
-        $sort = $request->input('sort') ? $request->input('sort') : 'created_at';
+        $sort = $this->safeSort($request->input('sort'));
         $userModel = User::select(
             DB::raw('*'),
             DB::raw('(u+d) as total_used')
@@ -114,6 +143,9 @@ class UserController extends Controller
             abort(500, 'پارامتر نادرست است');
         }
         $user = User::find($request->input('id'));
+        if (!$user) {
+            abort(500, 'کاربر یافت نشد');
+        }
         if ($user->invite_user_id) {
             $user['invite_user'] = User::find($user->invite_user_id);
         }
@@ -136,17 +168,19 @@ class UserController extends Controller
         if (empty($id)) {
             abort(500, 'پارامتر نامعتبر');
         }
-        $reserved = \App\Models\ReservedPlan::find($id);
-        if (!$reserved) {
-            abort(500, 'بسته رزرو یافت نشد');
-        }
-        // Only one still waiting in the queue: an activated plan is the user's
-        // current plan, and marking it cancelled only falsified its record.
-        if ((int)$reserved->status !== 0) {
-            abort(500, 'این بسته رزرو قبلاً فعال یا لغو شده است');
-        }
-        $reserved->status = 2; // cancelled
-        $reserved->save();
+        DB::transaction(function () use ($id) {
+            $reserved = \App\Models\ReservedPlan::lockForUpdate()->find($id);
+            if (!$reserved) {
+                abort(500, 'بسته رزرو یافت نشد');
+            }
+            // Only one still waiting in the queue: an activated plan is the user's
+            // current plan, and marking it cancelled only falsified its record.
+            if ((int)$reserved->status !== 0) {
+                abort(500, 'این بسته رزرو قبلاً فعال یا لغو شده است');
+            }
+            $reserved->status = 2; // cancelled
+            $reserved->save();
+        });
         return response([
             'data' => true
         ]);
@@ -222,24 +256,17 @@ class UserController extends Controller
         $userModel = User::orderBy('id', 'asc');
         $this->filter($request, $userModel);
         $res = $userModel->get();
-        $plan = Plan::get();
-        for ($i = 0; $i < count($res); $i++) {
-            for ($k = 0; $k < count($plan); $k++) {
-                if ($plan[$k]['id'] == $res[$i]['plan_id']) {
-                    $res[$i]['plan_name'] = $plan[$k]['name'];
-                }
-            }
-        }
+        $planNames = Plan::pluck('name', 'id');
 
         $data = "ایمیل,موجودی,پورسانت معرفی,کل ترافیک,محدودیت دستگاه,ترافیک باقی‌مانده,زمان انقضای بسته,پلن اشتراک,آدرس اشتراک\r\n";
         foreach($res as $user) {
             $expireDate = $user['expired_at'] === NULL ? 'دائمی' : date('Y-m-d H:i:s', $user['expired_at']);
-            $balance = $user['balance'] / 100;
-            $commissionBalance = $user['commission_balance'] / 100;
+            $balance = (int)$user['balance'];
+            $commissionBalance = (int)$user['commission_balance'];
             $transferEnable = $user['transfer_enable'] ? $user['transfer_enable'] / 1073741824 : 0;
-            $deviceLimit = $user['devce_limit'] ? $user['devce_limit'] : NULL;
+            $deviceLimit = $user['device_limit'] ?? NULL;
             $notUseFlow = (($user['transfer_enable'] - ($user['u'] + $user['d'])) / 1073741824) ?? 0;
-            $planName = $user['plan_name'] ?? 'بدون اشتراک';
+            $planName = $planNames[$user['plan_id']] ?? 'بدون اشتراک';
             $subscribeUrl =  Helper::getSubscribeUrl($user['token']);
             $data .= "{$user['email']},{$balance},{$commissionBalance},{$transferEnable}, {$deviceLimit}, {$notUseFlow},{$expireDate},{$planName},{$subscribeUrl}\r\n";
 
@@ -332,7 +359,7 @@ class UserController extends Controller
     public function sendMail(UserSendMail $request)
     {
         $sortType = in_array($request->input('sort_type'), ['ASC', 'DESC']) ? $request->input('sort_type') : 'DESC';
-        $sort = $request->input('sort') ? $request->input('sort') : 'created_at';
+        $sort = $this->safeSort($request->input('sort'));
         $builder = User::orderBy($sort, $sortType);
         $this->filter($request, $builder);
         foreach ($builder->cursor() as $user) {
@@ -370,9 +397,13 @@ class UserController extends Controller
 
     public function allDel(Request $request)
     {
+        $filters = $request->input('filter');
+        if (empty($filters) || !is_array($filters)) {
+            abort(422, 'برای حذف انبوه باید حداقل یک فیلتر مشخص شود');
+        }
         $sortType = in_array($request->input('sort_type'), ['ASC', 'DESC']) ? $request->input('sort_type') : 'DESC';
-        $sort = $request->input('sort') ? $request->input('sort') : 'created_at';
-        $builder = User::orderBy($sort, $sortType);
+        $sort = $this->safeSort($request->input('sort'));
+        $builder = User::where('is_admin', 0)->orderBy($sort, $sortType);
         $this->filter($request, $builder);
 
         DB::beginTransaction();

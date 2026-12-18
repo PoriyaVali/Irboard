@@ -155,7 +155,7 @@ class Manager {
 		
 		foreach (array_filter(explode("\n", trim($out ?: ''))) as $pid) {
 			$pid = (int)$pid;
-			if ($pid <= 0 || $pid === getmypid()) continue;
+			if ($pid <= 0 || $pid === getmypid() || $pid === $master) continue;
 			
 			$cmd = trim((string)shell_exec("ps -o args= -p $pid 2>/dev/null"));
 			if ($cmd && (stripos($cmd, 'webman') !== false || stripos($cmd, 'workerman') !== false)) {
@@ -170,12 +170,14 @@ class Manager {
     public function checkWorkers() {
         $master = $this->getMasterPid();
         $count = $master > 0 ? count(array_filter(explode("\n", trim((string)shell_exec("pgrep -P {$master} 2>/dev/null") ?: '')))) : 0;
+        // Direct children of master include HTTP workers plus the Manager worker.
+        $expected = $this->workers + 1;
         
-        if ($count < $this->workers - 1) {
-            Logger::log("MONITOR", "Workers low: {$count}/{$this->workers}", "WARN");
+        if ($count < $expected - 1) {
+            Logger::log("MONITOR", "Workers low: {$count}/{$expected}", "WARN");
             $this->reload();
-        } elseif ($count > $this->workers + 2) {
-            Logger::log("MONITOR", "Workers high: {$count}/{$this->workers}", "WARN");
+        } elseif ($count > $expected + 2) {
+            Logger::log("MONITOR", "Workers high: {$count}/{$expected}", "WARN");
             $this->killZombies();
         }
     }
@@ -184,9 +186,11 @@ class Manager {
         $load = sys_getloadavg()[0];
         if ($load > $this->cpu * 2) Logger::log("RESOURCE", "HIGH CPU: {$load}", "FATAL");
         
-        $mem = explode(' ', trim((string)shell_exec("free -m | awk '/^Mem:/{print \$3, \$2}'")));
-        $pct = round(($mem[0] / $mem[1]) * 100, 1);
-        if ($pct > 90) Logger::log("RESOURCE", "CRITICAL RAM: {$pct}%", "FATAL");
+        $mem = preg_split('/\s+/', trim((string)shell_exec("free -m | awk '/^Mem:/{print \$3, \$2}'")));
+        if (count($mem) === 2 && (int)$mem[1] > 0) {
+            $pct = round(((int)$mem[0] / (int)$mem[1]) * 100, 1);
+            if ($pct > 90) Logger::log("RESOURCE", "CRITICAL RAM: {$pct}%", "FATAL");
+        }
     }
     
     private function getMasterPid(): int {

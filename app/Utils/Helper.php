@@ -131,7 +131,7 @@ class Helper
                 return url($path);
                 break;
             case 2:
-                $timestep = (int)config('v2board.show_subscribe_expire', 5) * 60;
+                $timestep = max(1, (int)config('v2board.show_subscribe_expire', 5)) * 60;
                 $counter = floor(time() / $timestep);
                 $counterBytes = pack('N*', 0) . pack('N*', $counter);
                 $hash = hash_hmac('sha1', $counterBytes, $token, false);
@@ -332,7 +332,7 @@ class Helper
             $uri .= "?plugin=obfs-local;obfs=http;obfs-host={$server['obfs-host']};path={$server['obfs-path']}";
         } else if ((($server['network'] ?? null) == 'http') && isset($server['network_settings']['Host'])) {
             $path = $server['network_settings']['path'] ?? '/';
-            $uri .= "?plugin=obfs-local;obfs=tls;obfs-host={$server['network_settings']['Host']};path={$path}";
+            $uri .= "?plugin=obfs-local;obfs=http;obfs-host={$server['network_settings']['Host']};path={$path}";
         }
         return $uri."#{$name}\r\n";
     }
@@ -509,10 +509,11 @@ class Helper
             $obfs_password = rawurlencode($server['obfs_password']);
             $uri .= $server['version'] == 2 ? 
                 "&obfs={$server['obfs']}&obfs-password={$obfs_password}" :
-                "&obfs={$server['obfs']}&obfsParam{$obfs_password}";
+                "&obfs={$server['obfs']}&obfsParam={$obfs_password}";
         }
         if (count($parts) !== 1 || strpos($parts[0], '-') !== false) {
-            $uri .= "&mport={$server['mport']}";
+            $mport = $server['mport'] ?? $server['port'];
+            $uri .= "&mport={$mport}";
         }
         return "{$uri}#{$name}\r\n";
     }
@@ -522,7 +523,7 @@ class Helper
         $remote = self::formatHost($server['host']);
         $name = self::encodeURIComponent($server['name']);
 
-        $parts = explode(",", $server['port']);
+        $parts = explode(",", (string)$server['port']);
         $firstPort = strpos($parts[0], '-') !== false ? explode('-', $parts[0])[0] : $parts[0];
         $tlsSettings = $server['tls_settings'] ?? [];
         $insecure = $tlsSettings['allow_insecure'] ?? 0;
@@ -534,7 +535,8 @@ class Helper
             $uri .= "&obfs={$server['obfs']}&obfs-password={$obfs_password}";
         }
         if (count($parts) !== 1 || strpos($parts[0], '-') !== false) {
-            $uri .= "&mport={$server['mport']}";
+            $mport = $server['mport'] ?? $server['port'];
+            $uri .= "&mport={$mport}";
         }
         return "{$uri}#{$name}\r\n";
     }

@@ -8,8 +8,13 @@ namespace App\Protocols\Mihomo;
  */
 class ProtocolRegistry
 {
+    private static ?array $allCache = null;
+
     public static function all(): array
     {
+        if (self::$allCache !== null) {
+            return self::$allCache;
+        }
         $examples = self::examples();
         $definitions = [
             'ssr' => [
@@ -205,7 +210,7 @@ class ProtocolRegistry
             }
             unset($definition['options']);
         }
-        return $definitions;
+        return self::$allCache = $definitions;
     }
 
     public static function types(): array { return array_keys(self::all()); }

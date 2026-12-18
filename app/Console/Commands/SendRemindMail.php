@@ -39,14 +39,25 @@ class SendRemindMail extends Command
      */
     public function handle()
     {
-        ini_set('memory_limit', -1);
-        $users = User::all();
         $mailService = new MailService();
-        foreach ($users as $user) {
-            if ($user->remind_expire) $mailService->remindExpire($user);
-            if (!($user->expired_at !== NULL && $user->expired_at < time()) && $user->remind_traffic) {
-                $mailService->remindTraffic($user);
-            }
-        }
+        $now = time();
+        User::select(['id', 'email', 'u', 'd', 'transfer_enable', 'expired_at', 'remind_expire', 'remind_traffic'])
+            ->where(function ($q) {
+                $q->where('remind_expire', 1)->orWhere('remind_traffic', 1);
+            })
+            ->where(function ($q) use ($now) {
+                $q->whereNull('expired_at')->orWhere('expired_at', '>=', $now - 86400);
+            })
+            ->orderBy('id')
+            ->chunkById(500, function ($users) use ($mailService, $now) {
+                foreach ($users as $user) {
+                    if ($user->remind_expire) {
+                        $mailService->remindExpire($user);
+                    }
+                    if (!($user->expired_at !== NULL && $user->expired_at < $now) && $user->remind_traffic) {
+                        $mailService->remindTraffic($user);
+                    }
+                }
+            });
     }
 }

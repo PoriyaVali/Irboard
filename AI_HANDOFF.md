@@ -1,6 +1,102 @@
 # AI work log and handoff
 
-## Active handoff - 2026-12-16 - Claude - loyalty points for past purchases (loyalty:backfill)
+## Active handoff - 2026-12-17 - Antigravity - deep audit, bug fixes & performance optimization
+
+Owner asked for a deep review, debugging, bug-fixing, and performance optimization pass
+across Irboard, then asked to apply the changes on GitHub. Branch `fix/deep-audit-stability-perf`
+based on `main` (`ace8cc1`).
+
+What it does
+- Orders, payments & concurrency:
+  - `OrderService::open()`, `openOnce()`, `reservePlan()` require `status === 1` under
+    `Order::lockForUpdate()` inside transactions, closing double-fulfillment and wallet
+    double-credit races. `OrderService::paid()` supports `requireZeroAmount` for free
+    checkouts under lock. `OrderService::cancel()` locks `CardPayment` (`STATUS_CLAIMED`)
+    before `Order` (consistent global lock order `CardPayment -> Order -> User`).
+  - `User\OrderController::checkout()` locks the order during status check and metadata
+    persistence before calling the gateway, and passes `requireZeroAmount: true` on the
+    free path.
+  - `LoyaltyService::payOrder()` / `unpayOrder()` keep `commission_balance` proportional
+    when points pay or unpay an order.
+  - `CardPaymentService::verifyWithDifferentAmount()` cancels the order before crediting
+    wallet balance (eliminating AB-BA deadlock).
+  - `ExpirePendingCardPayments` transitions pending card rows atomically and marks
+    abandoned rows on already-paid orders as cancelled.
+  - `ProductOrderService` moves `ExchangeService::getCurrentRate()` outside the DB
+    transaction, locks the user before checking limits/pending orders, and requires
+    `status === 1` in `fulfil()`.
+  - `Guest\PaymentController::notify()` lets `status === 2` orders through to gateway
+    verification so verified late payments reconcile to wallet; `PaymentService::pay()`
+    passes `order_id`; `routes/web.php` binds `ZibalPayment` default; `Admin\PaymentController`
+    clears payment config caches on show/save/drop.
+  - `CheckCommission` excludes refunded-to-wallet `status = 4` orders from auto-approval.
+- Security & admin/staff controllers:
+  - `AuthController::register()` checks existing email before testing OTP, adds 5-attempt
+    OTP lockout, and `CommController` uses `random_int(100000, 999999)`.
+  - `Staff\ResellerController` enforces non-admin/non-staff customer scoping, revokes
+    sessions on ban/email change, clears `password_salt` on password change, blocks
+    hidden/custom plans, clamps discount `[0, 100]`, locks customer row, and sets
+    `expired_at = null` for `onetime_price`.
+  - `Admin\UserController` allowlists filter/sort inputs, guards `allDel()`, null user
+    checks, lock on `deleteReservedPlan()`, and fixes `dumpCSV()` units/typos.
+  - `Admin\OrderController` fixes email `like` filter; `Admin\PlanController::drop()`
+    guards missing id; `User\UserController` locks `newPeriod()`, guards null plan in
+    `redeemgiftcard()`, and maps reserved plan period keys properly.
+- Cron, jobs, Horizon & Telegram bot:
+  - `CheckPendingPayments` adds `Cache::lock`, filters unused tracks, restores
+    wallet/points/coupons/stock on expiry, and avoids stale model overwrites.
+  - `AuditPayments` uses Unix timestamps and chunked/batched queries; `MirrorBuild` skips
+    pruning when `--user` or `--limit` is passed; `ResetTraffic` fixes missing `break;`
+    in `case 3:`, wraps lock in `try/finally`, chunks updates; `SendRemindMail` filters
+    in SQL + `chunkById(500)`; `TrafficUpdate` sorts IDs and chunks updates; `CheckRenewal`
+    caches plans, locks user before balance check, moves side effects after commit;
+    `CheckTicket` uses a single indexed `UPDATE`; `SendScheduledBackup` runs in background
+    with `pipefail`, avoids stdout pipe deadlock, and checks exit code; `Kernel.php` adds
+    `withoutOverlapping()` to `check:ticket` and `send:remindMail`.
+  - `StatServerJob` uses atomic `StatServer::upsert()`; `TrafficFetchJob` preserves
+    idempotency marker after committed addon charge; `SendEmailJob` purges `mail.manager`,
+    removes `sleep(2)`, redacts SMTP password; `config/horizon.php` sets `memory_limit`
+    to 64 MB.
+  - Telegram `Edit`, `Admin`, `Search` commands fix Toman `/ 100` / `* 100` bugs,
+    broad-match default filter, timestamp queries, password hash disclosure, and broken
+    `v2_stat` query; `TelegramBotService` caches positive channel membership (180s),
+    memoizes plugin commands, persists settings via `BotSetting::set()`, and guards null
+    card payments.
+- Runtime, hot paths, protocols & schema:
+  - `start.php` wraps request handling and OB cleanup in `try/finally`, rolls back
+    leftover transactions, and resets auth guards & locale; `webman.php` fixes zombie
+    killing, worker count, and `free -m` parsing; `WebmanRequest`, `Language`, `UAfilter`,
+    `Client`, `CORS` harden per-request state, nullable headers, and division-by-zero.
+  - `UniProxyController` restores `memory_limit` in `finally` and avoids double
+    `json_encode()`; `ServerService` rewrites `getAvailableUsers()` correlated subquery
+    into a 2-branch `UNION` and avoids redundant `parent_id`/`lastCheckAt` work;
+    `ProtocolRegistry` and `ClientController` cache protocol discovery statically;
+    `StatisticalService` uses indexed `record_at` and fixes Toman units.
+  - Protocol fixes in `default.hiddify.json`, `Singbox`, `SingboxOld`, `Clash*`, `Stash`,
+    `Shadowrocket`, `Helper.php`, and `UserService`.
+  - `database/install.sql` and `database/update.sql` add hot-path composite/lookup indexes
+    and widen `v2_stat` totals (`order_total`, `paid_total`, `commission_total`) to
+    `bigint(20)`.
+  - `tests/Feature/DeepAuditRegressionTest.php` adds 15 feature regression tests.
+
+Validation that actually ran
+- PHP syntax lint across all PHP files (`app`, `config`, `database`, `routes`, `tests`,
+  `start.php`, `webman.php`): 0 errors.
+- Full PHPUnit suite with `IRBOARD_NODE_SIMULATION=1 REDIS_HOST=127.0.0.1` (in-memory
+  SQLite + local Redis): 794 tests, 15,212 assertions, 0 errors, 0 failures, 0 warnings,
+  0 risky, 0 skipped.
+- `python3 tests/WebmanLifecycleTest.py`: OK.
+- `python3 tests/NodePortProbeTest.py`: 18 tests OK.
+- `python3 tests/NodePortsAgentTest.py`: 23 tests OK.
+- `node --test tests/AdminPriceInputTest.cjs`: 11/11 pass.
+
+Not run / risks
+- Not yet run locally against live MySQL 8 / MariaDB, production data, live Telegram API,
+  or live Zibal gateway (GitHub Actions CI will run the MariaDB schema, installer, and
+  multi-PHP matrix checks on the PR).
+- On production deploy, apply `database/update.sql` and restart `webman` + `horizon`.
+
+## Previous handoff - 2026-12-16 - Claude - loyalty points for past purchases (loyalty:backfill)
 
 Owner asked that every account, old and new, gets the points of its existing purchase
 history. Owner chose: purchase points plus the back-to-back bonus (replayed), and one

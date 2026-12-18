@@ -277,11 +277,17 @@ final class LoyaltyService
             if (!$user || $user->banned) throw new LoyaltyException('حساب شما در دسترس نیست.');
             if ((int)$order->loyalty_points > 0 && (int)$order->status === 0) return $order;
             if ($problem = self::payProblem($order, $user)) throw new LoyaltyException($problem);
-            $points = min((int)$user->loyalty_points, self::pointsToCover((int)$order->total_amount));
-            $amount = min((int)$order->total_amount, $points * self::pointToman());
+            $beforeTotal = (int)$order->total_amount;
+            $points = min((int)$user->loyalty_points, self::pointsToCover($beforeTotal));
+            $amount = min($beforeTotal, $points * self::pointToman());
             $order->loyalty_points = $points;
             $order->loyalty_amount = $amount;
-            $order->total_amount = (int)$order->total_amount - $amount;
+            $order->total_amount = $beforeTotal - $amount;
+            if ((int)$order->commission_balance > 0 && $beforeTotal > 0) {
+                $order->commission_balance = $order->total_amount <= 0
+                    ? 0
+                    : (int)round((int)$order->commission_balance * ($order->total_amount / $beforeTotal));
+            }
             $order->saveOrFail();
             $balance = (int)$user->loyalty_points - $points;
             DB::table('v2_user')->where('id', $user->id)->update(['loyalty_points' => $balance]);
@@ -311,6 +317,10 @@ final class LoyaltyService
             $order->total_amount = (int)$order->total_amount + (int)$order->loyalty_amount;
             $order->loyalty_points = 0;
             $order->loyalty_amount = 0;
+            if ($order->invite_user_id) {
+                $order->commission_balance = 0;
+                (new OrderService($order))->setInvite($user);
+            }
             $order->saveOrFail();
             $balance = (int)$user->loyalty_points + $points;
             DB::table('v2_user')->where('id', $user->id)->update(['loyalty_points' => $balance]);

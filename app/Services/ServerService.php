@@ -333,13 +333,14 @@ class ServerService
         $servers = self::nodeRows(ServerTuic::class)->keyBy('id');
         foreach ($servers as $key => $v) {
             if (!$v['show']) continue;
-            $servers[$key]['type'] = 'tuic';
-            $servers[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_TUIC_LAST_CHECK_AT', $v['id']));
             if (!$this->groupCanReach($userGroupIds, $v['group_id'])) continue;
+            $servers[$key]['type'] = 'tuic';
+            $checkId = $v['id'];
             if (isset($servers[$v['parent_id']])) {
-                $servers[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_TUIC_LAST_CHECK_AT', $v['parent_id']));
+                $checkId = $v['parent_id'];
                 $servers[$key]['created_at'] = $servers[$v['parent_id']]['created_at'];
             }
+            $servers[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_TUIC_LAST_CHECK_AT', $checkId));
             $availableServers[] = $servers[$key]->toArray();
         }
         return $availableServers;
@@ -352,13 +353,14 @@ class ServerService
         $servers = self::nodeRows(ServerHysteria::class)->keyBy('id');
         foreach ($servers as $key => $v) {
             if (!$v['show']) continue;
-            $servers[$key]['type'] = 'hysteria';
-            $servers[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_HYSTERIA_LAST_CHECK_AT', $v['id']));
             if (!$this->groupCanReach($userGroupIds, $v['group_id'])) continue;
+            $servers[$key]['type'] = 'hysteria';
+            $checkId = $v['id'];
             if (isset($servers[$v['parent_id']])) {
-                $servers[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_HYSTERIA_LAST_CHECK_AT', $v['parent_id']));
+                $checkId = $v['parent_id'];
                 $servers[$key]['created_at'] = $servers[$v['parent_id']]['created_at'];
             }
+            $servers[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_HYSTERIA_LAST_CHECK_AT', $checkId));
             $servers[$key]['server_key'] = Helper::getServerKey($servers[$key]['created_at'], 16);
             $availableServers[] = $servers[$key]->toArray();
         }
@@ -372,16 +374,17 @@ class ServerService
         $shadowsocks = self::nodeRows(ServerShadowsocks::class)->keyBy('id');
         foreach ($shadowsocks as $key => $v) {
             if (!$v['show']) continue;
-            $shadowsocks[$key]['type'] = 'shadowsocks';
-            $shadowsocks[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_SHADOWSOCKS_LAST_CHECK_AT', $v['id']));
             if (!$this->groupCanReach($userGroupIds, $v['group_id'])) continue;
-            if (strpos($v['port'], '-') !== false) {
+            $shadowsocks[$key]['type'] = 'shadowsocks';
+            if (strpos((string)$v['port'], '-') !== false) {
                 $shadowsocks[$key]['port'] = Helper::randomPort($v['port']);
             }
+            $checkId = $v['id'];
             if (isset($shadowsocks[$v['parent_id']])) {
-                $shadowsocks[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_SHADOWSOCKS_LAST_CHECK_AT', $v['parent_id']));
+                $checkId = $v['parent_id'];
                 $shadowsocks[$key]['created_at'] = $shadowsocks[$v['parent_id']]['created_at'];
             }
+            $shadowsocks[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_SHADOWSOCKS_LAST_CHECK_AT', $checkId));
             // The node (V2bX) serves plain shadowsocks: neither of its cores
             // has a simple-obfs server. Handing clients an obfs plugin made
             // every connection to such a node fail, so it is never offered;
@@ -400,16 +403,17 @@ class ServerService
         $anytls = self::nodeRows(ServerAnytls::class)->keyBy('id');
         foreach ($anytls as $key => $v) {
             if (!$v['show']) continue;
-            $anytls[$key]['type'] = 'anytls';
-            $anytls[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_ANYTLS_LAST_CHECK_AT', $v['id']));
             if (!$this->groupCanReach($userGroupIds, $v['group_id'])) continue;
-            if (strpos($v['port'], '-') !== false) {
+            $anytls[$key]['type'] = 'anytls';
+            if (strpos((string)$v['port'], '-') !== false) {
                 $anytls[$key]['port'] = Helper::randomPort($v['port']);
             }
+            $checkId = $v['id'];
             if (isset($anytls[$v['parent_id']])) {
-                $anytls[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_ANYTLS_LAST_CHECK_AT', $v['parent_id']));
+                $checkId = $v['parent_id'];
                 $anytls[$key]['created_at'] = $anytls[$v['parent_id']]['created_at'];
             }
+            $anytls[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_ANYTLS_LAST_CHECK_AT', $checkId));
             // tls_settings now carries SECRETS - the REALITY private_key and the
             // ECH private key - and this array is handed straight to every
             // customer's subscription. Strip them exactly as getAvailableVless
@@ -434,13 +438,14 @@ class ServerService
         $v2node = self::nodeRows(ServerV2node::class)->keyBy('id');
         foreach ($v2node as $key => $v) {
             if (!$v['show']) continue;
-            $v2node[$key]['type'] = 'v2node';
-            $v2node[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_V2NODE_LAST_CHECK_AT', $v['id']));
             if (!$this->groupCanReach($userGroupIds, $v['group_id'])) continue;
+            $v2node[$key]['type'] = 'v2node';
+            $checkId = $v['id'];
             if (isset($v2node[$v['parent_id']])) {
-                $v2node[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_V2NODE_LAST_CHECK_AT', $v['parent_id']));
+                $checkId = $v['parent_id'];
                 $v2node[$key]['created_at'] = $v2node[$v['parent_id']]['created_at'];
             }
+            $v2node[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_V2NODE_LAST_CHECK_AT', $checkId));
             if (isset($v2node[$key]['tls_settings'])) {
                 $v2node[$key]['tls_settings'] = array_diff_key(
                     $v2node[$key]['tls_settings'],
@@ -466,13 +471,14 @@ class ServerService
         $mdns = self::nodeRows(ServerMdns::class)->keyBy('id');
         foreach ($mdns as $key => $v) {
             if (!$v['show']) continue;
-            $mdns[$key]['type'] = 'mdns';
-            $mdns[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_MDNS_LAST_CHECK_AT', $v['id']));
             if (!$this->groupCanReach($userGroupIds, $v['group_id'])) continue;
+            $mdns[$key]['type'] = 'mdns';
+            $checkId = $v['id'];
             if (isset($mdns[$v['parent_id']])) {
-                $mdns[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_MDNS_LAST_CHECK_AT', $v['parent_id']));
+                $checkId = $v['parent_id'];
                 $mdns[$key]['created_at'] = $mdns[$v['parent_id']]['created_at'];
             }
+            $mdns[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_MDNS_LAST_CHECK_AT', $checkId));
             $servers[] = $mdns[$key]->toArray();
         }
         return $servers;
@@ -485,13 +491,14 @@ class ServerService
         $nodes = self::nodeRows(ServerTrusttunnel::class)->keyBy('id');
         foreach ($nodes as $key => $v) {
             if (!$v['show']) continue;
-            $nodes[$key]['type'] = 'trusttunnel';
-            $nodes[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_TRUSTTUNNEL_LAST_CHECK_AT', $v['id']));
             if (!$this->groupCanReach($userGroupIds, $v['group_id'])) continue;
+            $nodes[$key]['type'] = 'trusttunnel';
+            $checkId = $v['id'];
             if (isset($nodes[$v['parent_id']])) {
-                $nodes[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_TRUSTTUNNEL_LAST_CHECK_AT', $v['parent_id']));
+                $checkId = $v['parent_id'];
                 $nodes[$key]['created_at'] = $nodes[$v['parent_id']]['created_at'];
             }
+            $nodes[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_TRUSTTUNNEL_LAST_CHECK_AT', $checkId));
             $servers[] = $nodes[$key]->toArray();
         }
         return $servers;
@@ -564,7 +571,7 @@ class ServerService
                 $server['cache_key'] = $server['type'] . '-' . $server['id'] . '-' . $server['updated_at'] . '-' . $server['is_online'] . '-' . sha1(json_encode($server['mihomo']));
                 return $server;
             }
-            if (strpos($server['port'], '-')) {
+            if (strpos((string)$server['port'], '-') !== false || strpos((string)$server['port'], ',') !== false) {
                 $server['mport'] = (string)$server['port'];
             } else {
                 $server['port'] = (int)$server['port'];
@@ -641,60 +648,61 @@ class ServerService
      */
     public function getAvailableUsers($groupId, bool $rows = false)
     {
+        if (empty($groupId)) {
+            return collect();
+        }
+        $now = time();
         // Which of this node's groups are, right now, priced tiers. A grant is
         // free unless its group is on this list - mirrors activeGrants() so the
         // two access directions can never disagree. Keying on the stored is_paid
         // flag instead would drop a user from a node the moment the admin turned
         // that tier's sale off, even though the subscription still offered it.
         $pricedIds = array_keys(AddonBillingService::paidGroups());
-        $query = User::where(function ($query) use ($groupId, $pricedIds) {
-                // Reachable either through the plan's group or through one an
-                // admin granted. This OR *must* stay wrapped in its own closure:
-                // at the top level it would break the AND-chain below, and every
-                // user with an extra group would then bypass the traffic, expiry
-                // and ban checks entirely - i.e. keep connecting after running
-                // out of data or after their subscription ended.
-                $query->whereIn('group_id', $groupId)
-                    ->orWhereIn('id', function ($sub) use ($groupId, $pricedIds) {
-                        $sub->select('user_id')
-                            ->from('v2_user_group')
-                            ->whereIn('group_id', $groupId)
-                            // a grant only counts while it is still in force
-                            ->where(function ($g) {
-                                $g->whereNull('expired_at')->orWhere('expired_at', '>', time());
-                            })
-                            // free unless the grant is metered, and metered
-                            // means BOTH bought (is_paid) and currently priced
-                            // - the same predicate activeGrants() and the
-                            // billing job use, so access and money can never
-                            // disagree. An admin's free/test grant on a priced
-                            // group stays served regardless of the wallet,
-                            // because billing (is_paid=1 only) never charges
-                            // it. A metered one counts only while the wallet
-                            // has anything left, below which the user drops off
-                            // this node at its next poll. whereNotIn([]) is a
-                            // no-op (all grants free) when nothing is priced.
-                            ->where(function ($g) use ($pricedIds) {
-                                $g->whereNotIn('group_id', $pricedIds)
-                                  ->orWhere('is_paid', 0)
-                                  ->orWhereRaw(
-                                      'v2_user.balance > 0'
-                                  );
-                            });
-                    });
+
+        // Use two indexable UNION branches instead of a correlated OR IN subquery:
+        // Branch 1 hits v2_user(banned, group_id, expired_at) directly;
+        // Branch 2 joins v2_user_group(group_id, expired_at) -> v2_user(id).
+        $baseQuery = User::query()
+            ->where('v2_user.banned', 0)
+            ->whereIn('v2_user.group_id', $groupId)
+            ->whereRaw('v2_user.u + v2_user.d < v2_user.transfer_enable')
+            ->where(function ($query) use ($now) {
+                $query->where('v2_user.expired_at', '>=', $now)
+                    ->orWhereNull('v2_user.expired_at');
             })
-            ->whereRaw('u + d < transfer_enable')
-            ->where(function ($query) {
-                $query->where('expired_at', '>=', time())
-                    ->orWhere('expired_at', NULL);
-            })
-            ->where('banned', 0)
             ->select([
-                'id',
-                'uuid',
-                'speed_limit',
-                'device_limit'
+                'v2_user.id',
+                'v2_user.uuid',
+                'v2_user.speed_limit',
+                'v2_user.device_limit'
             ]);
+
+        $grantQuery = User::query()
+            ->join('v2_user_group', 'v2_user.id', '=', 'v2_user_group.user_id')
+            ->where('v2_user.banned', 0)
+            ->whereRaw('v2_user.u + v2_user.d < v2_user.transfer_enable')
+            ->where(function ($query) use ($now) {
+                $query->where('v2_user.expired_at', '>=', $now)
+                    ->orWhereNull('v2_user.expired_at');
+            })
+            ->whereIn('v2_user_group.group_id', $groupId)
+            ->where(function ($g) use ($now) {
+                $g->whereNull('v2_user_group.expired_at')
+                    ->orWhere('v2_user_group.expired_at', '>', $now);
+            })
+            ->where(function ($g) use ($pricedIds) {
+                $g->whereNotIn('v2_user_group.group_id', $pricedIds)
+                    ->orWhere('v2_user_group.is_paid', 0)
+                    ->orWhere('v2_user.balance', '>', 0);
+            })
+            ->select([
+                'v2_user.id',
+                'v2_user.uuid',
+                'v2_user.speed_limit',
+                'v2_user.device_limit'
+            ]);
+
+        $query = $baseQuery->union($grantQuery);
         return $rows ? $query->toBase()->get() : $query->get();
     }
 

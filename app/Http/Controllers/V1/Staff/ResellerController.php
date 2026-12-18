@@ -142,6 +142,8 @@ class ResellerController extends Controller
 
         $user = User::where('id', $userId)
             ->where('invite_user_id', $staffId)
+            ->where('is_admin', 0)
+            ->where('is_staff', 0)
             ->first();
 
         if (!$user) {
@@ -149,7 +151,7 @@ class ResellerController extends Controller
         }
 
         $plan = Plan::find($planId);
-        if (!$plan) {
+        if (!$plan || !$plan->show || !empty($plan->custom_key)) {
             abort(500, 'پلن یافت نشد');
         }
 
@@ -161,7 +163,7 @@ class ResellerController extends Controller
             'year_price' => 365,
             'two_year_price' => 730,
             'three_year_price' => 1095,
-            'onetime_price' => 365 * 99,
+            'onetime_price' => null,
         ];
 
         // Only a real subscription period may name the price. `$plan->$period`
@@ -178,7 +180,7 @@ class ResellerController extends Controller
             abort(500, 'این دوره برای این پلن فعال نیست');
         }
 
-        $discount = $staff->discount ?? 0;
+        $discount = max(0, min(100, (int)($staff->discount ?? 0)));
         $finalPrice = (int)($price * (100 - $discount) / 100);
 
         if ($staff->balance < $finalPrice) {
@@ -189,6 +191,17 @@ class ResellerController extends Controller
 
         DB::beginTransaction();
         try {
+            $lockedUser = User::where('id', $userId)
+                ->where('invite_user_id', $staffId)
+                ->where('is_admin', 0)
+                ->where('is_staff', 0)
+                ->lockForUpdate()
+                ->first();
+            if (!$lockedUser) {
+                DB::rollBack();
+                abort(500, 'کاربر یافت نشد یا متعلق به شما نیست');
+            }
+
             // کسر اتمیک از موجودی نماینده (جلوگیری از race condition)
             $affected = DB::table('v2_user')
                 ->where('id', $staffId)
@@ -201,15 +214,17 @@ class ResellerController extends Controller
             }
 
             // تنظیم پلن کاربر
-            $user->plan_id = $plan->id;
-            $user->group_id = $plan->group_id;
-            $user->transfer_enable = $plan->transfer_enable * 1073741824;
-            $user->speed_limit = $plan->speed_limit ?? 0;
-            $user->device_limit = $plan->device_limit ?? null;
-            $user->u = 0;
-            $user->d = 0;
-            $user->expired_at = time() + ($days * 86400);
-            $user->save();
+            $lockedUser->plan_id = $plan->id;
+            $lockedUser->group_id = $plan->group_id;
+            $lockedUser->transfer_enable = $plan->transfer_enable * 1073741824;
+            $lockedUser->speed_limit = $plan->speed_limit ?? 0;
+            $lockedUser->device_limit = $plan->device_limit ?? null;
+            $lockedUser->u = 0;
+            $lockedUser->d = 0;
+            // One-time plans have NULL expiry everywhere (also avoids INT(11) overflow in v2_user_group.expired_at).
+            $lockedUser->expired_at = $days === null ? null : (time() + ($days * 86400));
+            $lockedUser->save();
+            $user = $lockedUser;
 
             // A reseller re-assigning or renewing a plan moves the user's expiry
             // just like a normal purchase does, so carry any paid add-on grant
@@ -285,6 +300,8 @@ class ResellerController extends Controller
 
         $user = User::where('id', $userId)
             ->where('invite_user_id', $staffId)
+            ->where('is_admin', 0)
+            ->where('is_staff', 0)
             ->first();
 
         if (!$user) {
@@ -297,9 +314,12 @@ class ResellerController extends Controller
 
         // بن/آنبن
         if ($request->has('banned')) {
-            $oldVal = $user->banned;
+            $oldVal = (int)$user->banned;
             $user->banned = $request->input('banned') ? 1 : 0;
             $updated = true;
+            if ($user->banned === 1) {
+                $signOut = true;
+            }
             $changes[] = $user->banned ? 'مسدود شد' : 'رفع مسدودی شد';
         }
 
@@ -316,6 +336,9 @@ class ResellerController extends Controller
             $oldEmail = $user->email;
             $user->email = $newEmail;
             $updated = true;
+            if ($oldEmail !== $newEmail) {
+                $signOut = true;
+            }
             $changes[] = 'تغییر ایمیل از ' . $oldEmail . ' به ' . $newEmail;
         }
 
@@ -326,6 +349,7 @@ class ResellerController extends Controller
             }
             $user->password = password_hash($request->input('password'), PASSWORD_DEFAULT);
             $user->password_algo = null;
+            $user->password_salt = null;
             $updated = true;
             $signOut = true;
             $changes[] = 'رمز عبور تغییر کرد';
@@ -345,9 +369,8 @@ class ResellerController extends Controller
 
         $user->save();
 
-        // A new password must end the sessions the old one opened, as the user's
-        // own changePassword does. Otherwise whoever held the old password - the
-        // reason a reseller changes it - stays signed in on every device.
+        // A new password, email change, or ban must end existing sessions immediately
+        // (auth cache otherwise holds the old identity for up to 1 hour).
         if ($signOut) {
             (new \App\Services\AuthService($user))->removeAllSession();
         }
@@ -384,6 +407,8 @@ class ResellerController extends Controller
 
         $user = User::where('id', $userId)
             ->where('invite_user_id', $staffId)
+            ->where('is_admin', 0)
+            ->where('is_staff', 0)
             ->first();
 
         if (!$user) {

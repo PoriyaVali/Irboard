@@ -53,6 +53,7 @@ class PaymentController extends Controller
         if (!$payment) abort(500, 'روش پرداخت یافت نشد');
         $payment->enable = !$payment->enable;
         if (!$payment->save()) abort(500, 'ذخیره ناموفق بود');
+        $this->forgetPaymentCache($payment);
         return response([
             'data' => true
         ]);
@@ -82,19 +83,23 @@ class PaymentController extends Controller
         if ($request->input('id')) {
             $payment = Payment::find($request->input('id'));
             if (!$payment) abort(500, 'روش پرداخت یافت نشد');
+            $previousMethod = $payment->payment;
             try {
                 $payment->update($params);
             } catch (\Exception $e) {
                 abort(500, $e->getMessage());
             }
+            $this->forgetPaymentCache($payment, $previousMethod);
             return response([
                 'data' => true
             ]);
         }
         $params['uuid'] = Helper::randomChar(8);
-        if (!Payment::create($params)) {
+        $created = Payment::create($params);
+        if (!$created) {
             abort(500, 'ذخیره ناموفق بود');
         }
+        $this->forgetPaymentCache($created);
         return response([
             'data' => true
         ]);
@@ -104,9 +109,22 @@ class PaymentController extends Controller
     {
         $payment = Payment::find($request->input('id'));
         if (!$payment) abort(500, 'روش پرداخت یافت نشد');
+        $deleted = $payment->delete();
+        if ($deleted) {
+            $this->forgetPaymentCache($payment);
+        }
         return response([
-            'data' => $payment->delete()
+            'data' => $deleted
         ]);
+    }
+
+    private function forgetPaymentCache(Payment $payment, ?string $previousMethod = null): void
+    {
+        \Illuminate\Support\Facades\Cache::forget("payment_config_id_{$payment->id}");
+        \Illuminate\Support\Facades\Cache::forget("payment_config_{$payment->payment}");
+        if ($previousMethod && $previousMethod !== $payment->payment) {
+            \Illuminate\Support\Facades\Cache::forget("payment_config_{$previousMethod}");
+        }
     }
 
 

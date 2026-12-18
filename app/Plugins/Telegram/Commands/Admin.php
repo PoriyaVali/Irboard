@@ -127,7 +127,7 @@ class Admin extends Telegram {
         $usedTrafficGB = round($usedTraffic / (1024*1024*1024), 2);
         
         // کاربران جدید امروز
-        $todayUsers = User::whereDate('created_at', today())->count();
+        $todayUsers = User::where('created_at', '>=', strtotime('today'))->count();
         
         $statsText = "📊 آمار کلی سیستم\n\n" .
                     "👥 کاربران:\n" .
@@ -147,7 +147,7 @@ class Admin extends Telegram {
     
     private function showUsers($message)
     {
-        $page = isset($message->args[1]) ? (int)$message->args[1] : 1;
+        $page = max(1, isset($message->args[1]) ? (int)$message->args[1] : 1);
         $perPage = 10;
         $offset = ($page - 1) * $perPage;
         
@@ -288,8 +288,8 @@ class Admin extends Telegram {
         }
         
         // بالانس
-        $balance = $user->balance ? ($user->balance / 100) : 0;
-        $commissionBalance = $user->commission_balance ? ($user->commission_balance / 100) : 0;
+        $balance = (int)($user->balance ?: 0);
+        $commissionBalance = (int)($user->commission_balance ?: 0);
         
         // محدودیت دستگاه
         $deviceLimit = $user->device_limit ?: 'نامحدود';
