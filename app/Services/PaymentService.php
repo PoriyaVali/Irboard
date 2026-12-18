@@ -205,6 +205,7 @@ class PaymentService
         }
 
         $paymentData = [
+            'id' => $order['id'] ?? null,
             'notify_url' => $notifyUrl,
             'return_url' => url('/#/order/' . $order['trade_no']),
             'trade_no' => $order['trade_no'],

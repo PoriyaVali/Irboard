@@ -57,20 +57,35 @@ function run()
 {
     global $kernel;
 
+    $obLevel = ob_get_level();
     ob_start();
+    try {
+        $request = defined('isWEBMAN') && isWEBMAN
+            ? App\Http\WebmanRequest::capture()
+            : Illuminate\Http\Request::capture();
+        $response = $kernel->handle($request);
 
-    $request = defined('isWEBMAN') && isWEBMAN
-        ? App\Http\WebmanRequest::capture()
-        : Illuminate\Http\Request::capture();
-    $response = $kernel->handle($request);
+        $response->send();
 
-    $response->send();
+        $kernel->terminate($request, $response);
 
-    $kernel->terminate($request, $response);
-
-    rollBackLeftoverTransactions();
-
-    return ob_get_clean();
+        return ob_get_clean();
+    } catch (\Throwable $e) {
+        while (ob_get_level() > $obLevel) {
+            ob_end_clean();
+        }
+        throw $e;
+    } finally {
+        rollBackLeftoverTransactions();
+        try {
+            if (app()->bound('auth')) {
+                app('auth')->forgetGuards();
+            }
+            app()->setLocale(config('app.locale', 'en'));
+        } catch (\Throwable $e) {
+            // Never fail request cleanup.
+        }
+    }
 }
 
 /**

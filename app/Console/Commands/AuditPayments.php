@@ -28,88 +28,107 @@ class AuditPayments extends Command
 
         $issues = [];
 
+        $sinceTs = now()->subHours($hours)->timestamp;
+        $pendingCutoffTs = now()->subMinutes(30)->timestamp;
+
         // Check 1: Cancelled/expired orders with trackId
         $this->info("1️⃣ Checking cancelled/expired orders with trackId...\n");
 
-        $suspiciousOrders = Order::whereIn('status', [2, 4])
-            ->where('created_at', '>=', now()->subHours($hours))
-            ->get();
+        Order::whereIn('status', [2, 4])
+            ->where('created_at', '>=', $sinceTs)
+            ->orderBy('id')
+            ->chunkById(500, function ($suspiciousOrders) use (&$issues) {
+                $orderIds = $suspiciousOrders->pluck('id')->all();
+                $tradeNos = $suspiciousOrders->pluck('trade_no')->all();
+                $tracksByOrder = PaymentTrack::whereIn('order_id', $orderIds)->get()->keyBy('order_id');
+                $tracksByTrade = PaymentTrack::whereIn('trade_no', $tradeNos)->get()->keyBy('trade_no');
 
-        foreach ($suspiciousOrders as $order) {
-            $trackId = cache()->get("zibal_track_{$order->trade_no}");
-            $trackFromDb = PaymentTrack::where('order_id', $order->id)->first();
+                foreach ($suspiciousOrders as $order) {
+                    $trackId = cache()->get("zibal_track_{$order->trade_no}");
+                    $trackFromDb = $tracksByOrder->get($order->id) ?? $tracksByTrade->get($order->trade_no);
 
-            if ($trackId || $trackFromDb) {
-                $this->warn("⚠️ Suspicious Order: {$order->trade_no}");
-                $this->line("   Order ID: {$order->id}");
-                $this->line("   User ID: {$order->user_id}");
-                $this->line("   Amount: " . number_format($order->total_amount));
-                $this->line("   Status: {$order->status}");
-                $this->line("   TrackId: " . ($trackFromDb ? $trackFromDb->track_id : $trackId));
-                $this->line("");
+                    if ($trackId || $trackFromDb) {
+                        $this->warn("⚠️ Suspicious Order: {$order->trade_no}");
+                        $this->line("   Order ID: {$order->id}");
+                        $this->line("   User ID: {$order->user_id}");
+                        $this->line("   Amount: " . number_format($order->total_amount));
+                        $this->line("   Status: {$order->status}");
+                        $this->line("   TrackId: " . ($trackFromDb ? $trackFromDb->track_id : $trackId));
+                        $this->line("");
 
-                $issues[] = [
-                    'type' => 'suspicious_cancelled',
-                    'order_id' => $order->id,
-                    'track_id' => $trackFromDb ? $trackFromDb->track_id : $trackId,
-                ];
-            }
-        }
+                        $issues[] = [
+                            'type' => 'suspicious_cancelled',
+                            'order_id' => $order->id,
+                            'track_id' => $trackFromDb ? $trackFromDb->track_id : $trackId,
+                        ];
+                    }
+                }
+            });
 
         // Check 2: Unused tracks
         $this->info("\n2️⃣ Checking unused tracks in payment_tracks...\n");
 
-        $unusedTracks = PaymentTrack::where('is_used', false)
+        PaymentTrack::where('is_used', false)
             ->where('created_at', '>=', now()->subHours($hours))
-            ->get();
+            ->orderBy('id')
+            ->chunkById(500, function ($unusedTracks) use (&$issues) {
+                $ordersById = Order::whereIn('id', $unusedTracks->pluck('order_id')->filter()->all())->get()->keyBy('id');
+                $ordersByTrade = Order::whereIn('trade_no', $unusedTracks->pluck('trade_no')->filter()->all())->get()->keyBy('trade_no');
 
-        foreach ($unusedTracks as $track) {
-            $order = Order::find($track->order_id);
+                foreach ($unusedTracks as $track) {
+                    $order = ($track->order_id ? $ordersById->get($track->order_id) : null) ?? $ordersByTrade->get($track->trade_no);
 
-            if ($order) {
-                $orderAge = now()->diffInMinutes(\Carbon\Carbon::parse($track->created_at));
+                    if ($order) {
+                        $orderAge = now()->diffInMinutes(\Carbon\Carbon::parse($track->created_at));
 
-                if ($orderAge > 30) {
-                    $this->warn("⚠️ Unused TrackId: {$track->track_id}");
-                    $this->line("   Order ID: {$order->id}");
-                    $this->line("   Order Status: {$order->status}");
-                    $this->line("   Amount: " . number_format($track->amount));
-                    $this->line("   Age: {$orderAge} minutes");
-                    $this->line("");
+                        if ($orderAge > 30) {
+                            $this->warn("⚠️ Unused TrackId: {$track->track_id}");
+                            $this->line("   Order ID: {$order->id}");
+                            $this->line("   Order Status: {$order->status}");
+                            $this->line("   Amount: " . number_format($track->amount));
+                            $this->line("   Age: {$orderAge} minutes");
+                            $this->line("");
 
-                    $issues[] = [
-                        'type' => 'unused_track',
-                        'track_id' => $track->track_id,
-                        'order_id' => $order->id,
-                    ];
+                            $issues[] = [
+                                'type' => 'unused_track',
+                                'track_id' => $track->track_id,
+                                'order_id' => $order->id,
+                            ];
+                        }
+                    }
                 }
-            }
-        }
+            });
 
         // Check 3: Pending orders without trackId
         $this->info("\n3️⃣ Checking pending orders without trackId...\n");
 
-        $pendingWithoutTrack = Order::where('status', 0)
-            ->where('created_at', '>=', now()->subHours($hours))
-            ->where('created_at', '<=', now()->subMinutes(30))
-            ->get();
+        Order::where('status', 0)
+            ->where('created_at', '>=', $sinceTs)
+            ->where('created_at', '<=', $pendingCutoffTs)
+            ->orderBy('id')
+            ->chunkById(500, function ($pendingWithoutTrack) use (&$issues) {
+                $orderIds = $pendingWithoutTrack->pluck('id')->all();
+                $tradeNos = $pendingWithoutTrack->pluck('trade_no')->all();
+                $tracksByOrder = PaymentTrack::whereIn('order_id', $orderIds)->get()->keyBy('order_id');
+                $tracksByTrade = PaymentTrack::whereIn('trade_no', $tradeNos)->get()->keyBy('trade_no');
 
-        foreach ($pendingWithoutTrack as $order) {
-            $trackId = cache()->get("zibal_track_{$order->trade_no}");
-            $trackFromDb = PaymentTrack::where('order_id', $order->id)->first();
+                foreach ($pendingWithoutTrack as $order) {
+                    $trackId = cache()->get("zibal_track_{$order->trade_no}");
+                    $trackFromDb = $tracksByOrder->get($order->id) ?? $tracksByTrade->get($order->trade_no);
 
-            if (!$trackId && !$trackFromDb) {
-                $this->warn("⚠️ Pending without TrackId: {$order->trade_no}");
-                $this->line("   Order ID: {$order->id}");
-                $this->line("   Age: " . now()->diffInMinutes(\Carbon\Carbon::parse($order->created_at)) . " minutes");
-                $this->line("");
+                    if (!$trackId && !$trackFromDb) {
+                        $this->warn("⚠️ Pending without TrackId: {$order->trade_no}");
+                        $this->line("   Order ID: {$order->id}");
+                        $this->line("   Age: " . now()->diffInMinutes(\Carbon\Carbon::createFromTimestamp((int)$order->created_at)) . " minutes");
+                        $this->line("");
 
-                $issues[] = [
-                    'type' => 'pending_no_track',
-                    'order_id' => $order->id,
-                ];
-            }
-        }
+                        $issues[] = [
+                            'type' => 'pending_no_track',
+                            'order_id' => $order->id,
+                        ];
+                    }
+                }
+            });
 
         // Summary
         $this->info("\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");

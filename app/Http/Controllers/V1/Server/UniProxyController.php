@@ -143,33 +143,43 @@ class UniProxyController extends Controller
     // 后端获取用户
     public function user(Request $request)
     {
-        ini_set('memory_limit', -1);
-        Cache::put(CacheKey::get('SERVER_' . strtoupper($this->nodeType) . '_LAST_CHECK_AT', $this->nodeInfo->id), time(), 3600);
-        $this->rememberReporter($request);
-        $users = [];
-        foreach ($this->serverService->getAvailableUsers($this->serverService->nodeUserGroups($this->nodeType, $this->nodeInfo), true) as $user) {
-            $users[] = array_filter((array)$user, function ($v) {
-                return !is_null($v);
-            });
-        }
-
-        $response['users'] = $users;
-        if (strpos($request->header('X-Response-Format'), 'msgpack') !== false) {
-            $packer = new Packer();
-            $response = $packer->pack($response);
-            $eTag = sha1($response);
-            if (strpos($request->header('If-None-Match'), $eTag) !== false) {
-                abort(304);
+        $prevMemoryLimit = ini_get('memory_limit');
+        ini_set('memory_limit', '512M');
+        try {
+            Cache::put(CacheKey::get('SERVER_' . strtoupper($this->nodeType) . '_LAST_CHECK_AT', $this->nodeInfo->id), time(), 3600);
+            $this->rememberReporter($request);
+            $users = [];
+            foreach ($this->serverService->getAvailableUsers($this->serverService->nodeUserGroups($this->nodeType, $this->nodeInfo), true) as $user) {
+                $users[] = array_filter((array)$user, function ($v) {
+                    return !is_null($v);
+                });
             }
 
-            return response($response, 200, ['Content-Type' => 'application/x-msgpack'])->header('ETag', "\"{$eTag}\"");
-        } else {
-            $eTag = sha1(json_encode($response));
-            if (strpos($request->header('If-None-Match'), $eTag) !== false) {
-                abort(304);
-            }
+            $payload = ['users' => $users];
+            $responseFormat = (string)$request->header('X-Response-Format', '');
+            $ifNoneMatch = (string)$request->header('If-None-Match', '');
+            if (strpos($responseFormat, 'msgpack') !== false) {
+                $packer = new Packer();
+                $body = $packer->pack($payload);
+                $eTag = sha1($body);
+                if ($ifNoneMatch !== '' && strpos($ifNoneMatch, $eTag) !== false) {
+                    abort(304);
+                }
 
-            return response($response)->header('ETag', "\"{$eTag}\"");
+                return response($body, 200, ['Content-Type' => 'application/x-msgpack'])->header('ETag', "\"{$eTag}\"");
+            } else {
+                $body = json_encode($payload);
+                $eTag = sha1($body);
+                if ($ifNoneMatch !== '' && strpos($ifNoneMatch, $eTag) !== false) {
+                    abort(304);
+                }
+
+                return response($body, 200, ['Content-Type' => 'application/json'])->header('ETag', "\"{$eTag}\"");
+            }
+        } finally {
+            if ($prevMemoryLimit !== false) {
+                ini_set('memory_limit', $prevMemoryLimit);
+            }
         }
     }
 
@@ -676,11 +686,13 @@ class UniProxyController extends Controller
         if ($this->nodeInfo['route_id']) {
             $response['routes'] = $this->serverService->getRoutes($this->nodeInfo['route_id']);
         }
-        $eTag = sha1(json_encode($response));
-        if (strpos($request->header('If-None-Match'), $eTag) !== false) {
+        $body = json_encode($response);
+        $eTag = sha1($body);
+        $ifNoneMatch = (string)$request->header('If-None-Match', '');
+        if ($ifNoneMatch !== '' && strpos($ifNoneMatch, $eTag) !== false) {
             abort(304);
         }
 
-        return response($response)->header('ETag', "\"{$eTag}\"");
+        return response($body, 200, ['Content-Type' => 'application/json'])->header('ETag', "\"{$eTag}\"");
     }
 }

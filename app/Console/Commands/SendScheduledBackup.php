@@ -49,29 +49,30 @@ class SendScheduledBackup extends Command
         if (!is_dir($dir)) @mkdir($dir, 0750, true);
         $file = $dir . "/v2b_backup_{$name}_{$ts}.sql.gz";
 
-        $cmd = sprintf(
-            'mysqldump --no-tablespaces --single-transaction --quick --default-character-set=utf8mb4 -h%s -P%s -u%s %s | gzip > %s',
+        $pipeline = sprintf(
+            'set -o pipefail; mysqldump --no-tablespaces --single-transaction --quick --default-character-set=utf8mb4 -h%s -P%s -u%s %s | gzip > %s',
             escapeshellarg((string) $host),
             escapeshellarg((string) $port),
             escapeshellarg((string) $user),
             escapeshellarg((string) $name),
             escapeshellarg($file)
         );
+        $cmd = 'bash -c ' . escapeshellarg($pipeline);
 
         if (!function_exists('proc_open')) {
             return 'proc_open غیرفعال است؛ نمی‌توان mysqldump را اجرا کرد.';
         }
 
         $env  = array_merge(getenv() ?: [], ['MYSQL_PWD' => $pass]);
-        $desc = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+        // Redirect stdout to /dev/null (gzip writes directly to $file) so reading stderr never deadlocks.
+        $desc = [0 => ['pipe', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['pipe', 'w']];
         $proc = proc_open($cmd, $desc, $pipes, null, $env);
         if (!is_resource($proc)) return 'اجرای mysqldump ناموفق بود.';
         fclose($pipes[0]);
-        stream_get_contents($pipes[1]); fclose($pipes[1]);
         $stderr = stream_get_contents($pipes[2]); fclose($pipes[2]);
-        proc_close($proc);
+        $exitCode = proc_close($proc);
 
-        if (!file_exists($file) || filesize($file) < 200) {
+        if ($exitCode !== 0 || !file_exists($file) || filesize($file) < 200) {
             if (file_exists($file)) @unlink($file);
             return 'بکاپ خالی/ناموفق: ' . trim((string) $stderr);
         }

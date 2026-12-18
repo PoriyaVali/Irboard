@@ -59,12 +59,14 @@ class TrafficFetchJob implements ShouldQueue
                 if ($marker !== null && !Cache::add($marker, 1, 86400)) {
                     continue;
                 }
+                $charged = false;
                 try {
                     $groupId = $billable[$userId];
                     $amount = AddonBillingService::charge($userId, $groupId, (int)($up + $down));
+                    $charged = true;
                     AddonBillingService::record($userId, $groupId, (int)$up, (int)$down, $amount);
                 } catch (\Throwable $e) {
-                    if ($marker !== null) Cache::forget($marker);
+                    if (!$charged && $marker !== null) Cache::forget($marker);
                     throw $e;
                 }
                 // Deliberately NOT added to the counters below. These bytes

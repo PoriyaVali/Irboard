@@ -84,7 +84,9 @@ Route::post('payment/notify/{method}/{uuid}', [PaymentController::class, 'notify
 // نرخ دلار API
 Route::get("/api/v1/guest/exchange-rate", [\App\Http\Controllers\V1\Guest\ExchangeRateController::class, "fetch"]);
 Route::get("/api/v1/guest/telegram/auth", [TelegramAuthController::class, "loginAndRedirect"]);
-Route::post('payment/notify/zibal/{uuid}', [PaymentController::class, 'notify'])->name('payment.notify.zibal');
+Route::post('payment/notify/zibal/{uuid}', [PaymentController::class, 'notify'])
+    ->defaults('method', 'ZibalPayment')
+    ->name('payment.notify.zibal');
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // 📊 Payment Tracking API (اختیاری - برای مانیتورینگ)

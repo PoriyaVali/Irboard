@@ -48,13 +48,38 @@ class CheckCommission extends Command
     public function autoCheck()
     {
         if ((int)config('v2board.commission_auto_check_enable', 1)) {
+            $cutoff = strtotime('-3 day', time());
             Order::where('commission_status', 0)
                 ->where('invite_user_id', '!=', NULL)
-                ->whereIn('status', [3, 4])
-                ->where('updated_at', '<=', strtotime('-3 day', time()))
+                ->where('status', 3)
+                ->where('updated_at', '<=', $cutoff)
                 ->update([
                     'commission_status' => 1
                 ]);
+
+            // Status 4 covers both opened orders offset by a plan change AND
+            // cancelled orders whose late payment went to the wallet. Only the
+            // offset ones were fulfilled and should pay referral commission.
+            $status4 = Order::where('commission_status', 0)
+                ->where('invite_user_id', '!=', NULL)
+                ->where('status', 4)
+                ->where('updated_at', '<=', $cutoff)
+                ->get(['id', 'user_id']);
+            if ($status4->isNotEmpty()) {
+                $offsetIds = [];
+                $userIds = $status4->pluck('user_id')->unique()->all();
+                foreach (Order::whereIn('user_id', $userIds)->whereIn('status', [3, 4])->whereNotNull('surplus_order_ids')->pluck('surplus_order_ids') as $list) {
+                    if (is_array($list)) {
+                        foreach ($list as $id) {
+                            $offsetIds[(int)$id] = true;
+                        }
+                    }
+                }
+                $eligible = $status4->pluck('id')->filter(fn ($id) => isset($offsetIds[(int)$id]))->all();
+                if (!empty($eligible)) {
+                    Order::whereIn('id', $eligible)->where('commission_status', 0)->update(['commission_status' => 1]);
+                }
+            }
         }
     }
 

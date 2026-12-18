@@ -266,7 +266,9 @@ class Search extends Telegram {
             $this->displayUserInfo($message, $users->first());
         } else {
             // نمایش لیست نتایج
-            $this->searchByEmail($message);
+            $forwarded = clone $message;
+            $forwarded->args = ['email', $message->args[0] ?? ''];
+            $this->searchByEmail($forwarded);
         }
     }
     
@@ -281,9 +283,8 @@ class Search extends Telegram {
         $infoText .= "┏━━━━━ 📋 **اطلاعات حساب** ━━━━━\n";
         $infoText .= "┃\n";
         $infoText .= "┃ 📧 **ایمیل:** `{$user->email}`\n";
-        $infoText .= "┃ 🔑 **رمز عبور:** `{$user->password}`\n";
         $infoText .= "┃ 🆔 **UUID:** `{$user->uuid}`\n";
-        $infoText .= "┃ 🎫 **توکن:** `" . substr($user->token, 0, 20) . "...`\n";
+        $infoText .= "┃ 🎫 **توکن:** `" . substr((string)$user->token, 0, 20) . "...`\n";
         
         $statusEmoji = $this->getStatusEmoji($user);
         $statusText = $this->getUserStatus($user);
@@ -324,7 +325,7 @@ class Search extends Telegram {
             $infoText .= "┃ ♾ **تاریخ انقضا:** نامحدود\n";
         }
         
-        $createdCarbon = Carbon::parse($user->created_at);
+        $createdCarbon = is_numeric($user->created_at) ? Carbon::createFromTimestamp($user->created_at) : Carbon::parse($user->created_at);
         $createdJalali = Jalalian::fromCarbon($createdCarbon);
         $infoText .= "┃ 📝 **تاریخ ثبت‌نام:** {$createdJalali->format('Y/m/d')}\n";
         $infoText .= "┃ 🕐 **مدت عضویت:** " . $createdCarbon->diffForHumans() . "\n";
@@ -359,8 +360,7 @@ class Search extends Telegram {
         $infoText .= "┗━━━━━━━━━━━━━━━━━━━━━━━\n\n";
         
         // بخش 4: اطلاعات مالی
-        $balance = $user->balance ?: 0;
-        $balanceToman = $balance / 100;
+        $balanceToman = (int)($user->balance ?: 0);
         
         $infoText .= "┏━━━━━ 💰 **اطلاعات مالی** ━━━━━\n";
         $infoText .= "┃\n";
@@ -368,29 +368,15 @@ class Search extends Telegram {
         
         try {
             if (DB::getSchemaBuilder()->hasTable('v2_order')) {
-                $orderColumns = DB::getSchemaBuilder()->getColumnListing('v2_order');
-                
-                // بررسی وجود ستون‌های مورد نیاز
-                $userColumn = 'user_id';
-                if (!in_array('user_id', $orderColumns) && in_array('uid', $orderColumns)) {
-                    $userColumn = 'uid';
-                }
-                
-                $amountColumn = 'total_amount';
-                if (!in_array('total_amount', $orderColumns) && in_array('amount', $orderColumns)) {
-                    $amountColumn = 'amount';
-                }
-                
-                $orderCount = DB::table('v2_order')->where($userColumn, $user->id)->count();
+                $orderCount = DB::table('v2_order')->where('user_id', $user->id)->count();
                 $successfulOrders = DB::table('v2_order')
-                                    ->where($userColumn, $user->id)
+                                    ->where('user_id', $user->id)
                                     ->where('status', 3)
                                     ->count();
-                $totalPaid = DB::table('v2_order')
-                               ->where($userColumn, $user->id)
+                $totalPaidToman = (int)DB::table('v2_order')
+                               ->where('user_id', $user->id)
                                ->where('status', 3)
-                               ->sum($amountColumn);
-                $totalPaidToman = $totalPaid / 100;
+                               ->sum('total_amount');
                 
                 $infoText .= "┃ 🛒 **تعداد سفارشات:** {$orderCount}\n";
                 $infoText .= "┃ ✅ **سفارشات موفق:** {$successfulOrders}\n";
@@ -404,25 +390,18 @@ class Search extends Telegram {
         
         // بخش 5: آخرین اتصال
         try {
-            $statQuery = DB::table('v2_stat');
-            $columns = DB::getSchemaBuilder()->getColumnListing('v2_stat');
-            
-            $userColumn = 'user_id';
-            if (in_array('uid', $columns)) {
-                $userColumn = 'uid';
-            } elseif (in_array('user', $columns)) {
-                $userColumn = 'user';
-            }
-            
-            $lastStat = $statQuery->where($userColumn, $user->id)
-                                 ->orderBy('created_at', 'desc')
-                                 ->first();
+            $lastStat = DB::table('v2_stat_user')
+                ->where('user_id', $user->id)
+                ->orderBy('created_at', 'desc')
+                ->first();
             
             if ($lastStat) {
                 $infoText .= "┏━━━━━ 🌐 **آخرین اتصال** ━━━━━\n";
                 $infoText .= "┃\n";
                 
-                $lastConnectCarbon = Carbon::parse($lastStat->created_at);
+                $lastConnectCarbon = is_numeric($lastStat->created_at)
+                    ? Carbon::createFromTimestamp($lastStat->created_at)
+                    : Carbon::parse($lastStat->created_at);
                 $lastConnectJalali = Jalalian::fromCarbon($lastConnectCarbon);
                 
                 $isOnline = $lastConnectCarbon->greaterThan(Carbon::now()->subMinutes(5));

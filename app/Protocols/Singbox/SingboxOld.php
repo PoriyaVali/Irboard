@@ -206,6 +206,10 @@ class SingboxOld
             if (!empty($ns['host'])) $array['transport']['host'] = $ns['host'];
         }
 
+        if (empty($array['transport'])) {
+            unset($array['transport']);
+        }
+
         return $array;
     }
 

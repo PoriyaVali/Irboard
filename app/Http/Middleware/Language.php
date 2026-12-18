@@ -9,9 +9,8 @@ class Language
 {
     public function handle($request, Closure $next)
     {
-        if ($request->header('content-language')) {
-            App::setLocale($request->header('content-language'));
-        }
+        $locale = $request->header('content-language');
+        App::setLocale((is_string($locale) && $locale !== '') ? $locale : config('app.locale', 'en'));
         return $next($request);
     }
 }

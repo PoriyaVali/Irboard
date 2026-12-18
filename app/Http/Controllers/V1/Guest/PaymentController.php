@@ -28,8 +28,10 @@ class PaymentController extends Controller
         ]);
 
         // ✅ چک اولیه: آیا order قبلاً پردازش شده؟ (Idempotency Check)
+        // Allow status 2 (cancelled) through so a verified late gateway payment
+        // reaches handleOrder() / OrderService::paid() and is reconciled to the wallet.
         $order = Order::where('trade_no', $uuid)->first();
-        if ($order && $order->status !== 0) {
+        if ($order && !in_array((int)$order->status, [0, 2], true)) {
             return $this->alreadyProcessed($order, $uuid);
         }
 
@@ -48,7 +50,7 @@ class PaymentController extends Controller
         // Again under the lock: the callback it waited for may have finished
         // the order.
         $order = Order::where('trade_no', $uuid)->first();
-        if ($order && $order->status !== 0) {
+        if ($order && !in_array((int)$order->status, [0, 2], true)) {
             $lock->release();
             return $this->alreadyProcessed($order, $uuid);
         }

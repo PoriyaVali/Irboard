@@ -47,84 +47,91 @@ class ResetTraffic extends Command
     {
         ini_set('memory_limit', -1);
         Redis::setex('traffic_reset_lock', 300, 1);
-        $resetMethods = Plan::select(
-            DB::raw("GROUP_CONCAT(`id`) as plan_ids"),
-            DB::raw("reset_traffic_method as method")
-        )
-            ->groupBy('reset_traffic_method')
-            ->get()
-            ->toArray();
-        foreach ($resetMethods as $resetMethod) {
-            $planIds = explode(',', $resetMethod['plan_ids']);
-            switch (true) {
-                case ($resetMethod['method'] === NULL): {
-                    $resetTrafficMethod = config('v2board.reset_traffic_method', 0);
-                    $builder = with(clone($this->builder))->whereIn('plan_id', $planIds);
-                    switch ((int)$resetTrafficMethod) {
-                        // month first day
-                        case 0:
-                            $this->resetByMonthFirstDay($builder);
-                            break;
-                        // expire day
-                        case 1:
-                            $this->resetByExpireDay($builder);
-                            break;
-                        // no action
-                        case 2:
-                            break;
-                        // year first day
-                        case 3:
-                            $this->resetByYearFirstDay($builder);
-                        // year expire day
-                        case 4:
-                            $this->resetByExpireYear($builder);
+        try {
+            $plansByMethod = [];
+            foreach (Plan::select(['id', 'reset_traffic_method'])->get() as $plan) {
+                $key = $plan->reset_traffic_method === null ? 'null' : (string)(int)$plan->reset_traffic_method;
+                $plansByMethod[$key]['method'] = $plan->reset_traffic_method === null ? null : (int)$plan->reset_traffic_method;
+                $plansByMethod[$key]['plan_ids'][] = (int)$plan->id;
+            }
+            foreach ($plansByMethod as $resetMethod) {
+                $planIds = $resetMethod['plan_ids'];
+                switch (true) {
+                    case ($resetMethod['method'] === NULL): {
+                        $resetTrafficMethod = config('v2board.reset_traffic_method', 0);
+                        $builder = with(clone($this->builder))->whereIn('plan_id', $planIds);
+                        switch ((int)$resetTrafficMethod) {
+                            // month first day
+                            case 0:
+                                $this->resetByMonthFirstDay($builder);
+                                break;
+                            // expire day
+                            case 1:
+                                $this->resetByExpireDay($builder);
+                                break;
+                            // no action
+                            case 2:
+                                break;
+                            // year first day
+                            case 3:
+                                $this->resetByYearFirstDay($builder);
+                                break;
+                            // year expire day
+                            case 4:
+                                $this->resetByExpireYear($builder);
+                                break;
+                        }
+                        break;
                     }
-                    break;
-                }
-                case ($resetMethod['method'] === 0): {
-                    $builder = with(clone($this->builder))->whereIn('plan_id', $planIds);
-                    $this->resetByMonthFirstDay($builder);
-                    break;
-                }
-                case ($resetMethod['method'] === 1): {
-                    $builder = with(clone($this->builder))->whereIn('plan_id', $planIds);
-                    $this->resetByExpireDay($builder);
-                    break;
-                }
-                case ($resetMethod['method'] === 2): {
-                    break;
-                }
-                case ($resetMethod['method'] === 3): {
-                    $builder = with(clone($this->builder))->whereIn('plan_id', $planIds);
-                    $this->resetByYearFirstDay($builder);
-                    break;
-                }
-                case ($resetMethod['method'] === 4): {
-                    $builder = with(clone($this->builder))->whereIn('plan_id', $planIds);
-                    $this->resetByExpireYear($builder);
-                    break;
+                    case ($resetMethod['method'] === 0): {
+                        $builder = with(clone($this->builder))->whereIn('plan_id', $planIds);
+                        $this->resetByMonthFirstDay($builder);
+                        break;
+                    }
+                    case ($resetMethod['method'] === 1): {
+                        $builder = with(clone($this->builder))->whereIn('plan_id', $planIds);
+                        $this->resetByExpireDay($builder);
+                        break;
+                    }
+                    case ($resetMethod['method'] === 2): {
+                        break;
+                    }
+                    case ($resetMethod['method'] === 3): {
+                        $builder = with(clone($this->builder))->whereIn('plan_id', $planIds);
+                        $this->resetByYearFirstDay($builder);
+                        break;
+                    }
+                    case ($resetMethod['method'] === 4): {
+                        $builder = with(clone($this->builder))->whereIn('plan_id', $planIds);
+                        $this->resetByExpireYear($builder);
+                        break;
+                    }
                 }
             }
+        } finally {
+            Redis::del('traffic_reset_lock');
         }
-        Redis::del('traffic_reset_lock');
     }
 
     private function resetByExpireYear($builder): void
     {
+        $today = date('m-d');
         $users = [];
-        foreach ($builder->get() as $item) {
-            $expireDay = date('m-d', $item->expired_at);
-            $today = date('m-d');
-            if ($expireDay === $today) {
-                array_push($users, $item->id);
+        $builder->select(['id', 'expired_at'])->orderBy('id')->chunkById(1000, function ($chunk) use ($today, &$users) {
+            foreach ($chunk as $item) {
+                if ($item->expired_at !== null && date('m-d', (int)$item->expired_at) === $today) {
+                    $users[] = (int)$item->id;
+                }
             }
-        }
-        $this->retryTransaction(function () use ($users) {
-            User::whereIn('id', $users)->update([
-                'u' => 0,
-                'd' => 0
-            ]);
         });
+        foreach (array_chunk($users, 500) as $batch) {
+            $this->retryTransaction(function () use ($batch) {
+                User::whereIn('id', $batch)->update([
+                    'u' => 0,
+                    'd' => 0
+                ]);
+            });
+        }
     }
 
     private function resetByYearFirstDay($builder): void
@@ -154,24 +161,30 @@ class ResetTraffic extends Command
     private function resetByExpireDay($builder): void
     {
         $lastDay = date('t');
-        $users = [];
         $today = date('d');
-        foreach ($builder->get() as $item) {
-            $expireDay = date('d', $item->expired_at);
-
-            if (($expireDay === $today) ||(($today === $lastDay) && $expireDay >= $lastDay)) {
-                if (time() < $item->expired_at - 2160000) {
-                    array_push($users, $item->id);
+        $now = time();
+        $users = [];
+        $builder->select(['id', 'expired_at'])->orderBy('id')->chunkById(1000, function ($chunk) use ($lastDay, $today, $now, &$users) {
+            foreach ($chunk as $item) {
+                if ($item->expired_at === null) {
+                    continue;
+                }
+                $expireDay = date('d', (int)$item->expired_at);
+                if (($expireDay === $today) || (($today === $lastDay) && $expireDay >= $lastDay)) {
+                    if ($now < (int)$item->expired_at - 2160000) {
+                        $users[] = (int)$item->id;
+                    }
                 }
             }
-
-        }
-        $this->retryTransaction(function () use ($users) {
-            User::whereIn('id', $users)->update([
-                'u' => 0,
-                'd' => 0
-            ]);
         });
+        foreach (array_chunk($users, 500) as $batch) {
+            $this->retryTransaction(function () use ($batch) {
+                User::whereIn('id', $batch)->update([
+                    'u' => 0,
+                    'd' => 0
+                ]);
+            });
+        }
     }
 
     private function retryTransaction($callback)

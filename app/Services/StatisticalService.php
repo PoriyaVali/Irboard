@@ -79,8 +79,8 @@ class StatisticalService {
             ->where('created_at', '<', $endAt)
             ->whereNotNull('invite_user_id')
             ->count();
-        $data['transfer_used_total'] = StatServer::where('created_at', '>=', $startAt)
-                ->where('created_at', '<', $endAt)
+        $data['transfer_used_total'] = StatServer::where('record_at', '>=', $startAt)
+                ->where('record_at', '<', $endAt)
                 ->select(DB::raw('SUM(u) + SUM(d) as total'))
                 ->value('total') ?? 0;
         return $data;
@@ -177,21 +177,13 @@ class StatisticalService {
     {
         switch ($type) {
             case "paid_total": {
-                return Stat::select([
-                    '*',
-                    DB::raw('paid_total / 100 as paid_total')
-                ])
-                    ->where('record_at', '>=', $this->startAt)
+                return Stat::where('record_at', '>=', $this->startAt)
                     ->where('record_at', '<', $this->endAt)
                     ->orderBy('record_at', 'ASC')
                     ->get();
             }
             case "commission_total": {
-                return Stat::select([
-                    '*',
-                    DB::raw('commission_total / 100 as commission_total')
-                ])
-                    ->where('record_at', '>=', $this->startAt)
+                return Stat::where('record_at', '>=', $this->startAt)
                     ->where('record_at', '<', $this->endAt)
                     ->orderBy('record_at', 'ASC')
                     ->get();

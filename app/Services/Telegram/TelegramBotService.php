@@ -432,7 +432,7 @@ class TelegramBotService
             $this->answerCallback($callback['id'], '⛔ حساب شما مسدود شده است.');
             return;
         }
-        $membership = $this->checkChannelMembership($telegramId);
+        $membership = $this->checkChannelMembership($telegramId, $data === 'check_join');
         if ($membership !== true) {
             $this->answerCallback($callback['id'], $membership === null
                 ? 'بررسی عضویت فعلاً ممکن نیست؛ دوباره تلاش کنید.'
@@ -961,11 +961,15 @@ class TelegramBotService
     /**
      * بررسی عضویت در کانال
      */
-    protected function checkChannelMembership(int $telegramId): ?bool
+    protected function checkChannelMembership(int $telegramId, bool $forceFresh = false): ?bool
     {
         $channels = BotChannel::where('status', true)->get();
 
         foreach ($channels as $channel) {
+            $cacheKey = 'tg_member_ok:' . md5((string)$channel->channel_id) . ':' . $telegramId;
+            if (!$forceFresh && Cache::get($cacheKey) === true) {
+                continue;
+            }
             try {
                 $response = Http::timeout(10)->get($this->apiUrl . 'getChatMember', [
                     'chat_id' => $channel->channel_id,
@@ -984,8 +988,10 @@ class TelegramBotService
             }
             if (in_array($status, ['left', 'kicked'], true)
                 || ($status === 'restricted' && !$response->json('result.is_member'))) {
+                Cache::forget($cacheKey);
                 return false;
             }
+            Cache::put($cacheKey, true, 180);
         }
 
         return true;
@@ -2642,16 +2648,23 @@ class TelegramBotService
 
     private function runPluginCommand(int $chatId, string $text, string $command, array $args): void
     {
-        // مپ کردن دستورات به کلاس‌ها
-        $commandsPath = app_path('Plugins/Telegram/Commands');
-        $commandClasses = [];
-        
-        foreach (glob($commandsPath . '/*.php') as $file) {
-            $className = 'App\\Plugins\\Telegram\\Commands\\' . basename($file, '.php');
-            if (class_exists($className)) {
-                $instance = new $className();
-                if (isset($instance->command)) {
-                    $commandClasses[strtolower($instance->command)] = $className;
+        // مپ کردن دستورات به کلاس‌ها (cached once per worker process)
+        static $commandClasses = null;
+        if ($commandClasses === null) {
+            $commandsPath = app_path('Plugins/Telegram/Commands');
+            $commandClasses = [];
+            foreach (glob($commandsPath . '/*.php') ?: [] as $file) {
+                $className = 'App\\Plugins\\Telegram\\Commands\\' . basename($file, '.php');
+                if (class_exists($className)) {
+                    $props = get_class_vars($className);
+                    if (isset($props['command']) && is_string($props['command'])) {
+                        $commandClasses[strtolower($props['command'])] = $className;
+                    } else {
+                        $instance = new $className();
+                        if (isset($instance->command)) {
+                            $commandClasses[strtolower($instance->command)] = $className;
+                        }
+                    }
                 }
             }
         }
@@ -3157,27 +3170,27 @@ class TelegramBotService
      */
     protected function toggleTransitSetting(int $chatId): void
     {
-        $current = \DB::table('v2_bot_settings')->where('key', 'payment_transit_enable')->value('value');
+        $current = BotSetting::getValue('payment_transit_enable', '0');
         $newValue = $current == '1' ? '0' : '1';
-        
-        \DB::table('v2_bot_settings')->where('key', 'payment_transit_enable')->update(['value' => $newValue]);
-        
+
+        BotSetting::set('payment_transit_enable', $newValue);
+
         $this->showSettings($chatId);
     }
-    
+
     /**
      * تغییر وضعیت پروکسی درگاه
      */
     protected function toggleProxySetting(int $chatId): void
     {
-        $current = \DB::table('v2_bot_settings')->where('key', 'payment_proxy_enable')->value('value');
+        $current = BotSetting::getValue('payment_proxy_enable', '0');
         $newValue = $current == '1' ? '0' : '1';
-        
-        \DB::table('v2_bot_settings')->where('key', 'payment_proxy_enable')->update(['value' => $newValue]);
-        
+
+        BotSetting::set('payment_proxy_enable', $newValue);
+
         $this->showSettings($chatId);
     }
-    
+
     /**
      * درخواست آدرس ترانزیت
      */
@@ -3185,10 +3198,10 @@ class TelegramBotService
     {
         $this->setMenuScreen('transit');
         $this->user->update(['bot_step' => 'setting_transit_url', 'bot_data' => null]);
-        
+
         $this->sendMessage($chatId, "🔗 آدرس صفحه ترانزیت را وارد کنید:\n\nمثال: https://example.com/transit.php\n\n(برای انصراف /cancel بزنید)");
     }
-    
+
     /**
      * پردازش آدرس ترانزیت
      */
@@ -3198,11 +3211,11 @@ class TelegramBotService
             $this->sendMessage($chatId, "❌ آدرس وارد شده معتبر نیست. لطفاً یک URL صحیح وارد کنید.");
             return;
         }
-        
-        \DB::table('v2_bot_settings')->where('key', 'payment_transit_url')->update(['value' => $url]);
-        
+
+        BotSetting::set('payment_transit_url', $url);
+
         $this->user->update(['bot_step' => null, 'bot_data' => null]);
-        
+
         $this->sendMessage($chatId, "✅ آدرس ترانزیت با موفقیت ذخیره شد.");
         $this->showSettings($chatId);
     }
@@ -3508,7 +3521,7 @@ class TelegramBotService
                 ->filter()->unique()->values()->all();
         } else {
             $payment = \App\Models\Payment::where('payment', 'Card2Card')->where('enable', 1)->first();
-            $cid = $payment->config['telegram_admin_id'] ?? null;
+            $cid = $payment ? ($payment->config['telegram_admin_id'] ?? null) : null;
             $adminChatIds = $cid ? [(string) $cid] : [];
         }
         if (!$adminChatIds || $this->token === '') {

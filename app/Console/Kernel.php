@@ -18,10 +18,10 @@ class Kernel extends ConsoleKernel
         $schedule->command('v2board:statistics')->dailyAt('0:10');
         $schedule->command('check:order')->everyMinute()->withoutOverlapping();
         $schedule->command('check:commission')->everyFifteenMinutes();
-        $schedule->command('check:ticket')->everyMinute();
+        $schedule->command('check:ticket')->everyMinute()->withoutOverlapping();
         $schedule->command('reset:traffic')->daily();
         $schedule->command('reset:log')->daily();
-        $schedule->command('send:remindMail')->dailyAt('11:30');
+        $schedule->command('send:remindMail')->dailyAt('11:30')->withoutOverlapping();
         $schedule->command('horizon:snapshot')->everyFiveMinutes();
         $schedule->command('reserved:activate')->everyMinute()->withoutOverlapping();
 
@@ -56,7 +56,7 @@ class Kernel extends ConsoleKernel
         // Ways in to the payment proxy (Iran) and its key; admins hear on Telegram when that changes.
         $schedule->command('payment:proxy-check')->everyFiveMinutes()->withoutOverlapping(5)->runInBackground();
         $schedule->command('card:expire-pending')->everyMinute()->withoutOverlapping();
-        $schedule->command('backup:scheduled')->everyMinute()->withoutOverlapping();
+        $schedule->command('backup:scheduled')->everyMinute()->withoutOverlapping()->runInBackground();
 
         // Price Sync
         // Every fifteen minutes rather than hourly. It costs almost nothing when

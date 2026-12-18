@@ -24,12 +24,28 @@ class AuthController extends Controller
         $email = $request->input('email');
         $cacheKeyEmail = is_string($email) ? strtolower(trim($email)) : '';
         if ((int)config('v2board.email_verify', 0)) {
+            // Never test an OTP against an already-registered email, otherwise
+            // /register acts as an unthrottled oracle for /forget reset codes.
+            if (is_string($email) && User::where('email', $email)->exists()) {
+                abort(500, __('Email already exists'));
+            }
             $inputCode = $request->input('email_code');
             if (!is_string($inputCode) || !preg_match('/^\d{6}$/', $inputCode)) {
                 abort(500, __('Incorrect email verification code'));
             }
+            $limitKey = CacheKey::get('FORGET_REQUEST_LIMIT', 'reg:' . $cacheKeyEmail);
+            $attempts = (int)Cache::get($limitKey, 0);
+            if ($attempts >= 5) {
+                Cache::forget(CacheKey::get('EMAIL_VERIFY_CODE', $cacheKeyEmail));
+                abort(500, __('Incorrect email verification code'));
+            }
             $cachedCode = Cache::get(CacheKey::get('EMAIL_VERIFY_CODE', $cacheKeyEmail));
             if ($cachedCode === null || $cachedCode === '' || !hash_equals((string)$cachedCode, $inputCode)) {
+                $nextAttempts = $attempts + 1;
+                Cache::put($limitKey, $nextAttempts, 300);
+                if ($nextAttempts >= 5) {
+                    Cache::forget(CacheKey::get('EMAIL_VERIFY_CODE', $cacheKeyEmail));
+                }
                 abort(500, __('Incorrect email verification code'));
             }
         }
@@ -40,6 +56,7 @@ class AuthController extends Controller
         }
         if ((int)config('v2board.email_verify', 0)) {
             Cache::forget(CacheKey::get('EMAIL_VERIFY_CODE', $cacheKeyEmail));
+            Cache::forget(CacheKey::get('FORGET_REQUEST_LIMIT', 'reg:' . $cacheKeyEmail));
         }
 
         $authService = new AuthService($user);

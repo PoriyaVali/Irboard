@@ -91,17 +91,19 @@ class PlanController extends Controller
 
     public function drop(Request $request)
     {
-        if (Order::where('plan_id', $request->input('id'))->first()) {
+        $id = $request->input('id');
+        if (empty($id)) {
+            abort(500, 'شناسه‌ی این اشتراک یافت نشد');
+        }
+        if (Order::where('plan_id', $id)->first()) {
             abort(500, 'به‌دلیل وجود سفارش، این اشتراک قابل حذف نیست');
         }
-        if (User::where('plan_id', $request->input('id'))->first()) {
+        if (User::where('plan_id', $id)->first()) {
             abort(500, 'به‌دلیل وجود کاربر، این اشتراک قابل حذف نیست');
         }
-        if ($request->input('id')) {
-            $plan = Plan::find($request->input('id'));
-            if (!$plan) {
-                abort(500, 'شناسه‌ی این اشتراک یافت نشد');
-            }
+        $plan = Plan::find($id);
+        if (!$plan) {
+            abort(500, 'شناسه‌ی این اشتراک یافت نشد');
         }
         return response([
             'data' => $plan->delete()

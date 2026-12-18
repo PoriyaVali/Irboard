@@ -34,6 +34,25 @@ class CheckPendingPayments extends Command
 
     public function handle()
     {
+        try {
+            $lock = Cache::lock('payment_check_pending', 600);
+        } catch (\BadMethodCallException $e) {
+            $lock = null;
+        }
+        if ($lock && !$lock->get()) {
+            return 0;
+        }
+        try {
+            return $this->runRecovery();
+        } finally {
+            if ($lock) {
+                $lock->release();
+            }
+        }
+    }
+
+    private function runRecovery()
+    {
         $refundAfter = (int) $this->option('refund-after');
         $checkInterval = (int) $this->option('check-interval');
         $expireAfter = (int) $this->option('expire-after');
@@ -101,10 +120,15 @@ class CheckPendingPayments extends Command
         foreach ($pendingOrders as $order) {
             $stats['checked']++;
 
-            $trackFromDb = PaymentTrack::where('trade_no', $order->trade_no)->first();
+            $trackFromDb = PaymentTrack::where('trade_no', $order->trade_no)
+                ->where('is_used', 0)
+                ->orderByDesc('id')
+                ->first();
             if (!$trackFromDb) {
                 $trackFromDb = PaymentTrack::where('order_id', $order->id)
                     ->where('order_id', '>', 0)
+                    ->where('is_used', 0)
+                    ->orderByDesc('id')
                     ->first();
             }
             
@@ -285,8 +309,8 @@ class CheckPendingPayments extends Command
                     }
 
                     if ($orderAge >= $markOldUnused) {
-                        $track = PaymentTrack::where('trade_no', $order->trade_no)->first();
-                        if ($track && !$track->is_used) {
+                        $track = PaymentTrack::where('trade_no', $order->trade_no)->where('is_used', 0)->orderByDesc('id')->first();
+                        if ($track) {
                             $track->markAsUsed();
                             if ($debug) {
                                 $this->line("  ✓ Track marked as used (old + not initiated)");
@@ -328,8 +352,8 @@ class CheckPendingPayments extends Command
                     }
 
                     if ($orderAge >= $markOldUnused) {
-                        $track = PaymentTrack::where('trade_no', $order->trade_no)->first();
-                        if ($track && !$track->is_used) {
+                        $track = PaymentTrack::where('trade_no', $order->trade_no)->where('is_used', 0)->orderByDesc('id')->first();
+                        if ($track) {
                             $track->markAsUsed();
                             if ($debug) {
                                 $this->line("  ✓ Track marked as used (old + cancelled)");
@@ -376,8 +400,8 @@ class CheckPendingPayments extends Command
                     }
 
                     if ($orderAge >= $markOldUnused) {
-                        $track = PaymentTrack::where('trade_no', $order->trade_no)->first();
-                        if ($track && !$track->is_used) {
+                        $track = PaymentTrack::where('trade_no', $order->trade_no)->where('is_used', 0)->orderByDesc('id')->first();
+                        if ($track) {
                             $track->markAsUsed();
                             if ($debug) {
                                 $this->line("  ✓ Track marked as used (old + failed)");
@@ -619,44 +643,63 @@ class CheckPendingPayments extends Command
         try {
             DB::beginTransaction();
 
-            // IDEMPOTENCY GUARD: never credit the same order twice
+            // IDEMPOTENCY GUARD: never credit an order already paid/processing (1), completed (3), or refunded (4)
             $lockedOrder = Order::lockForUpdate()->find($order->id);
-            if ($lockedOrder && in_array((int)$lockedOrder->status, [3, 4], true)) {
+            if (!$lockedOrder) {
+                DB::rollBack();
+                return false;
+            }
+            if (in_array((int)$lockedOrder->status, [1, 3, 4], true)) {
                 PaymentTrack::where('trade_no', $lockedOrder->trade_no)->where('is_used', 0)->update(['is_used' => 1]);
                 cache()->forget("zibal_track_{$lockedOrder->trade_no}");
                 DB::commit();
-                Log::channel('payment')->warning('Refund skipped: already credited (idempotency)', ['order_id' => $order->id, 'status' => $lockedOrder->status]);
+                Log::channel('payment')->warning('Refund skipped: already paid or credited (idempotency)', ['order_id' => $lockedOrder->id, 'status' => $lockedOrder->status]);
                 return true;
             }
 
-            $user = User::lockForUpdate()->find($order->user_id);
+            // If the order was still pending (status 0), restore any reserved
+            // wallet share, loyalty points, personal/gift coupon, and stock item.
+            $wasPending = (int)$lockedOrder->status === 0;
+            $creditAmount = (int)$lockedOrder->total_amount + ($wasPending ? (int)$lockedOrder->balance_amount : 0);
+
+            if ($wasPending) {
+                \App\Services\GiftOrderService::restoreCancelledCoupon($lockedOrder);
+                \App\Services\LoyaltyService::restoreCancelledCoupon($lockedOrder);
+                \App\Services\LoyaltyService::restoreCancelledPoints($lockedOrder);
+                \App\Services\ProductOrderService::release($lockedOrder);
+            }
+
+            $user = User::lockForUpdate()->find($lockedOrder->user_id);
 
             if (!$user) {
-                throw new \Exception("User not found: {$order->user_id}");
+                throw new \Exception("User not found: {$lockedOrder->user_id}");
             }
 
             $oldBalance = $user->balance;
-            $user->balance += $order->total_amount;
+            $user->balance += $creditAmount;
             $user->save();
 
-            $order->status = 4;
-            $order->save();
+            $lockedOrder->status = 4;
+            $lockedOrder->save();
 
             // mark ALL tracks of this trade_no used (not just one) to stop re-selection
-            foreach (PaymentTrack::where('trade_no', $order->trade_no)->where('is_used', 0)->get() as $__tk) {
+            foreach (PaymentTrack::where('trade_no', $lockedOrder->trade_no)->where('is_used', 0)->get() as $__tk) {
                 $__tk->markAsUsed();
             }
 
-            cache()->forget("zibal_track_{$order->trade_no}");
+            cache()->forget("zibal_track_{$lockedOrder->trade_no}");
 
             DB::commit();
 
+            $order->status = 4;
+            $order->syncOriginalAttribute('status');
+
             Log::channel('payment')->info('✓ Order refunded to wallet', [
-                'order_id' => $order->id,
-                'trade_no' => $order->trade_no,
+                'order_id' => $lockedOrder->id,
+                'trade_no' => $lockedOrder->trade_no,
                 'track_id' => $trackId,
                 'user_id' => $user->id,
-                'amount' => $order->total_amount,
+                'amount' => $creditAmount,
                 'old_balance' => $oldBalance,
                 'new_balance' => $user->balance,
                 'reason' => $reason,
@@ -686,8 +729,7 @@ class CheckPendingPayments extends Command
                 return false;
             }
 
-            $track = PaymentTrack::where('trade_no', $order->trade_no)->first();
-            if ($track && !$track->is_used) {
+            foreach (PaymentTrack::where('trade_no', $order->trade_no)->where('is_used', 0)->get() as $track) {
                 $track->markAsUsed();
             }
 

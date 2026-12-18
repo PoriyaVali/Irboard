@@ -277,34 +277,48 @@ class OrderController extends Controller
     {
         $tradeNo = $request->input('trade_no');
         $method = $request->input('method');
-        $order = Order::where('trade_no', $tradeNo)
-            ->where('user_id', $request->user['id'])
-            ->where('status', 0)
-            ->first();
-        if (!$order) {
-            abort(500, __('Order does not exist or has been paid'));
-        }
+        $payment = null;
+        $order = DB::transaction(function () use ($request, $tradeNo, $method, &$payment) {
+            $order = Order::where('trade_no', $tradeNo)
+                ->where('user_id', $request->user['id'])
+                ->where('status', 0)
+                ->lockForUpdate()
+                ->first();
+            if (!$order) {
+                abort(500, __('Order does not exist or has been paid'));
+            }
+            if ($order->total_amount <= 0) {
+                return $order;
+            }
+            $payment = Payment::find($method);
+            if (!$payment || $payment->enable !== 1) {
+                abort(500, __('Payment method is not available'));
+            }
+            $order->handling_amount = NULL;
+            if ($payment->handling_fee_fixed || $payment->handling_fee_percent) {
+                $order->handling_amount = round(($order->total_amount * ($payment->handling_fee_percent / 100)) + $payment->handling_fee_fixed);
+            }
+            $order->payment_id = $method;
+            if ($request->input('source') === 'app') {
+                $order->source = 'app';
+            }
+            if (!$order->save()) {
+                abort(500, __('Request failed, please try again later'));
+            }
+            return $order;
+        });
+
         // free process
         if ($order->total_amount <= 0) {
             $orderService = new OrderService($order);
-            if (!$orderService->paid($order->trade_no)) abort(500, '');
+            if (!$orderService->paid($order->trade_no, true)) abort(500, '');
             return response([
                 'type' => -1,
                 'data' => true
             ]);
         }
-        $payment = Payment::find($method);
-        if (!$payment || $payment->enable !== 1) abort(500, __('Payment method is not available'));
+
         $paymentService = new PaymentService($payment->payment, $payment->id);
-        $order->handling_amount = NULL;
-        if ($payment->handling_fee_fixed || $payment->handling_fee_percent) {
-            $order->handling_amount = round(($order->total_amount * ($payment->handling_fee_percent / 100)) + $payment->handling_fee_fixed);
-        }
-        $order->payment_id = $method;
-        if ($request->input('source') === 'app') {
-            $order->source = 'app';
-        }
-        if (!$order->save()) abort(500, __('Request failed, please try again later'));
         $result = $paymentService->pay([
             'trade_no' => $tradeNo,
             'id' => $order->id,
@@ -401,12 +415,15 @@ class OrderController extends Controller
 
     private function getbounus($total_amount) {
         $deposit_bounus = config('v2board.deposit_bounus', []);
-        if (empty($deposit_bounus) || $deposit_bounus[0] === null) {
+        if (empty($deposit_bounus) || !is_array($deposit_bounus) || ($deposit_bounus[0] ?? null) === null) {
             return 0;
         }
         $add = 0;
         foreach ($deposit_bounus as $tier) {
-            list($amount, $bounus) = explode(':', $tier);
+            if (!is_string($tier) || strpos($tier, ':') === false) {
+                continue;
+            }
+            list($amount, $bounus) = explode(':', $tier, 2);
             $amount = (float)$amount * 100;
             $bounus = (float)$bounus * 100;
             $amount = (int)$amount;

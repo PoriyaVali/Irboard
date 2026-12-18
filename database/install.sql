@@ -180,7 +180,9 @@ CREATE TABLE `v2_commission_log` (
   `get_amount` int(11) NOT NULL,
   `created_at` int(11) NOT NULL,
   `updated_at` int(11) NOT NULL,
-  PRIMARY KEY (`id`)
+  PRIMARY KEY (`id`),
+  KEY `idx_invite_user` (`invite_user_id`),
+  KEY `idx_created_at` (`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 DROP TABLE IF EXISTS `v2_coupon`;
@@ -200,7 +202,8 @@ CREATE TABLE `v2_coupon` (
   `ended_at` int(11) NOT NULL,
   `created_at` int(11) NOT NULL,
   `updated_at` int(11) NOT NULL,
-  PRIMARY KEY (`id`)
+  PRIMARY KEY (`id`),
+  KEY `idx_code` (`code`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8;
 
 DROP TABLE IF EXISTS `v2_device_ban`;
@@ -233,7 +236,8 @@ CREATE TABLE `v2_giftcard` (
   `ended_at` int(11) NOT NULL,
   `created_at` int(11) NOT NULL,
   `updated_at` int(11) NOT NULL,
-  PRIMARY KEY (`id`)
+  PRIMARY KEY (`id`),
+  KEY `idx_code` (`code`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8;
 
 DROP TABLE IF EXISTS `v2_invite_code`;
@@ -245,7 +249,9 @@ CREATE TABLE `v2_invite_code` (
   `pv` int(11) NOT NULL DEFAULT '0',
   `created_at` int(11) NOT NULL,
   `updated_at` int(11) NOT NULL,
-  PRIMARY KEY (`id`)
+  PRIMARY KEY (`id`),
+  KEY `idx_user_status` (`user_id`,`status`),
+  KEY `idx_code` (`code`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8;
 
 DROP TABLE IF EXISTS `v2_knowledge`;
@@ -363,7 +369,9 @@ CREATE TABLE `v2_order` (
   KEY `idx_user` (`user_id`),
   KEY `idx_user_status` (`user_id`,`status`),
   KEY `idx_status_created` (`status`,`created_at`),
-  KEY `idx_commission` (`commission_status`,`status`,`invite_user_id`)
+  KEY `idx_commission` (`commission_status`,`status`,`invite_user_id`),
+  KEY `idx_created_at` (`created_at`),
+  KEY `idx_paid_at` (`paid_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8;
 
 DROP TABLE IF EXISTS `v2_product`;
@@ -496,7 +504,8 @@ CREATE TABLE `v2_plan_prices` (
   `price_updated_at` timestamp NULL DEFAULT NULL,
   `created_at` timestamp NULL DEFAULT NULL,
   `updated_at` timestamp NULL DEFAULT NULL,
-  PRIMARY KEY (`id`)
+  PRIMARY KEY (`id`),
+  KEY `idx_plan_id` (`plan_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 DROP TABLE IF EXISTS `v2_reseller_log`;
@@ -529,7 +538,8 @@ CREATE TABLE `v2_reserved_plans` (
   `updated_at` int(11) NOT NULL,
   `activated_at` int(11) DEFAULT NULL COMMENT 'زمان فعال‌سازی',
   PRIMARY KEY (`id`),
-  KEY `v2_reserved_plans_user_id_index` (`user_id`)
+  KEY `v2_reserved_plans_user_id_index` (`user_id`),
+  KEY `idx_status_user_created` (`status`,`user_id`,`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 DROP TABLE IF EXISTS `v2_server_anytls`;
@@ -1519,14 +1529,14 @@ CREATE TABLE `v2_stat` (
   `record_at` int(11) NOT NULL,
   `record_type` char(1) NOT NULL,
   `order_count` int(11) NOT NULL,
-  `order_total` int(11) NOT NULL,
+  `order_total` bigint(20) NOT NULL,
   `register_count` int(11) NOT NULL,
   `invite_count` int(11) NOT NULL,
   `transfer_used_total` varchar(32) NOT NULL,
   `paid_count` int(11) NOT NULL COMMENT '订单数量',
-  `paid_total` int(11) NOT NULL COMMENT '订单合计',
+  `paid_total` bigint(20) NOT NULL COMMENT '订单合计',
   `commission_count` int(11) NOT NULL,
-  `commission_total` int(11) NOT NULL COMMENT '佣金合计',
+  `commission_total` bigint(20) NOT NULL COMMENT '佣金合计',
   `created_at` int(11) NOT NULL,
   `updated_at` int(11) NOT NULL,
   PRIMARY KEY (`id`),
@@ -1613,7 +1623,9 @@ CREATE TABLE `v2_ticket` (
   `reply_status` tinyint(1) NOT NULL DEFAULT '0' COMMENT '0:待回复 1:已回复',
   `created_at` int(11) NOT NULL,
   `updated_at` int(11) NOT NULL,
-  PRIMARY KEY (`id`)
+  PRIMARY KEY (`id`),
+  KEY `idx_user_status` (`user_id`,`status`),
+  KEY `idx_status_reply_updated` (`status`,`reply_status`,`updated_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8;
 
 DROP TABLE IF EXISTS `v2_ticket_message`;
@@ -1624,7 +1636,9 @@ CREATE TABLE `v2_ticket_message` (
   `message` text CHARACTER SET utf8mb4 NOT NULL,
   `created_at` int(11) NOT NULL,
   `updated_at` int(11) NOT NULL,
-  PRIMARY KEY (`id`)
+  PRIMARY KEY (`id`),
+  KEY `idx_ticket_id` (`ticket_id`),
+  KEY `idx_user_id` (`user_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8;
 
 DROP TABLE IF EXISTS `v2_tunnel_map`;
@@ -1706,7 +1720,14 @@ CREATE TABLE `v2_user` (
   KEY `idx_phone` (`phone`),
   KEY `idx_sms_reminders` (`phone_verified`,`remind_traffic`,`remind_expire`),
   KEY `idx_telegram_id` (`telegram_id`),
-  KEY `idx_invite_user` (`invite_user_id`)
+  KEY `idx_invite_user` (`invite_user_id`),
+  KEY `idx_banned_group_expired` (`banned`,`group_id`,`expired_at`),
+  KEY `idx_banned_device_expired` (`banned`,`device_limit`,`expired_at`),
+  KEY `idx_auto_renewal_expired` (`auto_renewal`,`expired_at`),
+  KEY `idx_plan_id` (`plan_id`),
+  KEY `idx_t` (`t`),
+  KEY `idx_created_at` (`created_at`),
+  KEY `idx_uuid` (`uuid`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8;
 
 DROP TABLE IF EXISTS `v2_user_banned_backup`;

@@ -44,13 +44,16 @@ class SendEmailJob implements ShouldQueue
             Config::set('mail.password', config('v2board.email_password', env('mail.password')));
             Config::set('mail.from.address', config('v2board.email_from_address', env('mail.from.address')));
             Config::set('mail.from.name', config('v2board.app_name', 'V2Board'));
+            // Ensure long-running Horizon workers pick up updated SMTP credentials.
+            if (app()->bound('mail.manager')) {
+                app('mail.manager')->purge();
+            }
         }
         $params = $this->params;
         $email = $params['email'];
         $subject = $params['subject'];
         $params['template_name'] = 'mail.' . config('v2board.email_template', 'default') . '.' . $params['template_name'];
         try {
-            sleep(2); 
             Mail::send(
                 $params['template_name'],
                 $params['template_value'],
@@ -70,7 +73,16 @@ class SendEmailJob implements ShouldQueue
         ];
 
         MailLog::create($log);
-        $log['config'] = config('mail');
+        $safeConfig = config('mail');
+        if (is_array($safeConfig)) {
+            if (array_key_exists('password', $safeConfig) && $safeConfig['password'] !== null) {
+                $safeConfig['password'] = '***';
+            }
+            if (isset($safeConfig['mailers']['smtp']['password'])) {
+                $safeConfig['mailers']['smtp']['password'] = '***';
+            }
+        }
+        $log['config'] = $safeConfig;
         return $log;
     }
 }

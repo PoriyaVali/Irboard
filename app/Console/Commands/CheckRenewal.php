@@ -151,10 +151,23 @@ class CheckRenewal extends Command
             });
     }
 
+    private ?array $planCache = null;
+
+    private function findPlan(?int $planId): ?Plan
+    {
+        if (!$planId) {
+            return null;
+        }
+        if ($this->planCache === null) {
+            $this->planCache = Plan::all()->keyBy('id')->all();
+        }
+        return $this->planCache[$planId] ?? null;
+    }
+
     protected function processUserRenewal(User $user)
     {
         try {
-            $plan = Plan::find($user->plan_id);
+            $plan = $this->findPlan($user->plan_id ? (int)$user->plan_id : null);
             
             if (!$plan) {
                 $this->warn("⚠️ کاربر #{$user->id} پلن فعالی ندارد");
@@ -175,41 +188,38 @@ class CheckRenewal extends Command
                 return ['status' => 'skipped'];
             }
 
-            $renewalInfo = $this->analyzeRenewalReason($user);
-
-            $this->info("🔍 کاربر #{$user->id} ({$user->email})");
-            $this->line("   دلیل: {$renewalInfo['reason_text']}");
-            $this->line("   وضعیت: {$renewalInfo['status_text']}");
-            $this->line("   قیمت بسته: " . number_format($price) . " تومان");
-            $this->line("   موجودی فعلی: " . number_format($user->balance) . " تومان");
-
-            if ($user->balance < $price) {
-                $this->warn("   ❌ موجودی کافی نیست");
-                $this->handleInsufficientBalance($user, $plan, $renewalInfo, $price);
-                return ['status' => 'failure'];
-            }
-
             DB::beginTransaction();
             
             try {
-                // Re-read the user under a row lock and check again. $user was
-                // loaded with the whole batch before this loop, and performRenewal
-                // writes the entire row back: a top-up that landed in between -
-                // and users top up exactly when they run low, which is when this
-                // fires - was overwritten by the stale balance and lost. A plan
-                // bought by hand in between would also have been renewed again.
+                // Re-read the user under a row lock BEFORE deciding insufficient
+                // balance or renewing: a top-up that landed after batch load must
+                // neither be overwritten nor cause auto-renewal to be disabled.
                 $fresh = $this->renewalCandidates()->where('id', $user->id)->lockForUpdate()->first();
                 if (!$fresh || $fresh->plan_id != $user->plan_id) {
                     DB::rollBack();
                     return ['status' => 'skipped'];
                 }
+                $renewalInfo = $this->analyzeRenewalReason($fresh);
+
+                $this->info("🔍 کاربر #{$fresh->id} ({$fresh->email})");
+                $this->line("   دلیل: {$renewalInfo['reason_text']}");
+                $this->line("   وضعیت: {$renewalInfo['status_text']}");
+                $this->line("   قیمت بسته: " . number_format($price) . " تومان");
+                $this->line("   موجودی فعلی: " . number_format($fresh->balance) . " تومان");
+
                 if ($fresh->balance < $price) {
                     DB::rollBack();
+                    $this->warn("   ❌ موجودی کافی نیست");
+                    $this->handleInsufficientBalance($fresh, $plan, $renewalInfo, $price);
                     return ['status' => 'failure'];
                 }
+
                 $user = $fresh;
                 $this->performRenewal($user, $plan, $renewalInfo, $price);
                 DB::commit();
+
+                $this->recordDailyStats($price);
+                $this->sendSuccessEmail($user, $plan, $renewalInfo, $price);
                 
                 $user->refresh();
                 
@@ -386,8 +396,6 @@ class CheckRenewal extends Command
             'old_balance' => $oldBalance,
             'price' => $price
         ]);
-
-        $this->sendSuccessEmail($user, $plan, $renewalInfo, $price);
     }
 
     protected function convertTransferEnable($value)
@@ -437,8 +445,6 @@ class CheckRenewal extends Command
             'deducted_amount' => $details['price'],
             'timestamp' => Carbon::now()->toDateTimeString()
         ]);
-
-        $this->recordDailyStats($details['price']);
     }
 
     /**

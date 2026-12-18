@@ -1835,3 +1835,40 @@ ALTER TABLE `v2_user` ADD COLUMN `loyalty_streak_order` int(11) NOT NULL DEFAULT
 ALTER TABLE `v2_order` ADD COLUMN `loyalty_points` int(11) NOT NULL DEFAULT '0' COMMENT 'Loyalty points paid towards it' AFTER `balance_amount`;
 
 ALTER TABLE `v2_order` ADD COLUMN `loyalty_amount` int(11) NOT NULL DEFAULT '0' COMMENT 'Tomans those points covered' AFTER `loyalty_points`;
+
+-- Performance indexes for hot queries (UniProxy node polls, cron jobs, stats,
+-- tickets, reserved plans, coupons, giftcards, invite codes, plan prices).
+ALTER TABLE `v2_user` ADD KEY `idx_banned_group_expired` (`banned`,`group_id`,`expired_at`);
+ALTER TABLE `v2_user` ADD KEY `idx_banned_device_expired` (`banned`,`device_limit`,`expired_at`);
+ALTER TABLE `v2_user` ADD KEY `idx_auto_renewal_expired` (`auto_renewal`,`expired_at`);
+ALTER TABLE `v2_user` ADD KEY `idx_plan_id` (`plan_id`);
+ALTER TABLE `v2_user` ADD KEY `idx_t` (`t`);
+ALTER TABLE `v2_user` ADD KEY `idx_created_at` (`created_at`);
+ALTER TABLE `v2_user` ADD KEY `idx_uuid` (`uuid`);
+
+ALTER TABLE `v2_order` ADD KEY `idx_created_at` (`created_at`);
+ALTER TABLE `v2_order` ADD KEY `idx_paid_at` (`paid_at`);
+
+ALTER TABLE `v2_ticket` ADD KEY `idx_user_status` (`user_id`,`status`);
+ALTER TABLE `v2_ticket` ADD KEY `idx_status_reply_updated` (`status`,`reply_status`,`updated_at`);
+
+ALTER TABLE `v2_ticket_message` ADD KEY `idx_ticket_id` (`ticket_id`);
+ALTER TABLE `v2_ticket_message` ADD KEY `idx_user_id` (`user_id`);
+
+ALTER TABLE `v2_reserved_plans` ADD KEY `idx_status_user_created` (`status`,`user_id`,`created_at`);
+
+ALTER TABLE `v2_commission_log` ADD KEY `idx_invite_user` (`invite_user_id`);
+ALTER TABLE `v2_commission_log` ADD KEY `idx_created_at` (`created_at`);
+
+ALTER TABLE `v2_coupon` ADD KEY `idx_code` (`code`);
+ALTER TABLE `v2_giftcard` ADD KEY `idx_code` (`code`);
+ALTER TABLE `v2_invite_code` ADD KEY `idx_user_status` (`user_id`,`status`);
+ALTER TABLE `v2_invite_code` ADD KEY `idx_code` (`code`);
+ALTER TABLE `v2_plan_prices` ADD KEY `idx_plan_id` (`plan_id`);
+
+-- Widen v2_stat monetary totals from int(11) to bigint(20) so high-volume Toman
+-- totals never overflow signed 32-bit int under strict mode.
+ALTER TABLE `v2_stat` MODIFY COLUMN `order_total` bigint(20) NOT NULL;
+ALTER TABLE `v2_stat` MODIFY COLUMN `paid_total` bigint(20) NOT NULL COMMENT '订单合计';
+ALTER TABLE `v2_stat` MODIFY COLUMN `commission_total` bigint(20) NOT NULL COMMENT '佣金合计';
+

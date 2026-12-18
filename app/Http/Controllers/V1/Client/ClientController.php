@@ -47,7 +47,7 @@ class ClientController extends Controller
         // Singbox detection (check first to avoid unnecessary protocol loop)
         if (strpos($flag, 'sing') !== false) {
             $version = null;
-            if (preg_match('/sing-box\s+([0-9.]+)/i', $flag, $matches)) {
+            if (preg_match('/sing-box[\s\/]+([0-9.]+)/i', $flag, $matches)) {
                 $version = $matches[1];
             }
             if (!is_null($version) && version_compare($version, '1.12.0', '>=')) {
@@ -60,10 +60,22 @@ class ClientController extends Controller
 
         // Other protocols
         $this->setSubscribeInfoToServers($servers, $user);
-        foreach (array_reverse(glob(app_path('Protocols') . '/*.php')) as $file) {
-            $file = 'App\\Protocols\\' . basename($file, '.php');
-            $class = new $file($user, $servers);
-            if (strpos($flag, $class->flag) !== false) {
+        static $protocolMap = null;
+        if ($protocolMap === null) {
+            $protocolMap = [];
+            foreach (array_reverse(glob(app_path('Protocols') . '/*.php') ?: []) as $file) {
+                $className = 'App\\Protocols\\' . basename($file, '.php');
+                if (class_exists($className)) {
+                    $vars = get_class_vars($className);
+                    if (isset($vars['flag']) && is_string($vars['flag']) && $vars['flag'] !== '') {
+                        $protocolMap[] = [$vars['flag'], $className];
+                    }
+                }
+            }
+        }
+        foreach ($protocolMap as [$protoFlag, $className]) {
+            if (strpos($flag, $protoFlag) !== false) {
+                $class = new $className($user, $servers);
                 return $class->handle();
             }
         }
