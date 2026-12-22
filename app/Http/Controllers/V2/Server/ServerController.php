@@ -4,6 +4,7 @@ namespace App\Http\Controllers\V2\Server;
 
 use App\Http\Controllers\Controller;
 use App\Services\ServerService;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
 use App\Utils\Helper;
 
@@ -19,20 +20,12 @@ class ServerController extends Controller
 
         // token 为空（业务失败，不抛异常）
         if (empty($token)) {
-            response()->json([
-                'status' => 'fail',
-                'message' => 'token is null'
-            ], 200)->send();
-            exit;
+            $this->fail('token is null');
         }
 
         // token 错误
         if ($token !== config('v2board.server_token')) {
-            response()->json([
-                'status' => 'fail',
-                'message' => 'token is error'
-            ], 200)->send();
-            exit;
+            $this->fail('token is error');
         }
 
         $this->nodeId = $request->input('node_id');
@@ -41,12 +34,18 @@ class ServerController extends Controller
 
         // 节点不存在
         if (!$this->nodeInfo) {
-            response()->json([
-                'status' => 'fail',
-                'message' => 'server is not exist'
-            ], 200)->send();
-            exit;
+            $this->fail('server is not exist');
         }
+    }
+
+    /**
+     * Ends the request with this answer. Never with exit: a webman worker
+     * serves thousands of requests, and exit ends the worker. Anyone could
+     * take them down one after the other by calling this without a token.
+     */
+    private function fail(string $message): void
+    {
+        throw new HttpResponseException(response()->json(['status' => 'fail', 'message' => $message]));
     }
 
     // 后端获取配置
@@ -102,7 +101,8 @@ class ServerController extends Controller
         $eTag = sha1($rsp);
 
         // 不使用 abort(304)，避免异常路径
-        if ($request->header('If-None-Match') === $eTag) {
+        // The node sends the tag back as it got it, in quotes.
+        if (strpos((string)$request->header('If-None-Match'), $eTag) !== false) {
             return response('', 304)->header('ETag', "\"{$eTag}\"");
         }
 

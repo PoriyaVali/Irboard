@@ -121,27 +121,41 @@ class Manager {
         $this->hashes = $data;
     }
     
+    // Whether the workers answer. Redis is only looked at to name the cause: this
+    // used to try 127.0.0.1:6379 without a password whatever .env says, and with
+    // a password or another port every worker was reloaded each 45 seconds, for
+    // ever, while the panel was working.
     public function health() {
-        $ok = true;
         $ch = curl_init('http://127.0.0.1:6600/api/v1/guest/comm/config');
         curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER=>true, CURLOPT_TIMEOUT=>3, CURLOPT_CONNECTTIMEOUT=>2]);
         curl_exec($ch);
-        if (!in_array(curl_getinfo($ch, CURLINFO_HTTP_CODE), [200,401,403,404])) $ok = false;
+        $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
         curl_close($ch);
-        
-        try {
-            $r = new Redis();
-            if (!@$r->connect('127.0.0.1', 6379, 2) || !$r->ping()) $ok = false;
-            $r->close();
-        } catch (Exception $e) { $ok = false; }
-        
-        if ($ok) {
+
+        if (in_array($code, [200,401,403,404], true)) {
             $this->fails = 0;
             Logger::log("HEALTH", "OK", "DEBUG");
         } else {
             $this->fails++;
-            Logger::log("HEALTH", "FAILED ({$this->fails}/3)", "ERROR");
+            $redis = $this->redisProblem();
+            Logger::log("HEALTH", "FAILED ({$this->fails}/3), HTTP {$code}" . ($redis ? ", Redis: {$redis}" : ''), "ERROR");
             if ($this->fails >= 3) { $this->restart(); $this->fails = 0; }
+        }
+    }
+
+    // What is wrong with the Redis of .env, or null.
+    private function redisProblem(): ?string {
+        try {
+            $env = Dotenv\Dotenv::parse((string)@file_get_contents($this->dir . '/.env'));
+            $password = $env['REDIS_PASSWORD'] ?? '';
+            $r = new Redis();
+            $r->connect($env['REDIS_HOST'] ?? '127.0.0.1', (int)($env['REDIS_PORT'] ?? 6379), 2);
+            if ($password !== '' && strtolower($password) !== 'null') $r->auth($password);
+            $r->ping();
+            $r->close();
+            return null;
+        } catch (\Throwable $e) {
+            return $e->getMessage();
         }
     }
     
