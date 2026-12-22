@@ -40,7 +40,9 @@ class V2boardUpdate extends Command
      */
     public function handle()
     {
+        // Read .env and config/ afresh, and leave no cache of them behind.
         \Artisan::call('config:cache');
+        \Artisan::call('config:clear');
         DB::connection()->getPdo();
         $file = \File::get(base_path() . '/database/update.sql');
         if (!$file) {

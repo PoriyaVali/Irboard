@@ -72,14 +72,20 @@ class ThemeController extends Controller
 
         File::ensureDirectoryExists(base_path() . '/config/theme/');
 
+        $file = base_path() . "/config/theme/{$payload['name']}.php";
         $data = var_export($config, 1);
-        if (!File::put(base_path() . "/config/theme/{$payload['name']}.php", "<?php\n return $data ;")) {
+        if (!File::put($file, "<?php\n return $data ;")) {
             abort(500, 'ویرایش ناموفق بود');
         }
+        if (function_exists('opcache_invalidate')) {
+            opcache_invalidate($file, true);
+        }
+        config(["theme.{$payload['name']}" => $config]);
 
+        // Cleared, not rebuilt: a cache file written here would hide every
+        // later edit of .env and config/ until someone cleared it.
         try {
-            Artisan::call('config:cache');
-//            sleep(2);
+            Artisan::call('config:clear');
         } catch (\Exception $e) {
             abort(500, 'ذخیره ناموفق بود');
         }

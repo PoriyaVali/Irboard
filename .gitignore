@@ -74,3 +74,4 @@ graphify-out/
 
 # Python bytecode: the server-config agent imports scripts/node_ports.py
 __pycache__/
+/storage/node_ports_dirty

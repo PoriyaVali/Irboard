@@ -132,10 +132,11 @@ class V2boardInstall extends Command
 
             // IrBoard keeps every panel setting in config/v2board.php, which is
             // gitignored and absent on a fresh clone. Create it with a stable,
-            // unguessable admin path (and the site URL when known), then rebuild the
-            // config cache in a fresh app (which re-reads the .env we just wrote) so
-            // it takes effect. Without this the admin page and the admin API fall
-            // back to different default paths and the panel would not open.
+            // unguessable admin path (and the site URL when known), and drop the
+            // config cache built above so it takes effect. Without this the admin
+            // page and the admin API fall back to different default paths and the
+            // panel would not open. The cache is not left in place: it would hide
+            // every later edit of .env and config/ until it was cleared.
             $securePath = substr(bin2hex(random_bytes(12)), 0, 16);
             $configFile = base_path() . '/config/v2board.php';
             if (!\File::exists($configFile)) {
@@ -148,7 +149,6 @@ class V2boardInstall extends Command
                 $securePath = config('v2board.secure_path', $securePath);
             }
             \Artisan::call('config:clear');
-            \Artisan::call('config:cache');
 
             $this->info('All set.');
             $this->info("Admin email: {$email}");
