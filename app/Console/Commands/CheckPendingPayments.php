@@ -9,6 +9,7 @@ use App\Payments\ZibalPayment;
 use App\Services\OrderService;
 use App\Services\TelegramService;
 use Illuminate\Console\Command;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Cache;
@@ -29,6 +30,9 @@ class CheckPendingPayments extends Command
 
     protected $description = 'Check and recover pending payments v2.8 - Using TelegramService like PaymentController';
 
+    /** Seconds; a run takes long while the gateway does not answer. */
+    private const WAIT_FOR_OTHER_RUN = 300;
+
     private $notifyAdmin;
     private $telegramService;
 
@@ -39,7 +43,17 @@ class CheckPendingPayments extends Command
         } catch (\BadMethodCallException $e) {
             $lock = null;
         }
-        if ($lock && !$lock->get()) {
+        // The hourly look at cancelled orders starts together with a run of
+        // the five-minute one, and a moment after it. It has to wait: when it
+        // gave up instead, a customer whose payment arrived after the order
+        // was cancelled got neither the plan nor the money.
+        $wait = $this->option('check-cancelled') || $this->option('check-expired') ? self::WAIT_FOR_OTHER_RUN : 0;
+        try {
+            if ($lock && !($wait ? $lock->block($wait) : $lock->get())) {
+                return 0;
+            }
+        } catch (LockTimeoutException $e) {
+            Log::channel('payment')->warning('Payment recovery skipped: another run is still at work');
             return 0;
         }
         try {
@@ -533,7 +547,7 @@ class CheckPendingPayments extends Command
             $message .= "🆔 Track: {$trackId}\n";
             $message .= "👤 User: {$email}\n";
             $message .= "💰 Amount: " . number_format($order->total_amount) . " تومان\n";
-            $message .= "⏰ Age: " . now()->diffInMinutes($order->created_at) . " دقیقه\n";
+            $message .= "⏰ Age: " . intdiv(time() - (int)$order->created_at, 60) . " دقیقه\n";
             
             if (!empty($details)) {
                 $message .= "━━━━━━━━━━━━━━━━━━━━━━\n";

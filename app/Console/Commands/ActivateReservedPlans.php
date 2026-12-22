@@ -9,19 +9,21 @@ use App\Services\CustomPlanService;
 use App\Services\GiftOrderService;
 use App\Models\Order;
 use Illuminate\Console\Command;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 class ActivateReservedPlans extends Command
 {
+    private const LITTLE_LEFT = 104857600;
+    private const HOUR = 3600;
+
     protected $signature = 'reserved:activate';
     protected $description = 'فعال‌سازی بسته‌های رزرو شده';
 
     public function handle()
     {
-        $users = User::whereIn('id', function ($query) {
-            $query->select('user_id')->from('v2_reserved_plans')->where('status', 0);
-        })->get();
+        $users = self::due()->get();
 
         foreach ($users as $user) {
             if (!$this->needsActivation($user)) continue;
@@ -105,6 +107,22 @@ class ActivateReservedPlans extends Command
         }
     }
 
+    /**
+     * Accounts with a reserved plan whose current one has run out, or is about
+     * to: needsActivation() below as a query, so that the others, some of
+     * which wait for months, are not loaded every minute.
+     */
+    public static function due(): Builder
+    {
+        return User::whereIn('id', function ($query) {
+            $query->select('user_id')->from('v2_reserved_plans')->where('status', 0);
+        })->where(function ($query) {
+            $query->whereNull('plan_id')
+                ->orWhere('expired_at', '<=', time() + self::HOUR)
+                ->orWhereRaw('u + d + ' . self::LITTLE_LEFT . ' >= transfer_enable');
+        });
+    }
+
     private function needsActivation($user)
     {
         if ($user->plan_id === null) return true;
@@ -112,10 +130,10 @@ class ActivateReservedPlans extends Command
 
         // حجم کمتر از 100 مگابایت
         $remaining = $user->transfer_enable - ($user->u + $user->d);
-        if ($remaining <= 104857600) return true;
+        if ($remaining <= self::LITTLE_LEFT) return true;
 
         // زمان کمتر از 1 ساعت
-        if ($user->expired_at !== null && ($user->expired_at - time()) <= 3600) return true;
+        if ($user->expired_at !== null && ($user->expired_at - time()) <= self::HOUR) return true;
 
         return false;
     }

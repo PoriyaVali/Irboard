@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Node\TrafficLedger;
 use App\Services\AddonBillingService;
 use App\Services\UserService;
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Database\Events\TransactionCommitted;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -211,6 +212,33 @@ class TrafficLedgerTest extends TestCase
         $this->artisan('traffic:update')->assertExitCode(0);
         $this->assertGreaterThan(1, $others);
         $this->assertSame([[165, 330], ['1.5' => [110, 220]]], [$this->usage($user), $this->userStatistics()]);
+    }
+
+    /** The scheduler starts traffic:update only when this says so. */
+    public function testTheSchedulerIsToldWhenThereIsTrafficToWrite(): void
+    {
+        $user = $this->makeActiveUser($this->makePlan())->id;
+        $event = collect($this->app->make(Schedule::class)->events())->first(function ($event) { return strpos($event->command, 'traffic:update') !== false; });
+        $this->assertFalse($event->filtersPass($this->app));
+        $this->pushQuietly([$user => [1, 2]]);
+        $this->assertTrue($event->filtersPass($this->app));
+        $this->artisan('traffic:update')->assertExitCode(0);
+        $this->assertFalse($event->filtersPass($this->app));
+
+        // What a run that died set aside, for either list.
+        foreach (['v2board_traffic_accounts', 'v2board_traffic_statistics'] as $list) {
+            Redis::rpush($list . ':writing', 'batch-that-was-never-finished', json_encode(['vless', 1, '1', strtotime('today'), [$user => [1, 2]]]));
+            $this->assertTrue($event->filtersPass($this->app));
+            $this->artisan('traffic:update')->assertExitCode(0);
+            $this->assertFalse($event->filtersPass($this->app));
+        }
+        // Counters of the queue jobs, one direction alone too.
+        Redis::hincrby('v2board_download_traffic', $user, 5);
+        $this->assertTrue($event->filtersPass($this->app));
+        $this->artisan('traffic:update')->assertExitCode(0);
+        $this->assertFalse($event->filtersPass($this->app));
+        // The first report was sent at a rate of 1.5.
+        $this->assertSame([1 + 1, 3 + 2 + 5], $this->usage($user));
     }
 
     public function testBrokenStatisticsDoNotHoldUpTheAccounts(): void

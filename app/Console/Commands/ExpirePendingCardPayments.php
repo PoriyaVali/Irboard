@@ -6,6 +6,7 @@ use App\Models\CardPayment;
 use App\Models\Order;
 use App\Services\OrderService;
 use Illuminate\Console\Command;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Log;
 
 class ExpirePendingCardPayments extends Command
@@ -18,9 +19,8 @@ class ExpirePendingCardPayments extends Command
         $debug = $this->option('debug');
         $now = time();
 
-        $rows = CardPayment::with('order')
-            ->where('status', CardPayment::STATUS_PENDING)
-            ->where('expires_at', '<', $now)
+        $rows = self::due()
+            ->with('order')
             ->limit(2000)
             ->get();
 
@@ -68,5 +68,11 @@ class ExpirePendingCardPayments extends Command
         Log::channel('payment')->info($msg);
 
         return 0;
+    }
+
+    /** Pending payments past their deadline. */
+    public static function due(): Builder
+    {
+        return CardPayment::where('status', CardPayment::STATUS_PENDING)->where('expires_at', '<', time());
     }
 }

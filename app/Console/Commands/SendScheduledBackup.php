@@ -13,21 +13,22 @@ class SendScheduledBackup extends Command
 
     public function handle()
     {
-        $interval = (int) BotSetting::get('backup_interval', 0);
-        if ($interval <= 0) return;
-
-        $chatId = BotSetting::get('backup_admin_chat');
-        if (!$chatId) return;
-
-        $last = (int) BotSetting::get('backup_last_run', 0);
-        if (time() - $last < $interval * 60) return;
+        if (!self::isDue()) return;
 
         BotSetting::set('backup_last_run', (string) time());
 
-        $err = self::performBackup((int) $chatId);
+        $err = self::performBackup((int) BotSetting::get('backup_admin_chat'));
         if ($err) {
             Log::error('Scheduled backup failed', ['error' => $err]);
         }
+    }
+
+    /** Whether backups are switched on and the last one is old enough. */
+    public static function isDue(): bool
+    {
+        $interval = (int) BotSetting::get('backup_interval', 0);
+        return $interval > 0 && BotSetting::get('backup_admin_chat')
+            && time() - (int) BotSetting::get('backup_last_run', 0) >= $interval * 60;
     }
 
     public static function performBackup(int $chatId): ?string

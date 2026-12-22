@@ -117,6 +117,13 @@ LUA;
         }
     }
 
+    /** Whether there is anything to write, a batch left behind included. */
+    public static function hasTraffic(): bool
+    {
+        $sources = [self::ACCOUNTS, self::STATISTICS, ...self::COUNTERS];
+        return Redis::exists(...$sources, ...array_map(static function ($source) { return $source . ':writing'; }, $sources)) > 0;
+    }
+
     /**
      * Has $write add to the accounts what they used, each byte once.
      *
