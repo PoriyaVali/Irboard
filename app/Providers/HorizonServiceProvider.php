@@ -2,13 +2,36 @@
 
 namespace App\Providers;
 
-use Illuminate\Http\Request;
+use App\Queue\PooledAutoScaler;
+use App\Queue\PooledSupervisor;
 use Illuminate\Support\Facades\Gate;
+use Laravel\Horizon\AutoScaler;
 use Laravel\Horizon\Horizon;
 use Laravel\Horizon\HorizonApplicationServiceProvider;
+use Laravel\Horizon\SupervisorFactory;
+use Laravel\Horizon\SupervisorOptions;
 
 class HorizonServiceProvider extends HorizonApplicationServiceProvider
 {
+    /**
+     * Lets queues share workers, see config/horizon.php.
+     *
+     * @return void
+     */
+    public function register()
+    {
+        parent::register();
+        $this->app->bind(SupervisorFactory::class, function () {
+            return new class extends SupervisorFactory {
+                public function make(SupervisorOptions $options)
+                {
+                    return new PooledSupervisor($options);
+                }
+            };
+        });
+        $this->app->singleton(AutoScaler::class, PooledAutoScaler::class);
+    }
+
     /**
      * Bootstrap any application services.
      *

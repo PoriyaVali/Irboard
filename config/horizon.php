@@ -43,15 +43,17 @@ if ($maxProcessesCap >= 1) {
 $supervisors = [
     'V2board' => [
         'connection' => 'redis',
+        // Each entry is a pool of workers of its own, with one worker while there
+        // is nothing to do and more as jobs pile up. Queues joined by "+" share
+        // one (App\Queue\PooledSupervisor), and the first one goes first. Work
+        // that waits for other servers is kept apart from the orders.
         'queue' => [
-            'order_handle',
-            'traffic_fetch',
-            'stat',
-            'send_email',
-            'send_email_mass',
+            'order_handle+traffic_fetch+stat',
             'send_telegram',
+            'send_email+send_email_mass',
         ],
         'balance' => 'auto',
+        'sleep' => 1,
         'minProcesses' => 1,
         'maxProcesses' => $maxProcesses,
         'tries' => 1,
@@ -91,6 +93,10 @@ return [
             'queue' => 24,
         ],
     ],
+
+    // Without this line Horizon adds the example of its own configuration file:
+    // a second supervisor and a worker for a queue nothing here uses, 60 MB.
+    'defaults' => [],
 
     'fast_termination' => false,
 

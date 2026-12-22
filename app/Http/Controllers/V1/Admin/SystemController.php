@@ -31,8 +31,14 @@ class SystemController extends Controller
 
     public function getQueueWorkload(WorkloadRepository $workload)
     {
+        // A row per queue, whether or not it shares its workers with others.
+        $queues = collect($workload->get())->flatMap(function ($pool) {
+            return collect($pool['split_queues'] ?: [$pool])->map(function ($queue) use ($pool) {
+                return $queue + ['processes' => $pool['processes']];
+            })->values();
+        });
         return response([
-            'data' => collect($workload->get())->sortBy('name')->values()->toArray()
+            'data' => $queues->sortBy('name')->values()->toArray()
         ]);
     }
 
