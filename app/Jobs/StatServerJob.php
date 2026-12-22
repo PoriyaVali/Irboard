@@ -53,26 +53,34 @@ class StatServerJob implements ShouldQueue
             $u += (int)($traffic[0] ?? 0);
             $d += (int)($traffic[1] ?? 0);
         }
-        $now = time();
-        $update = StatUserJob::addToStored(['u', 'd']);
-        $update['updated_at'] = $now;
 
         try {
             DB::beginTransaction();
-            StatServer::upsert([[
+            self::store([[
                 'server_id' => $this->server['id'],
                 'server_type' => $this->protocol,
                 'u' => $u,
                 'd' => $d,
                 'record_type' => $this->recordType,
                 'record_at' => $recordAt,
-                'created_at' => $now,
-                'updated_at' => $now,
-            ]], ['server_id', 'server_type', 'record_at'], $update);
+            ]]);
             DB::commit();
         } catch (\Exception $e) {
             DB::rollback();
             abort(500, '节点统计数据 ناموفق بود'. $e->getMessage());
+        }
+    }
+
+    /** Adds to the day's rows, which are made where there are none yet. */
+    public static function store(array $rows): void
+    {
+        $now = time();
+        $update = StatUserJob::addToStored(['u', 'd']);
+        $update['updated_at'] = $now;
+        foreach (array_chunk($rows, 500) as $chunk) {
+            StatServer::upsert(array_map(static function ($row) use ($now) {
+                return $row + ['created_at' => $now, 'updated_at' => $now];
+            }, $chunk), ['server_id', 'server_type', 'record_at'], $update);
         }
     }
 }

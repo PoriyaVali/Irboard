@@ -813,7 +813,7 @@ jobs:
         env:
           IRBOARD_NODE_SIMULATION: '1'
           REDIS_HOST: 127.0.0.1
-        run: vendor/bin/phpunit --no-coverage --fail-on-warning --fail-on-risky --filter 'NodeLifecycleSimulationTest|NodeFastLaneTest' --log-junit "${{ runner.temp }}/node-lifecycle.xml"
+        run: vendor/bin/phpunit --no-coverage --fail-on-warning --fail-on-risky --filter 'NodeLifecycleSimulationTest|NodeFastLaneTest|TrafficLedgerTest' --log-junit "${{ runner.temp }}/node-lifecycle.xml"
 
       - name: Save node simulation test results
         if: always()

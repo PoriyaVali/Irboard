@@ -206,15 +206,15 @@ class UniProxyController extends Controller
             if ($data) {
                 $server = $this->nodeInfo->toArray();
                 $server['group_id'] = $this->serverService->nodeUserGroups($this->nodeType, $this->nodeInfo);
-                (new UserService())->trafficFetch($server, $this->nodeType, $data, $reportKey);
-            }
-            if ($reportKey !== null && !Cache::put($reportKey, true, 86400)) {
-                throw new \RuntimeException('Could not save traffic report receipt.');
+                $received = (new UserService())->trafficFetch($server, $this->nodeType, $data, $reportKey);
+                if ($reportKey !== null && !$received && !Cache::put($reportKey, true, 86400)) {
+                    throw new \RuntimeException('Could not save traffic report receipt.');
+                }
             }
             Cache::put(CacheKey::get('SERVER_' . strtoupper($this->nodeType) . '_ONLINE_USER', $this->nodeInfo->id), count($data), max(180, 3 * NodeIntervals::push()));
             Cache::put(CacheKey::get('SERVER_' . strtoupper($this->nodeType) . '_LAST_PUSH_AT', $this->nodeInfo->id), time(), 3600);
         };
-        if ($reportKey === null) {
+        if ($reportKey === null || !$data) {
             $accept();
         } else {
             // Concurrent retries wait for the first attempt. After a partial

@@ -2,6 +2,9 @@
 
 namespace App\Console\Commands;
 
+use App\Jobs\StatServerJob;
+use App\Jobs\StatUserJob;
+use App\Node\TrafficLedger;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Redis;
@@ -20,7 +23,7 @@ class TrafficUpdate extends Command
      *
      * @var string
      */
-    protected $description = 'Apply queued traffic usage to users';
+    protected $description = 'Write the traffic nodes reported to accounts and statistics';
 
     /**
      * Create a new command instance.
@@ -41,66 +44,50 @@ class TrafficUpdate extends Command
     {
         ini_set('memory_limit', -1);
         if (Redis::exists('traffic_reset_lock')) {
-            return;
+            return 0;
         }
-        // Take both directions atomically. A report arriving during this drain
-        // belongs either to this snapshot or the next; it cannot be deleted
-        // between HGETALL and DEL, or split across the two directions.
-        $drainScript = <<<'LUA'
-local uploads = redis.call('HGETALL', KEYS[1])
-local downloads = redis.call('HGETALL', KEYS[2])
-redis.call('DEL', KEYS[1], KEYS[2])
-return {uploads, downloads}
-LUA;
-        $snapshot = Redis::eval($drainScript, 2, 'v2board_upload_traffic', 'v2board_download_traffic');
-        $uploads = $this->hashValues($snapshot[0]);
-        $downloads = $this->hashValues($snapshot[1]);
-        if (empty($uploads) && empty($downloads)) {
-            return;
+        $failed = 0;
+        foreach (['writeAccounts' => 'addToAccounts', 'writeStatistics' => 'addToStatistics'] as $from => $to) {
+            try {
+                TrafficLedger::$from(function (array $first, array $second) use ($to) {
+                    $this->$to($first, $second);
+                });
+            } catch (\Throwable $e) {
+                // The reports stay in Redis and the next run writes them.
+                \Log::error("Traffic update failed ({$from}): " . $e->getMessage());
+                $failed = 1;
+            }
         }
+        return $failed;
+    }
 
-        $userIds = array_unique(array_merge(array_keys($uploads), array_keys($downloads)));
+    /** Adds the bytes to each account's usage. */
+    private function addToAccounts(array $uploads, array $downloads): void
+    {
+        $userIds = array_map('intval', array_keys($uploads + $downloads));
         sort($userIds, SORT_NUMERIC);
         $time = time();
 
         // Add inside SQL instead of writing a previously read counter value.
         // Sorted numeric chunks avoid max_allowed_packet limits and reduce lock deadlocks.
-        try {
-            DB::beginTransaction();
-            foreach (array_chunk($userIds, 500) as $batchIds) {
-                $casesU = [];
-                $casesD = [];
-                foreach ($batchIds as $userId) {
-                    $uid = (int)$userId;
-                    $casesU[] = "WHEN {$uid} THEN " . (int)($uploads[$uid] ?? 0);
-                    $casesD[] = "WHEN {$uid} THEN " . (int)($downloads[$uid] ?? 0);
-                }
-                $idListStr = implode(',', array_map('intval', $batchIds));
-                $casesUStr = implode(' ', $casesU);
-                $casesDStr = implode(' ', $casesD);
-                $sql = "UPDATE v2_user SET u = u + CASE id {$casesUStr} ELSE 0 END, d = d + CASE id {$casesDStr} ELSE 0 END, t = {$time}, updated_at = {$time} WHERE id IN ({$idListStr})";
-                DB::statement($sql);
+        foreach (array_chunk($userIds, 250) as $batchIds) {
+            $casesU = [];
+            $casesD = [];
+            foreach ($batchIds as $uid) {
+                $casesU[] = "WHEN {$uid} THEN " . (int)($uploads[$uid] ?? 0);
+                $casesD[] = "WHEN {$uid} THEN " . (int)($downloads[$uid] ?? 0);
             }
-            DB::commit();
-        } catch (\Throwable $e) {
-            DB::rollBack();
-            // A failed database write must leave the bytes pending for retry.
-            // HINCRBY merges them with reports received after the snapshot.
-            Redis::transaction(function ($redis) use ($uploads, $downloads) {
-                foreach ($uploads as $id => $bytes) $redis->hIncrBy('v2board_upload_traffic', (string)$id, $bytes);
-                foreach ($downloads as $id => $bytes) $redis->hIncrBy('v2board_download_traffic', (string)$id, $bytes);
-            });
-            \Log::error('Traffic update failed: ' . $e->getMessage());
-            return 1;
+            $idListStr = implode(',', $batchIds);
+            $casesUStr = implode(' ', $casesU);
+            $casesDStr = implode(' ', $casesD);
+            DB::statement("UPDATE v2_user SET u = u + CASE id {$casesUStr} ELSE 0 END, d = d + CASE id {$casesDStr} ELSE 0 END, t = {$time}, updated_at = {$time} WHERE id IN ({$idListStr})");
         }
     }
 
-    private function hashValues(array $values): array
+    /** Adds the bytes to the day's row of each account and of each node. */
+    private function addToStatistics(array $users, array $servers): void
     {
-        $result = [];
-        foreach (array_chunk($values, 2) as [$id, $bytes]) {
-            $result[(int)$id] = (int)$bytes;
-        }
-        return $result;
+        StatUserJob::store($users);
+        StatServerJob::store($servers);
     }
 }

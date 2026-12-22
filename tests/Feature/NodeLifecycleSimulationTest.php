@@ -116,8 +116,7 @@ class NodeLifecycleSimulationTest extends TestCase
             $this->push($type,[$user->id=>$bytes],'simulation-batch-000' . $i)->assertOk();
             $this->push($type,[$user->id=>$bytes],'simulation-batch-000' . $i)->assertOk();
         }
-        $this->assertSame('2415919104', (string)Redis::hget('v2board_upload_traffic',$user->id));
-        $this->assertSame('4831838208', (string)Redis::hget('v2board_download_traffic',$user->id));
+        $this->assertSame([3,3],[Redis::llen('v2board_traffic_accounts'),Redis::llen('v2board_traffic_statistics')],'a repeated report was counted again');
         $this->artisan('traffic:update')->assertExitCode(0); $user->refresh();
         $this->assertSame(2415919104,(int)$user->u); $this->assertSame(4831838208,(int)$user->d);
         $this->assertSame(0,(int)$user->balance);
@@ -295,7 +294,7 @@ class NodeLifecycleSimulationTest extends TestCase
         $this->node($type); $user = $this->makeActiveUser($this->makePlan(),['u'=>100,'d'=>200]);
         foreach ([[-1,20],[10,-1],[10],[10,20,30],['invalid',20],[1.5,20],[false,20],[PHP_INT_MAX,1]] as $counts) {
             $this->push($type,[$user->id=>$counts])->assertStatus(422);
-            $this->assertFalse((bool)Redis::exists('v2board_upload_traffic'));
+            foreach (['v2board_upload_traffic','v2board_traffic_accounts','v2board_traffic_statistics'] as $key) $this->assertFalse((bool)Redis::exists($key));
             $this->assertSame(0,DB::table('v2_stat_server')->count());
         }
         $this->push($type,[$user->id=>[20,40]])->assertOk(); $this->artisan('traffic:update')->assertExitCode(0);
@@ -305,6 +304,8 @@ class NodeLifecycleSimulationTest extends TestCase
     /** @dataProvider protocols */
     public function testQueuedReportsKeepTheirCapturedRateAndProcessOnce(string $type): void
     {
+        // Traffic somebody may pay for by the gigabyte goes through the queue.
+        DB::table('v2_server_group')->where('id',1)->update(['addon_enabled'=>1,'price_per_gb'=>1000]); $this->resetPricing();
         $node = $this->node($type); $user = $this->makeActiveUser($this->makePlan());
         config(['queue.default'=>'redis']);
         $queue = Queue::connection('redis');
@@ -354,7 +355,7 @@ class NodeLifecycleSimulationTest extends TestCase
         $this->assertSame(30,(int)$user->fresh()->u); $this->assertSame(60,(int)$user->fresh()->d);
     }
 
-    public function testFailedCounterWriteRestoresTheSnapshotAndMergesNewReports(): void
+    public function testFailedCounterWriteKeepsTheSnapshotAndMergesNewReports(): void
     {
         $user = $this->makeActiveUser($this->makePlan());
         Redis::hset('v2board_upload_traffic',(string)$user->id,4096);
@@ -370,8 +371,10 @@ class NodeLifecycleSimulationTest extends TestCase
         });
         $this->artisan('traffic:update')->assertExitCode(1);
         $this->assertSame(0,(int)$user->fresh()->u); $this->assertSame(0,(int)$user->fresh()->d);
-        $this->assertSame(4160,(int)Redis::hget('v2board_upload_traffic',$user->id));
-        $this->assertSame(8320,(int)Redis::hget('v2board_download_traffic',$user->id));
+        foreach (['upload'=>[4096,64],'download'=>[8192,128]] as $way => [$snapshot,$new]) {
+            $this->assertSame($snapshot,(int)Redis::hget("v2board_{$way}_traffic:writing",$user->id));
+            $this->assertSame($new,(int)Redis::hget("v2board_{$way}_traffic",$user->id));
+        }
         $this->artisan('traffic:update')->assertExitCode(0);
         $this->assertSame(4160,(int)$user->fresh()->u); $this->assertSame(8320,(int)$user->fresh()->d);
         $this->artisan('traffic:update')->assertExitCode(0); $this->assertSame(4160,(int)$user->fresh()->u);

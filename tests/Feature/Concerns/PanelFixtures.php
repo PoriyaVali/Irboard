@@ -25,7 +25,7 @@ trait PanelFixtures
             'v2_card_payments', 'v2_user_group', 'v2_server_group', 'v2_user_group_usage',
             'v2_payment', 'v2_giftcard', 'v2_invite_code', 'v2_bot_channels',
             'v2_bot_settings', 'v2_commission_log', 'payment_tracks',
-            'v2_ticket', 'v2_ticket_message',
+            'v2_ticket', 'v2_ticket_message', 'settings',
         ]);
         // Order creation reads the dollar rate; never fetch it over the network.
         Cache::put('exchange_rate', ['rate' => 60000, 'time' => time(), 'date' => date('Y-m-d H:i:s')], 3600);

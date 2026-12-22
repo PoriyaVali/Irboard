@@ -56,25 +56,13 @@ class StatUserJob implements ShouldQueue
             ];
         }
         if (!$rows) return;
-        // Concurrent jobs lock the same rows in the same order.
-        ksort($rows);
-        $rows = array_values($rows);
-        $add = self::addToStored(['u', 'd']);
 
         $attempt = 0;
         $maxAttempts = 3;
         while ($attempt < $maxAttempts) {
             try {
                 DB::beginTransaction();
-                // One INSERT ... ON DUPLICATE KEY UPDATE per 500 users that
-                // adds to the day's row inside SQL. It was a SELECT and an
-                // UPDATE per user: 3000 queries for a node reporting 1500
-                // users, every minute. And the UPDATE wrote back a total read
-                // before the transaction, so two nodes reporting one user at
-                // the same time could lose one node's bytes.
-                foreach (array_chunk($rows, 500) as $chunk) {
-                    StatUser::upsert($chunk, ['server_rate', 'user_id', 'record_at'], $add);
-                }
+                self::store($rows);
                 DB::commit();
                 return;
             } catch (\Exception $e) {
@@ -88,6 +76,28 @@ class StatUserJob implements ShouldQueue
                 }
                 abort(500, '用户统计数据 ناموفق بود'. $e->getMessage());
             }
+        }
+    }
+
+    /**
+     * Adds to the day's rows, which are made where there are none yet.
+     *
+     * One INSERT ... ON DUPLICATE KEY UPDATE per 500 users that adds inside
+     * SQL. It was a SELECT and an UPDATE per user: 3000 queries for a node
+     * reporting 1500 users, every minute. And the UPDATE wrote back a total
+     * read before the transaction, so two nodes reporting one user at the
+     * same time could lose one node's bytes.
+     */
+    public static function store(array $rows): void
+    {
+        // Whoever writes the same rows at the same time locks them in this
+        // order too, that of the unique key.
+        usort($rows, static function ($a, $b) {
+            return [(float)$a['server_rate'], $a['user_id'], $a['record_at']] <=> [(float)$b['server_rate'], $b['user_id'], $b['record_at']];
+        });
+        $add = self::addToStored(['u', 'd']);
+        foreach (array_chunk($rows, 500) as $chunk) {
+            StatUser::upsert($chunk, ['server_rate', 'user_id', 'record_at'], $add);
         }
     }
 

@@ -8,6 +8,7 @@ use App\Jobs\TrafficFetchJob;
 use App\Models\Order;
 use App\Models\Plan;
 use App\Models\User;
+use App\Node\TrafficLedger;
 use App\Utils\Helper;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Contracts\Bus\Dispatcher;
@@ -257,14 +258,25 @@ class UserService
             ->exists();
     }
 
-    public function trafficFetch(array $server, string $protocol, array $data, ?string $reportKey = null)
+    /**
+     * Counts a node's traffic report.
+     *
+     * @param string|null $reportKey where the receipt of the report is kept
+     * @return bool whether the report is accounted for by a receipt of the
+     *              ledger; otherwise the caller stores one under $reportKey
+     */
+    public function trafficFetch(array $server, string $protocol, array $data, ?string $reportKey = null): bool
     {
+        $queued = $reportKey === null ? 0 : (Cache::get($reportKey)['queued'] ?? 0);
+        if (!$queued && TrafficLedger::takes($server)) {
+            TrafficLedger::add($server, $protocol, $data, $reportKey);
+            return $reportKey !== null;
+        }
         $jobs = [
             new TrafficFetchJob($data, $server, $protocol),
             new StatUserJob($data, $server, $protocol, 'd'),
             new StatServerJob($data, $server, $protocol, 'd'),
         ];
-        $queued = $reportKey === null ? 0 : (Cache::get($reportKey)['queued'] ?? 0);
         $dispatcher = app(Dispatcher::class);
         foreach ($jobs as $index => $job) {
             if ($index < $queued) {
@@ -275,6 +287,7 @@ class UserService
                 throw new \RuntimeException('Could not save traffic job receipt.');
             }
         }
+        return false;
     }
 
     public static function getMaxId()
