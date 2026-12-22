@@ -4,6 +4,7 @@ namespace App\Http\Controllers\V1\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Services\ThemeService;
+use App\Support\AtomicFile;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\File;
@@ -73,12 +74,8 @@ class ThemeController extends Controller
         File::ensureDirectoryExists(base_path() . '/config/theme/');
 
         $file = base_path() . "/config/theme/{$payload['name']}.php";
-        $data = var_export($config, 1);
-        if (!File::put($file, "<?php\n return $data ;")) {
+        if (!AtomicFile::putConfig($file, $config)) {
             abort(500, 'ویرایش ناموفق بود');
-        }
-        if (function_exists('opcache_invalidate')) {
-            opcache_invalidate($file, true);
         }
         config(["theme.{$payload['name']}" => $config]);
 

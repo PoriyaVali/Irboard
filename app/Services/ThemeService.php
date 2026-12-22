@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Support\AtomicFile;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\File;
 
@@ -40,7 +41,7 @@ class ThemeService
             $saved = $data;
             try {
                 File::ensureDirectoryExists(dirname($file));
-                if (!File::put($file, "<?php\n return " . var_export($data, 1) . " ;")) {
+                if (!AtomicFile::putConfig($file, $data)) {
                     abort(500, "{$this->theme}مقداردهی اولیه ناموفق بود");
                 }
             } catch (\Exception $e) {

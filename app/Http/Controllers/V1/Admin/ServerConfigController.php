@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\V1\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Support\AtomicFile;
 use Illuminate\Http\Request;
 
 class ServerConfigController extends Controller
@@ -124,16 +125,14 @@ class ServerConfigController extends Controller
             $file = $basePath . '/config/v2board.php';
             $content = file_get_contents($file);
             $content = preg_replace("/'force_https'\s*=>\s*'1'/", "'force_https' => '0'", $content);
-            file_put_contents($file, $content);
-            $results['force_https'] = 'applied';
+            $results['force_https'] = AtomicFile::put($file, $content) ? 'applied' : 'failed';
         }
 
         if ($target === 'all' || $target === 'trust_proxies') {
             $file = $basePath . '/app/Http/Middleware/TrustProxies.php';
             $content = file_get_contents($file);
             $content = str_replace('protected $proxies;', "protected \$proxies = '*';", $content);
-            file_put_contents($file, $content);
-            $results['trust_proxies'] = 'applied';
+            $results['trust_proxies'] = AtomicFile::put($file, $content) ? 'applied' : 'failed';
         }
 
         $sysTargets = ['nginx_port_8443', 'http_to_https', 'fastcgi_https', 'firewall_8443'];

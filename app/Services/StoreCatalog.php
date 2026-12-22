@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use App\Support\AtomicFile;
+
 /**
  * The store's banners and downloadable apps: one list, managed on the admin
  * "Store" page, shown by the website's store and by the app's store tab (the
@@ -37,7 +39,10 @@ class StoreCatalog
     {
         $file = self::file();
         @mkdir(dirname($file), 0755, true);
-        file_put_contents($file, json_encode($data, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES), LOCK_EX);
+        $json = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        if ($json === false || !AtomicFile::put($file, $json)) {
+            abort(500, 'ذخیره ناموفق بود');
+        }
         clearstatcache(true, $file);
     }
 

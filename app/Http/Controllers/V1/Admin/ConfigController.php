@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\ConfigSave;
 use App\Jobs\SendEmailJob;
 use App\Services\TelegramService;
+use App\Support\AtomicFile;
 use App\Utils\Dict;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Artisan;
@@ -247,12 +248,8 @@ class ConfigController extends Controller
                 $config[$k] = $data[$k];
             }
         }
-        $data = var_export($config, 1);
-        if (!File::put($configFile, "<?php\n return $data ;")) {
+        if (!AtomicFile::putConfig($configFile, $config)) {
             abort(500, 'Failed to write the config file.');
-        }
-        if (function_exists('opcache_invalidate')) {
-            opcache_invalidate($configFile, true);
         }
         // Drop the config cache; do NOT rebuild it here.
         //
