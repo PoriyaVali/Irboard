@@ -390,18 +390,20 @@ class Search extends Telegram {
         
         // بخش 5: آخرین اتصال
         try {
+            // The day's row is written on with every report: created_at is the
+            // first of the day, updated_at the last.
             $lastStat = DB::table('v2_stat_user')
                 ->where('user_id', $user->id)
-                ->orderBy('created_at', 'desc')
+                ->orderBy('updated_at', 'desc')
                 ->first();
             
             if ($lastStat) {
                 $infoText .= "┏━━━━━ 🌐 **آخرین اتصال** ━━━━━\n";
                 $infoText .= "┃\n";
                 
-                $lastConnectCarbon = is_numeric($lastStat->created_at)
-                    ? Carbon::createFromTimestamp($lastStat->created_at)
-                    : Carbon::parse($lastStat->created_at);
+                $lastConnectCarbon = is_numeric($lastStat->updated_at)
+                    ? Carbon::createFromTimestamp($lastStat->updated_at)
+                    : Carbon::parse($lastStat->updated_at);
                 $lastConnectJalali = Jalalian::fromCarbon($lastConnectCarbon);
                 
                 $isOnline = $lastConnectCarbon->greaterThan(Carbon::now()->subMinutes(5));

@@ -4,14 +4,21 @@ namespace App\Http\Controllers\V1\Admin;
 
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 class ServerTrafficController extends Controller
 {
+    /** Midnight as many days ago as the request says, 30 when it does not. */
+    private function since(Request $request): int
+    {
+        $days = max(1, min(366, (int)$request->input('days', 30)));
+        return strtotime("-{$days} days midnight");
+    }
+
     public function top15(Request $request)
     {
-        $days = $request->input('days', 30);
-        $since = strtotime("-{$days} days midnight");
+        $since = $this->since($request);
 
         $stats = DB::table('v2_stat_server')
             ->select('server_id', 'server_type', DB::raw('SUM(u + d) as total_bytes'))
@@ -53,11 +60,21 @@ class ServerTrafficController extends Controller
         return response(['data' => $result]);
     }
 
+    /**
+     * The database adds up one row per account and day for this, a second and
+     * more with a month of 20,000 accounts, each time an administrator opens
+     * the dashboard. The answer is good for five minutes.
+     */
     public function topUsers(Request $request)
     {
-        $days = $request->input('days', 30);
-        $since = strtotime("-{$days} days midnight");
+        $since = $this->since($request);
+        return response(['data' => Cache::remember("ADMIN_TOP_USERS_{$since}", 300, function () use ($since) {
+            return $this->rankUsers($since);
+        })]);
+    }
 
+    private function rankUsers(int $since): array
+    {
         $stats = DB::table('v2_stat_user')
             ->select('user_id', DB::raw('SUM(u + d) as total_bytes'))
             ->where('record_type', 'd')
@@ -67,16 +84,15 @@ class ServerTrafficController extends Controller
             ->limit(15)
             ->get();
 
+        $emails = DB::table('v2_user')->whereIn('id', $stats->pluck('user_id'))->pluck('email', 'id');
         $result = [];
         foreach ($stats as $s) {
-            $user = DB::table('v2_user')->where('id', $s->user_id)->first();
             $result[] = [
                 'user_id' => $s->user_id,
-                'email' => $user ? $user->email : 'Unknown #' . $s->user_id,
+                'email' => $emails[$s->user_id] ?? 'Unknown #' . $s->user_id,
                 'total_gb' => round($s->total_bytes / 1073741824, 2),
             ];
         }
-
-        return response(['data' => $result]);
+        return $result;
     }
 }
