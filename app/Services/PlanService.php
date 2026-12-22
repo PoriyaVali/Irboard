@@ -18,18 +18,27 @@ class PlanService
     public function haveCapacity(): bool
     {
         if ($this->plan->capacity_limit === NULL) return true;
-        $count = self::countActiveUsers();
+        $count = self::countActiveUsers([$this->plan->id]);
         $count = $count[$this->plan->id]['count'] ?? 0;
         return ($this->plan->capacity_limit - $count) > 0;
     }
 
-    public static function countActiveUsers()
+    /**
+     * How many accounts have each plan right now, by plan id.
+     *
+     * @param int[]|null $planIds only these plans
+     */
+    public static function countActiveUsers(?array $planIds = null)
     {
         return User::select(
             DB::raw("plan_id"),
             DB::raw("count(*) as count")
         )
-            ->where('plan_id', '!=', NULL)
+            ->when($planIds === null, function ($query) {
+                $query->whereNotNull('plan_id');
+            }, function ($query) use ($planIds) {
+                $query->whereIn('plan_id', $planIds);
+            })
             ->where(function ($query) {
                 $query->where('expired_at', '>=', time())
                     ->orWhere('expired_at', NULL);

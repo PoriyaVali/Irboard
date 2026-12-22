@@ -33,10 +33,13 @@ class PlanController extends Controller
             ]);
         }
 
-        $counts = PlanService::countActiveUsers();
         $plans = Plan::where('show', 1)
             ->orderBy('sort', 'ASC')
             ->get();
+        // Counting accounts is most of the work here, and only a plan with a
+        // limit needs it.
+        $limited = $plans->whereNotNull('capacity_limit')->pluck('id')->all();
+        $counts = $limited ? PlanService::countActiveUsers($limited) : [];
         
         foreach ($plans as $k => $v) {
             if ($plans[$k]->capacity_limit === NULL) continue;

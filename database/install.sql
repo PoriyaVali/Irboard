@@ -1724,7 +1724,7 @@ CREATE TABLE `v2_user` (
   KEY `idx_banned_group_expired` (`banned`,`group_id`,`expired_at`),
   KEY `idx_banned_device_expired` (`banned`,`device_limit`,`expired_at`),
   KEY `idx_auto_renewal_expired` (`auto_renewal`,`expired_at`),
-  KEY `idx_plan_id` (`plan_id`),
+  KEY `idx_plan_expired` (`plan_id`,`expired_at`),
   KEY `idx_t` (`t`),
   KEY `idx_created_at` (`created_at`),
   KEY `idx_uuid` (`uuid`)

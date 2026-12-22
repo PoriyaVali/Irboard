@@ -1841,7 +1841,7 @@ ALTER TABLE `v2_order` ADD COLUMN `loyalty_amount` int(11) NOT NULL DEFAULT '0' 
 ALTER TABLE `v2_user` ADD KEY `idx_banned_group_expired` (`banned`,`group_id`,`expired_at`);
 ALTER TABLE `v2_user` ADD KEY `idx_banned_device_expired` (`banned`,`device_limit`,`expired_at`);
 ALTER TABLE `v2_user` ADD KEY `idx_auto_renewal_expired` (`auto_renewal`,`expired_at`);
-ALTER TABLE `v2_user` ADD KEY `idx_plan_id` (`plan_id`);
+ALTER TABLE `v2_user` ADD KEY `idx_plan_expired` (`plan_id`,`expired_at`);
 ALTER TABLE `v2_user` ADD KEY `idx_t` (`t`);
 ALTER TABLE `v2_user` ADD KEY `idx_created_at` (`created_at`);
 ALTER TABLE `v2_user` ADD KEY `idx_uuid` (`uuid`);

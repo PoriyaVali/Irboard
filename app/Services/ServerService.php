@@ -20,6 +20,7 @@ use App\Protocols\Mihomo\ManagedServer;
 use App\Protocols\Mihomo\ProtocolRegistry;
 use App\Protocols\Mihomo\Outbound;
 use App\Models\UserGroup;
+use App\Node\PublishedNodes;
 use App\Services\AddonBillingService;
 use App\Utils\CacheKey;
 use App\Utils\Helper;
@@ -29,30 +30,28 @@ use Illuminate\Support\Facades\Schema;
 
 class ServerService
 {
-    /** Memoised: getAvailableServers asks for the same user's groups nine times. */
+    /** Memoised: mirror:build asks for the same user's groups four times. */
     private $groupIdsCache = [];
 
     /**
-     * Node rows and heartbeats read once for a whole batch of accounts.
+     * Nodes and heartbeats read once for a whole batch of accounts.
      *
-     * Null outside snapshot(). Every subscription reads every node table and
-     * a heartbeat per node; mirror:build renders four node lists for each
-     * account (the website's list and three client files), so it read the
-     * same rows about a hundred times per account. Inside snapshot() each
-     * table and each heartbeat is read once and every account is filtered
-     * from that copy. Requests never open one: a node edited in the admin is
-     * in the next subscription, as before, and a snapshot older than
+     * Null outside snapshot(). mirror:build renders four node lists for each
+     * account (the website's list and three client files). Inside snapshot()
+     * the nodes and each heartbeat are fetched once and every account is
+     * filtered from that copy. Requests never open one: a node edited in the
+     * admin is in the next subscription, and a snapshot older than
      * SNAPSHOT_TTL is read again, so a long build is never more than that
-     * behind the tables or the heartbeats (a node's is_online looks back five
+     * behind the nodes or the heartbeats (a node's is_online looks back five
      * minutes).
      *
-     * @var array{at: int, rows: array<string, mixed>, checks: array<string, mixed>, groups: array<int, array>, servers: array<int, array>}|null
+     * @var array{at: int, nodes: array|null, checks: array<string, mixed>, groups: array<int, array>, servers: array<int, array>}|null
      */
     private static $snapshot = null;
 
     private const SNAPSHOT_TTL = 60;
 
-    /** Runs $build with node rows and heartbeats read once; see $snapshot. */
+    /** Runs $build with nodes and heartbeats read once; see $snapshot. */
     public static function snapshot(callable $build)
     {
         if (self::$snapshot !== null) {
@@ -68,7 +67,7 @@ class ServerService
 
     private static function freshSnapshot(): array
     {
-        return ['at' => time(), 'rows' => [], 'checks' => [], 'groups' => [], 'servers' => []];
+        return ['at' => time(), 'nodes' => null, 'checks' => [], 'groups' => [], 'servers' => []];
     }
 
     /** True inside snapshot(); starts the snapshot over once it is SNAPSHOT_TTL old. */
@@ -83,44 +82,34 @@ class ServerService
         return true;
     }
 
-    /** A node table in sort order, as the models the getAvailable* methods change. */
-    private static function nodeRows(string $model)
+    /** The nodes subscriptions are made of; see PublishedNodes. */
+    private static function publishedNodes(): array
     {
         if (!self::inSnapshot()) {
-            return $model::orderBy('sort', 'ASC')->get();
+            return PublishedNodes::all();
         }
-        if (!isset(self::$snapshot['rows'][$model])) {
-            self::$snapshot['rows'][$model] = $model::orderBy('sort', 'ASC')->get();
-        }
-        // Copies: the callers set type, port and last_check_at on what they get.
-        return self::$snapshot['rows'][$model]->map(function ($row) {
-            return clone $row;
-        });
+        return self::$snapshot['nodes'] = self::$snapshot['nodes'] ?? PublishedNodes::all();
     }
 
-    /** A protocol table keyed by id, as arrays. */
-    private static function protocolRows(string $model): array
+    /**
+     * When each node was last heard from.
+     *
+     * @param string[] $keys cache keys from CacheKey
+     * @return array<string,mixed> by cache key, null for a node not heard from
+     */
+    private static function heartbeats(array $keys): array
     {
+        if (!$keys) {
+            return [];
+        }
         if (!self::inSnapshot()) {
-            return $model::orderBy('sort')->orderBy('id')->get()->keyBy('id')->toArray();
+            return Cache::many($keys);
         }
-        $key = 'protocol:' . $model;
-        if (!isset(self::$snapshot['rows'][$key])) {
-            self::$snapshot['rows'][$key] = $model::orderBy('sort')->orderBy('id')->get()->keyBy('id')->toArray();
+        $new = array_values(array_diff($keys, array_keys(self::$snapshot['checks'])));
+        if ($new) {
+            self::$snapshot['checks'] += Cache::many($new);
         }
-        return self::$snapshot['rows'][$key];
-    }
-
-    /** A node's last heartbeat (a cache key from CacheKey). */
-    private static function lastCheckAt(string $key)
-    {
-        if (!self::inSnapshot()) {
-            return Cache::get($key);
-        }
-        if (!array_key_exists($key, self::$snapshot['checks'])) {
-            self::$snapshot['checks'][$key] = Cache::get($key);
-        }
-        return self::$snapshot['checks'][$key];
+        return self::$snapshot['checks'];
     }
 
     /**
@@ -200,16 +189,6 @@ class ServerService
     }
 
     /**
-     * True when at least one of the user's groups is listed on the node.
-     * A user with no groups at all reaches nothing, which is what we want.
-     */
-    private function groupCanReach(array $userGroupIds, $serverGroupIds): bool
-    {
-        if (!is_array($serverGroupIds) || !$userGroupIds) return false;
-        return (bool)array_intersect($userGroupIds, array_map('strval', $serverGroupIds));
-    }
-
-    /**
      * A relay entry (parent_id set) only points clients at its parent: it is
      * the parent's node, reached another way, and nothing serves the entry
      * itself. So what a client authenticates with - the REALITY public key
@@ -241,293 +220,33 @@ class ServerService
         return $row;
     }
 
-    public function getAvailableVless(User $user): array
-    {
-        $userGroupIds = $this->getUserGroupIds($user);
-        $servers = [];
-        $server = self::nodeRows(ServerVless::class);
-        $byId = $server->keyBy('id');
-        foreach ($server as $key => $v) {
-            if (!$v['show']) continue;
-            $server[$key]['type'] = 'vless';
-            if (!$this->groupCanReach($userGroupIds, $server[$key]['group_id'])) continue;
-            if (strpos($server[$key]['port'], '-') !== false) {
-                $server[$key]['port'] = Helper::randomPort($server[$key]['port']);
-            }
-            if ($server[$key]['parent_id']) {
-                $server[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_VLESS_LAST_CHECK_AT', $server[$key]['parent_id']));
-            } else {
-                $server[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_VLESS_LAST_CHECK_AT', $server[$key]['id']));
-            }
-            if (isset($server[$key]['tls_settings'])) {
-                $server[$key]['tls_settings'] = array_diff_key(
-                    $server[$key]['tls_settings'],
-                    array_flip(array_filter(['private_key', 'ech_key'], function($k) use ($server, $key) {
-                        return isset($server[$key]['tls_settings'][$k]);
-                    }))
-                );
-            }
-            if (isset($server[$key]['encryption_settings'])) {
-                if (isset($server[$key]['encryption_settings']['private_key'])) {
-                    $server[$key]['encryption_settings'] = array_diff_key($server[$key]['encryption_settings'], array('private_key' => ''));
-                }
-            }
-            $parent = $v['parent_id'] ? $byId->get($v['parent_id']) : null;
-            $servers[] = self::withParentKeys($server[$key]->toArray(), $parent ? $parent->toArray() : null);
-        }
-
-
-        return $servers;
-    }
-
-    public function getAvailableVmess(User $user): array
-    {
-        $userGroupIds = $this->getUserGroupIds($user);
-        $servers = [];
-        $vmess = self::nodeRows(ServerVmess::class);
-        foreach ($vmess as $key => $v) {
-            if (!$v['show']) continue;
-            $vmess[$key]['type'] = 'vmess';
-            if (!$this->groupCanReach($userGroupIds, $vmess[$key]['group_id'])) continue;
-            if (strpos($vmess[$key]['port'], '-') !== false) {
-                $vmess[$key]['port'] = Helper::randomPort($vmess[$key]['port']);
-            }
-            if ($vmess[$key]['parent_id']) {
-                $vmess[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_VMESS_LAST_CHECK_AT', $vmess[$key]['parent_id']));
-            } else {
-                $vmess[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_VMESS_LAST_CHECK_AT', $vmess[$key]['id']));
-            }
-            $servers[] = $vmess[$key]->toArray();
-        }
-
-
-        return $servers;
-    }
-
-    public function getAvailableTrojan(User $user): array
-    {
-        $userGroupIds = $this->getUserGroupIds($user);
-        $servers = [];
-        $trojan = self::nodeRows(ServerTrojan::class);
-        foreach ($trojan as $key => $v) {
-            if (!$v['show']) continue;
-            $trojan[$key]['type'] = 'trojan';
-            if (!$this->groupCanReach($userGroupIds, $trojan[$key]['group_id'])) continue;
-            if (strpos($trojan[$key]['port'], '-') !== false) {
-                $trojan[$key]['port'] = Helper::randomPort($trojan[$key]['port']);
-            }
-            if ($trojan[$key]['parent_id']) {
-                $trojan[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_TROJAN_LAST_CHECK_AT', $trojan[$key]['parent_id']));
-            } else {
-                $trojan[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_TROJAN_LAST_CHECK_AT', $trojan[$key]['id']));
-            }
-            $servers[] = $trojan[$key]->toArray();
-        }
-        return $servers;
-    }
-
-    public function getAvailableTuic(User $user)
-    {
-        $userGroupIds = $this->getUserGroupIds($user);
-        $availableServers = [];
-        $servers = self::nodeRows(ServerTuic::class)->keyBy('id');
-        foreach ($servers as $key => $v) {
-            if (!$v['show']) continue;
-            if (!$this->groupCanReach($userGroupIds, $v['group_id'])) continue;
-            $servers[$key]['type'] = 'tuic';
-            $checkId = $v['id'];
-            if (isset($servers[$v['parent_id']])) {
-                $checkId = $v['parent_id'];
-                $servers[$key]['created_at'] = $servers[$v['parent_id']]['created_at'];
-            }
-            $servers[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_TUIC_LAST_CHECK_AT', $checkId));
-            $availableServers[] = $servers[$key]->toArray();
-        }
-        return $availableServers;
-    }
-
-    public function getAvailableHysteria(User $user)
-    {
-        $userGroupIds = $this->getUserGroupIds($user);
-        $availableServers = [];
-        $servers = self::nodeRows(ServerHysteria::class)->keyBy('id');
-        foreach ($servers as $key => $v) {
-            if (!$v['show']) continue;
-            if (!$this->groupCanReach($userGroupIds, $v['group_id'])) continue;
-            $servers[$key]['type'] = 'hysteria';
-            $checkId = $v['id'];
-            if (isset($servers[$v['parent_id']])) {
-                $checkId = $v['parent_id'];
-                $servers[$key]['created_at'] = $servers[$v['parent_id']]['created_at'];
-            }
-            $servers[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_HYSTERIA_LAST_CHECK_AT', $checkId));
-            $servers[$key]['server_key'] = Helper::getServerKey($servers[$key]['created_at'], 16);
-            $availableServers[] = $servers[$key]->toArray();
-        }
-        return $availableServers;
-    }
-
-    public function getAvailableShadowsocks(User $user)
-    {
-        $userGroupIds = $this->getUserGroupIds($user);
-        $servers = [];
-        $shadowsocks = self::nodeRows(ServerShadowsocks::class)->keyBy('id');
-        foreach ($shadowsocks as $key => $v) {
-            if (!$v['show']) continue;
-            if (!$this->groupCanReach($userGroupIds, $v['group_id'])) continue;
-            $shadowsocks[$key]['type'] = 'shadowsocks';
-            if (strpos((string)$v['port'], '-') !== false) {
-                $shadowsocks[$key]['port'] = Helper::randomPort($v['port']);
-            }
-            $checkId = $v['id'];
-            if (isset($shadowsocks[$v['parent_id']])) {
-                $checkId = $v['parent_id'];
-                $shadowsocks[$key]['created_at'] = $shadowsocks[$v['parent_id']]['created_at'];
-            }
-            $shadowsocks[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_SHADOWSOCKS_LAST_CHECK_AT', $checkId));
-            // The node (V2bX) serves plain shadowsocks: neither of its cores
-            // has a simple-obfs server. Handing clients an obfs plugin made
-            // every connection to such a node fail, so it is never offered;
-            // saving a node with obfs is refused (ServerShadowsocksSave).
-            $shadowsocks[$key]['obfs'] = null;
-            $shadowsocks[$key]['obfs_settings'] = null;
-            $servers[] = $shadowsocks[$key]->toArray();
-        }
-        return $servers;
-    }
-
-    public function getAvailableAnyTLS(User $user)
-    {
-        $userGroupIds = $this->getUserGroupIds($user);
-        $servers = [];
-        $anytls = self::nodeRows(ServerAnytls::class)->keyBy('id');
-        foreach ($anytls as $key => $v) {
-            if (!$v['show']) continue;
-            if (!$this->groupCanReach($userGroupIds, $v['group_id'])) continue;
-            $anytls[$key]['type'] = 'anytls';
-            if (strpos((string)$v['port'], '-') !== false) {
-                $anytls[$key]['port'] = Helper::randomPort($v['port']);
-            }
-            $checkId = $v['id'];
-            if (isset($anytls[$v['parent_id']])) {
-                $checkId = $v['parent_id'];
-                $anytls[$key]['created_at'] = $anytls[$v['parent_id']]['created_at'];
-            }
-            $anytls[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_ANYTLS_LAST_CHECK_AT', $checkId));
-            // tls_settings now carries SECRETS - the REALITY private_key and the
-            // ECH private key - and this array is handed straight to every
-            // customer's subscription. Strip them exactly as getAvailableVless
-            // already does. Leaving them in would publish, to every user, the
-            // key that lets anyone impersonate the node or decrypt its ECH.
-            if (isset($anytls[$key]['tls_settings']) && is_array($anytls[$key]['tls_settings'])) {
-                $anytls[$key]['tls_settings'] = array_diff_key(
-                    $anytls[$key]['tls_settings'],
-                    array_flip(['private_key', 'ech_key'])
-                );
-            }
-            $parent = isset($anytls[$v['parent_id']]) ? $anytls[$v['parent_id']]->toArray() : null;
-            $servers[] = self::withParentKeys($anytls[$key]->toArray(), $parent);
-        }
-        return $servers;
-    }
-
-    public function getAvailableV2node(User $user)
-    {
-        $userGroupIds = $this->getUserGroupIds($user);
-        $servers = [];
-        $v2node = self::nodeRows(ServerV2node::class)->keyBy('id');
-        foreach ($v2node as $key => $v) {
-            if (!$v['show']) continue;
-            if (!$this->groupCanReach($userGroupIds, $v['group_id'])) continue;
-            $v2node[$key]['type'] = 'v2node';
-            $checkId = $v['id'];
-            if (isset($v2node[$v['parent_id']])) {
-                $checkId = $v['parent_id'];
-                $v2node[$key]['created_at'] = $v2node[$v['parent_id']]['created_at'];
-            }
-            $v2node[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_V2NODE_LAST_CHECK_AT', $checkId));
-            if (isset($v2node[$key]['tls_settings'])) {
-                $v2node[$key]['tls_settings'] = array_diff_key(
-                    $v2node[$key]['tls_settings'],
-                    array_flip(array_filter(['private_key', 'ech_key'], function($k) use ($v2node, $key) {
-                        return isset($v2node[$key]['tls_settings'][$k]);
-                    }))
-                );
-            }
-            if (isset($v2node[$key]['encryption_settings'])) {
-                if (isset($v2node[$key]['encryption_settings']['private_key'])) {
-                    $v2node[$key]['encryption_settings'] = array_diff_key($v2node[$key]['encryption_settings'], array('private_key' => ''));
-                }
-            }
-            $servers[] = $v2node[$key]->toArray();
-        }
-        return $servers;
-    }
-
-    public function getAvailableMdns(User $user)
-    {
-        $userGroupIds = $this->getUserGroupIds($user);
-        $servers = [];
-        $mdns = self::nodeRows(ServerMdns::class)->keyBy('id');
-        foreach ($mdns as $key => $v) {
-            if (!$v['show']) continue;
-            if (!$this->groupCanReach($userGroupIds, $v['group_id'])) continue;
-            $mdns[$key]['type'] = 'mdns';
-            $checkId = $v['id'];
-            if (isset($mdns[$v['parent_id']])) {
-                $checkId = $v['parent_id'];
-                $mdns[$key]['created_at'] = $mdns[$v['parent_id']]['created_at'];
-            }
-            $mdns[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_MDNS_LAST_CHECK_AT', $checkId));
-            $servers[] = $mdns[$key]->toArray();
-        }
-        return $servers;
-    }
-
-    public function getAvailableTrustTunnel(User $user)
-    {
-        $userGroupIds = $this->getUserGroupIds($user);
-        $servers = [];
-        $nodes = self::nodeRows(ServerTrusttunnel::class)->keyBy('id');
-        foreach ($nodes as $key => $v) {
-            if (!$v['show']) continue;
-            if (!$this->groupCanReach($userGroupIds, $v['group_id'])) continue;
-            $nodes[$key]['type'] = 'trusttunnel';
-            $checkId = $v['id'];
-            if (isset($nodes[$v['parent_id']])) {
-                $checkId = $v['parent_id'];
-                $nodes[$key]['created_at'] = $nodes[$v['parent_id']]['created_at'];
-            }
-            $nodes[$key]['last_check_at'] = self::lastCheckAt(CacheKey::get('SERVER_TRUSTTUNNEL_LAST_CHECK_AT', $checkId));
-            $servers[] = $nodes[$key]->toArray();
-        }
-        return $servers;
-    }
-
+    /** The nodes of the protocols in ProtocolRegistry that this user can use. */
     public function getAvailableProtocolNodes(User $user): array
     {
+        return array_values(array_filter($this->reachableNodes($user), static function ($server) {
+            return ProtocolRegistry::has($server['type']);
+        }));
+    }
+
+    /** The published nodes this user's groups reach, as this user gets them. */
+    private function reachableNodes(User $user): array
+    {
         $groups = $this->getUserGroupIds($user);
+        $nodes = array_filter(self::publishedNodes(), static function ($node) use ($groups) {
+            return (bool)array_intersect($groups, $node['groups']);
+        });
+        $heartbeats = self::heartbeats(array_values(array_unique(array_filter(array_column($nodes, 'check')))));
         $servers = [];
-        foreach (ProtocolRegistry::types() as $type) {
-            $model = ProtocolRegistry::model($type);
-            if (!self::tableExists(ProtocolRegistry::table($type))) continue;
-            $rows = self::protocolRows($model);
-            foreach ($rows as $row) {
-                if (!$row['show'] || !$this->groupCanReach($groups, $row['group_id'])) continue;
-                $server = Outbound::inherit($type, $row, $rows);
-                $server['type'] = $type;
-                $server['managed'] = Gateway::active($server) || !empty($server['managed']);
-                $server['mihomo'] = Outbound::render($server, $user);
-                if (Gateway::active($server)) {
-                    $server['host'] = $server['gateway_host'];
-                    $server['port'] = $server['server_port'];
-                    unset($server['gateway_host']);
-                }
-                // Only rendered credentials cross the admin boundary.
-                foreach (ProtocolRegistry::all()[$type]['fields'] as $column => $field) unset($server[$column]);
-                $server['last_check_at'] = $server['managed'] ? self::lastCheckAt(CacheKey::get('SERVER_' . strtoupper($type) . '_LAST_CHECK_AT', $server['parent_id'] ?: $server['id'])) : null;
-                $servers[] = $server;
+        foreach ($nodes as $node) {
+            $server = $node['row'];
+            if ($node['ports']) {
+                $server['port'] = Helper::randomPort($server['port']);
             }
+            if (isset($node['source'])) {
+                $server['mihomo'] = Outbound::render($node['source'], $user);
+            }
+            $server['last_check_at'] = $heartbeats[$node['check']] ?? null;
+            $servers[] = $server;
         }
         return $servers;
     }
@@ -548,19 +267,7 @@ class ServerService
 
     private function listAvailableServers(User $user): array
     {
-        $servers = array_merge(
-            $this->getAvailableShadowsocks($user),
-            $this->getAvailableVmess($user),
-            $this->getAvailableTrojan($user),
-            $this->getAvailableTuic($user),
-            $this->getAvailableHysteria($user),
-            $this->getAvailableVless($user),
-            $this->getAvailableAnyTLS($user),
-            $this->getAvailableV2node($user),
-            $this->getAvailableMdns($user),
-            $this->getAvailableTrustTunnel($user),
-            $this->getAvailableProtocolNodes($user)
-        );
+        $servers = $this->reachableNodes($user);
         $tmp = array_column($servers, 'sort');
         array_multisort($tmp, SORT_ASC, $servers);
         $servers = $this->dropDuplicateServers($servers);
@@ -576,6 +283,8 @@ class ServerService
             } else {
                 $server['port'] = (int)$server['port'];
             }
+            // The operator's address, and paths on the node's own disk.
+            unset($server['acme_email'], $server['cert_chain_path'], $server['cert_key_path']);
             $server['is_online'] = (time() - 300 > $server['last_check_at']) ? 0 : 1;
             $server['cache_key'] = "{$server['type']}-{$server['id']}-{$server['updated_at']}-{$server['is_online']}";
             return $server;
@@ -988,13 +697,12 @@ class ServerService
     }
 
     /**
-     * Tables this database connection was seen to have. Every subscription
-     * and every node request asked the database for each protocol's table,
-     * fifteen information_schema queries for one subscription. An update
+     * Tables this database connection was seen to have, so that not every
+     * node request asks for them. An update
      * adds tables and never drops them, so a table found once is not asked
      * about again; a missing one is, until it appears.
      */
-    private static function tableExists(string $table): bool
+    public static function tableExists(string $table): bool
     {
         $connection = DB::connection();
         self::$tables = self::$tables ?? new \WeakMap();

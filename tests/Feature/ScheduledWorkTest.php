@@ -104,7 +104,7 @@ class ScheduledWorkTest extends TestCase
         }
     }
 
-    public function testANodeSnapshotReadsEachTableOnceAndListsTheSameNodes(): void
+    public function testANodeSnapshotListsTheSameNodes(): void
     {
         $this->node('v2_server_vless', ['tls' => 0, 'network' => 'tcp']);
         $this->node('v2_server_trojan', ['group_id' => json_encode(['2'])]);
@@ -129,16 +129,55 @@ class ScheduledWorkTest extends TestCase
                 }
             });
         }, 'from "v2_server_vless"');
-        $this->assertSame(1, $nodeReads);
+        // The lists above left the nodes prepared.
+        $this->assertSame(0, $nodeReads);
         foreach ([$one, $two] as $user) {
             $this->assertSame(json_encode($live[$user->id]), json_encode($snap[$user->id]));
         }
+    }
 
-        // Outside a snapshot every list reads the tables, as a request does.
-        $this->assertSame(2, $this->countQueries(function () use ($one) {
-            (new ServerService())->getAvailableServers($one);
-            (new ServerService())->getAvailableServers($one);
-        }, 'from "v2_server_vless"'));
+    public function testAnEditedNodeIsInTheNextSubscription(): void
+    {
+        $this->node('v2_server_vless', ['tls' => 0, 'network' => 'tcp']);
+        $plan = $this->makePlan();
+        $users = [$this->makeActiveUser($plan, ['group_id' => 1]), $this->makeActiveUser($plan, ['group_id' => 1])];
+        $names = function () use ($users) {
+            $lists = array_map(function ($user) {
+                return array_column((new ServerService())->getAvailableServers($user), 'name');
+            }, $users);
+            $this->assertSame($lists[0], $lists[1]);
+            return $lists[0];
+        };
+        $reads = function (callable $change) use ($names, &$listed) {
+            $change();
+            return $this->countQueries(function () use ($names, &$listed) {
+                $listed = [$names(), $names()];
+                $this->assertSame($listed[0], $listed[1]);
+                $listed = $listed[0];
+            }, 'from "v2_server_vless"');
+        };
+        $before = $names();
+        $this->assertCount(1, $before);
+        $this->assertSame(0, $reads(function () {}), 'the tables were read although nothing changed');
+
+        // By a model, by a query, in a transaction, or a node of another type.
+        $this->assertSame(1, $reads(function () { \App\Models\ServerVless::find(1)->update(['name' => 'renamed']); }));
+        $this->assertSame(['renamed'], $listed);
+        $this->assertSame(1, $reads(function () { DB::table('v2_server_vless')->where('id', 1)->update(['show' => 0]); }));
+        $this->assertSame([], $listed);
+        $this->assertSame(1, $reads(function () {
+            DB::transaction(function () { DB::table('v2_server_vless')->where('id', 1)->update(['show' => 1]); });
+        }));
+        $this->assertSame(['renamed'], $listed);
+        $this->assertSame(1, $reads(function () { $this->node('v2_server_trojan', ['name' => 'second']); }));
+        $this->assertCount(2, $listed);
+        // A heartbeat is no edit, and still shows at once.
+        $online = function () use ($users) {
+            return array_column((new ServerService())->getAvailableServers($users[0]), 'is_online', 'type');
+        };
+        $this->assertEquals(['vless' => 0, 'trojan' => 0], $online());
+        $this->assertSame(0, $reads(function () { Cache::put(\App\Utils\CacheKey::get('SERVER_VLESS_LAST_CHECK_AT', 1), time(), 600); }));
+        $this->assertEquals(['vless' => 1, 'trojan' => 0], $online());
     }
 
     public function testANodeSnapshotIsReadAgainOnceItIsAMinuteOld(): void
@@ -184,7 +223,7 @@ class ScheduledWorkTest extends TestCase
         config(['mirror.flags' => ['general' => 'doctormobile']]);
         Cache::put('TELEGRAM_BOT_USERNAME_' . sha1('scheduled-work-token'), 'panel_bot', TelegramController::USERNAME_TTL);
         $this->node('v2_server_vless', ['tls' => 0, 'network' => 'tcp']);
-        $plan = $this->makePlan();
+        $plan = $this->makePlan(['capacity_limit' => 10]);
         $users = [$this->makeActiveUser($plan), $this->makeActiveUser($plan), $this->makeActiveUser($plan)];
 
         $counts = $this->countQueries(function () {
