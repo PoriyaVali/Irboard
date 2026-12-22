@@ -56,10 +56,12 @@ class AddonBillingService
      * workers of different ages the two errors even interleave minute by
      * minute. The TTL bounds all of that to one billing tick; under fpm nothing
      * changes, since no request outlives it.
+     *
+     * @param bool $fresh read them now: for an answer that other processes use
      */
-    public static function paidGroups(): array
+    public static function paidGroups(bool $fresh = false): array
     {
-        if (self::$paidGroups === null || time() - self::$paidGroupsAt > self::PAID_GROUPS_TTL) {
+        if ($fresh || self::$paidGroups === null || time() - self::$paidGroupsAt > self::PAID_GROUPS_TTL) {
             self::$paidGroups = ServerGroup::where('addon_enabled', 1)
                 ->where('price_per_gb', '>', 0)
                 ->get()

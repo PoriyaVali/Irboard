@@ -2,6 +2,7 @@
 
 namespace App\Providers;
 
+use App\Node\Changes;
 use App\Protocols\Mihomo\ProtocolRegistry;
 use App\Services\LocalNodePorts;
 use App\Support\BootCache;
@@ -52,6 +53,9 @@ class AppServiceProvider extends ServiceProvider
             $names[] = "eloquent.deleted: {$model}";
         }
         $this->app['events']->listen($names, static function () { LocalNodePorts::markDirty(); });
+
+        // Answers prepared for the nodes hold until the database changes.
+        Changes::watch($this->app['events']);
 
         // Asked to forget or renew a cache: that includes php-fpm's own.
         $this->app['events']->listen(CommandFinished::class, function ($event) {

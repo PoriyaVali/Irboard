@@ -3,6 +3,10 @@
 namespace App\Http\Controllers\V1\Server;
 
 use App\Http\Controllers\Controller;
+use App\Node\Changes;
+use App\Node\FastLane;
+use App\Node\OnlineCounts;
+use App\Node\UserList;
 use App\Protocols\Mihomo\Gateway;
 use App\Services\NodeIntervals;
 use App\Services\ServerService;
@@ -10,7 +14,6 @@ use App\Services\UserService;
 use App\Utils\CacheKey;
 use App\Utils\Helper;
 use App\Utils\Xhttp;
-use Illuminate\Cache\LuaScripts;
 use Illuminate\Cache\RedisStore;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\Request;
@@ -18,7 +21,6 @@ use Illuminate\Redis\Connections\PhpRedisConnection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
-use MessagePack\Packer;
 
 class UniProxyController extends Controller
 {
@@ -26,6 +28,8 @@ class UniProxyController extends Controller
     private $nodeInfo;
     private $nodeId;
     private $serverService;
+    /** @var string|null version of the node tables nodeInfo was read from; null when nothing is published */
+    private $nodesVersion;
 
     public function __construct(Request $request)
     {
@@ -41,8 +45,24 @@ class UniProxyController extends Controller
         if ($this->nodeType === 'hysteria2') $this->nodeType = 'hysteria';
         $this->nodeId = $request->input('node_id');
         $this->serverService = new ServerService();
+        if (app()->bootId() !== null) {
+            $this->nodesVersion = Changes::nodes(Changes::maxAge(NodeIntervals::pull()));
+        }
         $this->nodeInfo = $this->serverService->getServer($this->nodeId, $this->nodeType);
         if (!$this->nodeInfo) abort(500, 'server is not exist');
+    }
+
+    /**
+     * Leaves what FastLane needs to answer this node's next request without
+     * starting Laravel, while neither the nodes nor the settings change.
+     */
+    private function publish(string $key, array $answer): void
+    {
+        if ($this->nodesVersion !== null) {
+            Cache::put($key . $this->nodeType . '#' . $this->nodeInfo->id, $answer + [
+                'boot' => app()->bootId(), 'nodes' => $this->nodesVersion, 'until' => time() + FastLane::NOTE_AGE,
+            ], FastLane::NOTE_AGE);
+        }
     }
 
     // node status heartbeat (cpu/mem/uptime...) - V2bX posts this every 60s
@@ -148,34 +168,22 @@ class UniProxyController extends Controller
         try {
             Cache::put(CacheKey::get('SERVER_' . strtoupper($this->nodeType) . '_LAST_CHECK_AT', $this->nodeInfo->id), time(), 3600);
             $this->rememberReporter($request);
-            $users = [];
-            foreach ($this->serverService->getAvailableUsers($this->serverService->nodeUserGroups($this->nodeType, $this->nodeInfo), true) as $user) {
-                $users[] = array_filter((array)$user, function ($v) {
-                    return !is_null($v);
-                });
-            }
-
-            $payload = ['users' => $users];
-            $responseFormat = (string)$request->header('X-Response-Format', '');
+            $list = new UserList($this->serverService->nodeUserGroups($this->nodeType, $this->nodeInfo));
+            $this->publish(FastLane::USERS_OF, ['list' => $list->key()]);
             $ifNoneMatch = (string)$request->header('If-None-Match', '');
-            if (strpos($responseFormat, 'msgpack') !== false) {
-                $packer = new Packer();
-                $body = $packer->pack($payload);
-                $eTag = sha1($body);
-                if ($ifNoneMatch !== '' && strpos($ifNoneMatch, $eTag) !== false) {
-                    abort(304);
-                }
-
-                return response($body, 200, ['Content-Type' => 'application/x-msgpack'])->header('ETag', "\"{$eTag}\"");
-            } else {
-                $body = json_encode($payload);
-                $eTag = sha1($body);
-                if ($ifNoneMatch !== '' && strpos($ifNoneMatch, $eTag) !== false) {
-                    abort(304);
-                }
-
-                return response($body, 200, ['Content-Type' => 'application/json'])->header('ETag', "\"{$eTag}\"");
+            if ($ifNoneMatch !== '' && strpos($ifNoneMatch, $list->etag()) !== false) {
+                return response('', 304, ['ETag' => '"' . $list->etag() . '"']);
             }
+            $msgpack = strpos((string)$request->header('X-Response-Format', ''), 'msgpack') !== false;
+            // A V2bX that can apply a change to the list it has says so.
+            if ($msgpack && $request->header('X-User-Delta') === '1') {
+                $changes = $list->changesSince($ifNoneMatch);
+                if ($changes !== null) {
+                    return response($changes, 200, ['Content-Type' => 'application/x-msgpack', 'X-User-Delta' => '1', 'ETag' => '"' . $list->etag() . '"']);
+                }
+            }
+            [$eTag, $body] = $list->whole($msgpack ? 'msgpack' : 'json');
+            return response($body, 200, ['Content-Type' => $msgpack ? 'application/x-msgpack' : 'application/json', 'ETag' => '"' . $eTag . '"']);
         } finally {
             if ($prevMemoryLimit !== false) {
                 ini_set('memory_limit', $prevMemoryLimit);
@@ -274,8 +282,10 @@ class UniProxyController extends Controller
     // 后端获取在线数据
     public function alivelist(Request $request)
     {
+        $alive = OnlineCounts::all();
         try {
-            $alive = Cache::get('ALIVE_LIST');
+            // Not Redis, or counts not complete yet: from the records.
+            $alive = $alive ?? Cache::get('ALIVE_LIST');
             if ($alive === null) {
                 $alive = Cache::lock('ALIVE_LIST:lock', 30)->block(3, function () {
                     return $this->readAliveList();
@@ -352,23 +362,28 @@ class UniProxyController extends Controller
             // when the cache is not Redis, take the one-by-one path below.
             foreach (self::storeAliveReports($reports, $merge, $keepFor) as $uid => $ips) {
                 $key = 'ALIVE_IP_USER_' . $uid;
-                Cache::lock($key . ':lock', 30)->block(3, function () use ($key, $ips, $keepFor, $merge) {
-                    Cache::put($key, $merge(Cache::get($key, []), $ips), $keepFor);
+                Cache::lock($key . ':lock', 30)->block(3, function () use ($uid, $key, $ips, $keepFor, $merge) {
+                    $record = $merge(Cache::get($key, []), $ips);
+                    Cache::put($key, $record, $keepFor);
+                    OnlineCounts::noteOne($uid, $record['alive_ip'], $keepFor);
                 });
             }
         } catch (LockTimeoutException $e) {
             abort(503, 'Online report is still being updated.');
         } finally {
             // A retry can resend the full snapshot after a partial update.
-            try {
-                // Serialize invalidation with an in-flight snapshot rebuild.
-                Cache::lock('ALIVE_LIST:lock', 30)->block(3, function () {
-                    Cache::forget('ALIVE_LIST');
-                });
-            } catch (LockTimeoutException $e) {
-                abort(503, 'Online device counts are still being updated.');
+            if (!OnlineCounts::answers()) {
+                try {
+                    // Serialize invalidation with an in-flight snapshot rebuild.
+                    Cache::lock('ALIVE_LIST:lock', 30)->block(3, function () {
+                        Cache::forget('ALIVE_LIST');
+                    });
+                } catch (LockTimeoutException $e) {
+                    abort(503, 'Online device counts are still being updated.');
+                }
             }
         }
+        OnlineCounts::sweep();
 
         return response([
             'data' => true
@@ -455,23 +470,30 @@ class UniProxyController extends Controller
             }
             try {
                 $stored = array_combine(array_keys($mine), $data->mget(array_values($mine)));
-                $records = [];
+                $records = $counts = [];
                 foreach ($mine as $uid => $key) {
                     $value = $stored[$uid];
                     $previous = $value === null || is_numeric($value) ? [] : @unserialize($value, ['allowed_classes' => false]);
-                    $records[$key] = serialize($merge($previous, $chunk[$uid]));
+                    $record = $merge($previous, $chunk[$uid]);
+                    $records[$key] = serialize($record);
+                    $counts[$uid] = $record['alive_ip'];
                 }
-                $data->pipeline(function ($pipe) use ($records, $keepFor) {
+                $data->pipeline(function ($pipe) use ($records, $counts, $prefix, $keepFor) {
                     foreach ($records as $key => $value) {
                         $pipe->setex($key, max(1, $keepFor), $value);
                     }
+                    OnlineCounts::note($pipe, $prefix, $counts, max(1, $keepFor));
                 });
             } finally {
-                $locks->pipeline(function ($pipe) use ($mine, $owner) {
-                    foreach ($mine as $key) {
-                        $pipe->eval(LuaScripts::releaseLock(), [$key . ':lock', $owner], 1);
-                    }
-                });
+                // As LuaScripts::releaseLock(), for all of them in one call.
+                $locks->eval(<<<'LUA'
+for i = 1, #KEYS do
+    if redis.call('get', KEYS[i]) == ARGV[1] then
+        redis.call('del', KEYS[i])
+    end
+end
+LUA
+                , count($mine), ...array_map(function ($key) { return $key . ':lock'; }, array_values($mine)), ...[$owner]);
             }
         }
         return $left;
@@ -688,9 +710,10 @@ class UniProxyController extends Controller
         }
         $body = json_encode($response);
         $eTag = sha1($body);
+        $this->publish(FastLane::CONFIG_OF, ['etag' => $eTag, 'body' => $body]);
         $ifNoneMatch = (string)$request->header('If-None-Match', '');
         if ($ifNoneMatch !== '' && strpos($ifNoneMatch, $eTag) !== false) {
-            abort(304);
+            return response('', 304, ['ETag' => "\"{$eTag}\""]);
         }
 
         return response($body, 200, ['Content-Type' => 'application/json'])->header('ETag', "\"{$eTag}\"");

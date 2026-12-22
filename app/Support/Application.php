@@ -11,12 +11,14 @@ use Illuminate\Foundation\Application as LaravelApplication;
 class Application extends LaravelApplication
 {
     private ?BootCache $bootCache = null;
+    private ?string $bootId = null;
 
     public function __construct($basePath = null)
     {
         parent::__construct($basePath);
 
         $cache = $this->bootCache = BootCache::open($this->basePath());
+        $this->bootId = $cache === null ? null : $cache->id();
         if ($cache !== null && $cache->begin()) {
             $this->booted(function () use ($cache) {
                 $cache->capture($this['config']->all());
@@ -25,6 +27,16 @@ class Application extends LaravelApplication
                 $cache->store($this['router']->getRoutes());
             });
         }
+    }
+
+    /**
+     * Names the exact settings and code this request runs with, for an answer
+     * that is to be given again without starting Laravel (App\Node\FastLane).
+     * Null where nobody could check it: outside php-fpm, or without a cache.
+     */
+    public function bootId(): ?string
+    {
+        return $this->bootId;
     }
 
     public function boot()

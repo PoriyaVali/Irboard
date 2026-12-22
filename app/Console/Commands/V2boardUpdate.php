@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Node\Changes;
 use App\Utils\SqlScript;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
@@ -75,6 +76,8 @@ class V2boardUpdate extends Command
             }
         }
         \Artisan::call('horizon:terminate');
+        // What the previous version prepared for the nodes is not repeated.
+        Changes::renew([Changes::NODES, Changes::USERS]);
         if ($problems) {
             $this->error(count($problems) . ' statement(s) failed:');
             foreach ($problems as $p) {

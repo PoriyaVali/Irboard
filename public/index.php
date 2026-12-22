@@ -11,6 +11,24 @@ define('LARAVEL_START', microtime(true));
 
 /*
 |--------------------------------------------------------------------------
+| Nodes That Have Nothing New To Learn
+|--------------------------------------------------------------------------
+|
+| Every node asks for its settings, its users and the online counts each
+| pull interval, and nearly always has them already. FastLane says so from
+| what Laravel last answered, in a tenth of the time it takes to start it.
+| The file may be missing for a moment while an update replaces the code.
+|
+*/
+
+if (strncmp($_SERVER['REQUEST_URI'] ?? '', '/api/v1/server/UniProxy/', 24) === 0
+    && (@include_once __DIR__.'/../app/Node/FastLane.php')
+    && App\Node\FastLane::serve(dirname(__DIR__))) {
+    return;
+}
+
+/*
+|--------------------------------------------------------------------------
 | Register The Auto Loader
 |--------------------------------------------------------------------------
 |

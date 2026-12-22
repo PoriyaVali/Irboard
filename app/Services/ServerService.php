@@ -651,7 +651,64 @@ class ServerService
         if (empty($groupId)) {
             return collect();
         }
-        $now = time();
+        if ($rows) {
+            return collect(array_values(array_map(static function ($row) {
+                unset($row->valid_until);
+                return $row;
+            }, $this->availableUserRows((array)$groupId, time()))));
+        }
+        $columns = ['v2_user.id', 'v2_user.uuid', 'v2_user.speed_limit', 'v2_user.device_limit'];
+        [$plan, $grants] = $this->availableUserQueries((array)$groupId, time());
+        return $plan->select($columns)->union($grants->select($columns))->get();
+    }
+
+    /**
+     * getAvailableUsers() as plain rows by id, each with the last second it
+     * is right for (valid_until, null for ever): an account or a grant that
+     * runs out changes the list without anything being written.
+     *
+     * Two queries merged here instead of one UNION. The database would sort
+     * out duplicates by copying every row into a temporary table first, a
+     * quarter of the query's time, for the few users who have both.
+     *
+     * @return array<int,object>
+     */
+    public function availableUserRows(array $groupIds, int $now): array
+    {
+        if (!$groupIds) {
+            return [];
+        }
+        [$plan, $grants] = $this->availableUserQueries($groupIds, $now);
+        $rows = [];
+        $plan->select(['v2_user.id', 'v2_user.uuid', 'v2_user.speed_limit', 'v2_user.device_limit', 'v2_user.expired_at as valid_until'])
+            ->toBase()->get()->each(static function ($row) use (&$rows) {
+                $rows[(int)$row->id] = $row;
+            });
+        $grants->select(['v2_user.id', 'v2_user.uuid', 'v2_user.speed_limit', 'v2_user.device_limit', 'v2_user.expired_at as valid_until', 'v2_user_group.expired_at as granted_until'])
+            ->toBase()->get()->each(static function ($row) use (&$rows) {
+                $granted = $row->granted_until === null ? null : (int)$row->granted_until - 1;
+                unset($row->granted_until);
+                if ($granted !== null && ($row->valid_until === null || $granted < $row->valid_until)) {
+                    $row->valid_until = $granted;
+                }
+                $rows[(int)$row->id] = $rows[(int)$row->id] ?? $row;
+            });
+        ksort($rows);
+        return $rows;
+    }
+
+    /**
+     * Who may use these groups right now: the accounts whose plan gives them
+     * one, and the accounts holding a grant for one.
+     *
+     * Two indexable queries instead of a correlated OR IN subquery: the first
+     * hits v2_user(banned, group_id, expired_at) directly, the second joins
+     * v2_user_group(group_id, expired_at) -> v2_user(id).
+     *
+     * @return \Illuminate\Database\Eloquent\Builder[]
+     */
+    private function availableUserQueries(array $groupIds, int $now): array
+    {
         // Which of this node's groups are, right now, priced tiers. A grant is
         // free unless its group is on this list - mirrors activeGrants() so the
         // two access directions can never disagree. Keying on the stored is_paid
@@ -659,33 +716,19 @@ class ServerService
         // that tier's sale off, even though the subscription still offered it.
         $pricedIds = array_keys(AddonBillingService::paidGroups());
 
-        // Use two indexable UNION branches instead of a correlated OR IN subquery:
-        // Branch 1 hits v2_user(banned, group_id, expired_at) directly;
-        // Branch 2 joins v2_user_group(group_id, expired_at) -> v2_user(id).
-        $baseQuery = User::query()
-            ->where('v2_user.banned', 0)
-            ->whereIn('v2_user.group_id', $groupId)
-            ->whereRaw('v2_user.u + v2_user.d < v2_user.transfer_enable')
-            ->where(function ($query) use ($now) {
-                $query->where('v2_user.expired_at', '>=', $now)
-                    ->orWhereNull('v2_user.expired_at');
-            })
-            ->select([
-                'v2_user.id',
-                'v2_user.uuid',
-                'v2_user.speed_limit',
-                'v2_user.device_limit'
-            ]);
+        $usable = static function ($query) use ($now) {
+            return $query->where('v2_user.banned', 0)
+                ->whereRaw('v2_user.u + v2_user.d < v2_user.transfer_enable')
+                ->where(function ($query) use ($now) {
+                    $query->where('v2_user.expired_at', '>=', $now)
+                        ->orWhereNull('v2_user.expired_at');
+                });
+        };
 
-        $grantQuery = User::query()
-            ->join('v2_user_group', 'v2_user.id', '=', 'v2_user_group.user_id')
-            ->where('v2_user.banned', 0)
-            ->whereRaw('v2_user.u + v2_user.d < v2_user.transfer_enable')
-            ->where(function ($query) use ($now) {
-                $query->where('v2_user.expired_at', '>=', $now)
-                    ->orWhereNull('v2_user.expired_at');
-            })
-            ->whereIn('v2_user_group.group_id', $groupId)
+        $plan = $usable(User::query())->whereIn('v2_user.group_id', $groupIds);
+
+        $grants = $usable(User::query()->join('v2_user_group', 'v2_user.id', '=', 'v2_user_group.user_id'))
+            ->whereIn('v2_user_group.group_id', $groupIds)
             ->where(function ($g) use ($now) {
                 $g->whereNull('v2_user_group.expired_at')
                     ->orWhere('v2_user_group.expired_at', '>', $now);
@@ -694,16 +737,9 @@ class ServerService
                 $g->whereNotIn('v2_user_group.group_id', $pricedIds)
                     ->orWhere('v2_user_group.is_paid', 0)
                     ->orWhere('v2_user.balance', '>', 0);
-            })
-            ->select([
-                'v2_user.id',
-                'v2_user.uuid',
-                'v2_user.speed_limit',
-                'v2_user.device_limit'
-            ]);
+            });
 
-        $query = $baseQuery->union($grantQuery);
-        return $rows ? $query->toBase()->get() : $query->get();
+        return [$plan, $grants];
     }
 
     public function log(int $userId, int $serverId, int $u, int $d, float $rate, string $method)

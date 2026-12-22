@@ -243,5 +243,11 @@ return [
     | Addresses allowed to set X-Forwarded-For (comma-separated IPs or CIDR
     | ranges). Empty keeps the long-standing '*': see App\Http\Middleware\TrustProxies.
     */
-    'trusted_proxies' => env('TRUSTED_PROXIES', '')
+    'trusted_proxies' => env('TRUSTED_PROXIES', ''),
+
+    /*
+    | Answer nodes that already have the current settings, users and online
+    | counts before Laravel starts: see App\Node\FastLane.
+    */
+    'node_fast_lane' => (bool)env('NODE_FAST_LANE', true),
 ];
