@@ -166,14 +166,19 @@ class Outbound
             return $outbound;
         }
         if (($server['type'] ?? null) !== 'trusttunnel') return null;
+        $hostname = ($server['hostname'] ?? '') ?: $server['host'];
         // V2bX/core/trusttunnel/user.go: credentialsFor uses UUID for both.
         $outbound = [
             'name' => $server['name'], 'type' => 'trusttunnel', 'server' => $server['host'], 'port' => (int)$server['port'],
             'username' => $user['uuid'], 'password' => $user['uuid'], 'udp' => true, 'health-check' => true,
-            'sni' => ($server['custom_sni'] ?? '') ?: (($server['hostname'] ?? '') ?: $server['host']),
+            'sni' => ($server['custom_sni'] ?? '') ?: $hostname,
             'quic' => ($server['upstream_protocol'] ?? '') === 'http3',
             'skip-cert-verify' => ($server['cert_type'] ?? 'self-signed') === 'self-signed',
         ];
+        // The certificate is the hostname's, whichever name is presented.
+        if (!$outbound['skip-cert-verify'] && strcasecmp($outbound['sni'], $hostname) !== 0) {
+            $outbound['name-cert-verify'] = $hostname;
+        }
         return $outbound;
     }
 }

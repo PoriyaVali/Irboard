@@ -46,6 +46,7 @@ class MihomoSubscriptionTest extends TestCase
             $this->assertSame($user['uuid'], $trust['username']);
             $this->assertSame($user['uuid'], $trust['password']);
             $this->assertSame('sni.example.test', $trust['sni']);
+            $this->assertSame('cert.example.test', $trust['name-cert-verify']);
             $this->assertTrue($trust['quic']);
             $this->assertFalse($trust['skip-cert-verify']);
             if ($dir = getenv('IRBOARD_MIHOMO_CONTRACT_DIR')) {
@@ -115,6 +116,8 @@ class MihomoSubscriptionTest extends TestCase
         $this->assertFalse($outbound['quic']);
         $this->assertSame('owned.example.test', $outbound['sni']);
         $this->assertSame(8443, $outbound['port']);
+        $this->assertArrayNotHasKey('name-cert-verify', Outbound::fromServer(['uuid' => 'fictional-uuid'], ['custom_sni' => 'front.example.test'] + $server));
+        $this->assertArrayNotHasKey('name-cert-verify', Outbound::fromServer(['uuid' => 'fictional-uuid'], ['cert_type' => 'letsencrypt'] + $server));
     }
 
     /** @runInSeparateProcess

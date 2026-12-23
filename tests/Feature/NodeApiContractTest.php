@@ -191,6 +191,34 @@ class NodeApiContractTest extends TestCase
         }
     }
 
+    /** TrustTunnel's endpoint closes connections that name a host it was not told about. */
+    public function testATrustTunnelNodeKnowsEveryNameItsSubscribersPresent(): void
+    {
+        $path = $this->endpoint('config', 'trusttunnel');
+        $names = function () use ($path) {
+            return $this->getJson($path)->assertOk()->assertJsonPath('hostname', 'cert.example.test')->json('allowed_sni');
+        };
+        $this->assertNull($names());
+        DB::table('v2_server_trusttunnel')->where('id', 1)->update(['custom_sni' => 'Cert.example.test']);
+        $this->assertNull($names());
+        DB::table('v2_server_trusttunnel')->where('id', 1)->update(['custom_sni' => 'front.example.test']);
+        $this->assertSame(['front.example.test'], $names());
+        // Nodes that lead to it have names of their own.
+        $relay = (array)DB::table('v2_server_trusttunnel')->find(1);
+        foreach ([
+            ['host' => 'relay-1.example.test', 'hostname' => 'relay-1.example.test', 'custom_sni' => null],
+            ['host' => 'relay-2.example.test', 'hostname' => 'cert.example.test', 'custom_sni' => ''],
+            ['host' => 'relay-3.example.test', 'hostname' => 'cert.example.test', 'custom_sni' => 'FRONT.example.test'],
+            ['host' => 'relay-4.example.test', 'hostname' => null, 'custom_sni' => null],
+            ['host' => 'other.example.test', 'hostname' => 'other.example.test', 'custom_sni' => 'elsewhere.example.test', 'parent_id' => 77],
+        ] as $i => $row) {
+            DB::table('v2_server_trusttunnel')->insert($row + ['id' => $i + 2, 'parent_id' => 1] + $relay);
+        }
+        $this->assertSame(['FRONT.example.test', 'relay-1.example.test', 'relay-4.example.test'], $names());
+        DB::table('v2_server_trusttunnel')->where('parent_id', 1)->delete();
+        $this->assertSame(['front.example.test'], $names());
+    }
+
     public function testEmptyArrayClearsOnlyTheReportingNodesDevices(): void
     {
         $user = $this->makeActiveUser($this->makePlan(), ['device_limit' => 5]);

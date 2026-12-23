@@ -600,6 +600,10 @@ LUA
                     'upstream_protocol' => $this->nodeInfo->upstream_protocol,
                     'has_ipv6'          => (bool)$this->nodeInfo->has_ipv6,
                 ];
+                // The endpoint refuses a TLS name it was not told about.
+                if ($names = $this->nodeInfo->otherServerNames()) {
+                    $response['allowed_sni'] = $names;
+                }
                 break;
             case 'shadowsocks':
                 $response = [

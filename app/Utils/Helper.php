@@ -231,10 +231,13 @@ class Helper
     public static function buildTrusttunnelUri($uuid, $server)
     {
         $host = $server['host'];
-        $port = $server['server_port'] ?? $server['port'];
+        // Where subscribers connect, as in every other link and in the Clash
+        // profile. The node listens on server_port, which is another one
+        // behind NAT or port forwarding.
+        $port = $server['port'] ?? $server['server_port'];
 
-        $payload = self::ttTlv(0x01, $server['hostname'] ?? $host)          // hostname
-                 . self::ttTlv(0x02, $host . ':' . $port)                   // addresses
+        $payload = self::ttTlv(0x01, ($server['hostname'] ?? '') ?: $host)  // hostname
+                 . self::ttTlv(0x02, self::formatHost($host) . ':' . $port) // addresses
                  . self::ttTlv(0x05, $uuid)                                 // username
                  . self::ttTlv(0x06, $uuid)                                 // password
                  . self::ttTlv(0x0C, (string)$server['name']);              // display name
@@ -259,9 +262,10 @@ class Helper
         if (!empty($server['upstream_protocol'])) {
             $payload .= self::ttTlv(0x09, $server['upstream_protocol'] === 'http3' ? chr(0x02) : chr(0x01));
         }
-        if (!empty($server['has_ipv6'])) {
-            $payload .= self::ttTlv(0x04, chr(0x01));
-        }
+        // Said either way: left out, it means true. A client that believes it
+        // sends IPv6 to an endpoint without it, and an application there waits
+        // for that before it tries IPv4.
+        $payload .= self::ttTlv(0x04, chr(empty($server['has_ipv6']) ? 0x00 : 0x01));
         // Encrypted DNS through the tunnel. String[] on the wire: each element
         // carries its own varint length, so this is not a joined string.
         if (!empty($server['dns_upstreams'])) {

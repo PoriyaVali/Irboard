@@ -151,6 +151,10 @@ class ServedNodeContractTest extends TestCase
             'tuic/cubic-0rtt' => ['tuic', 'Tuic', ['server_name' => 'node.example.test', 'insecure' => 0, 'disable_sni' => 0, 'zero_rtt_handshake' => 1, 'congestion_control' => 'cubic', 'udp_relay_mode' => 'quic']],
             'anytls/tls' => ['anytls', 'AnyTLS', ['server_name' => 'node.example.test', 'insecure' => 0]],
             'anytls/reality' => ['anytls', 'AnyTLS', ['tls' => 2, 'tls_settings' => $reality, 'insecure' => 0]],
+            // TrustTunnel, on V2bX's Mihomo core. Its own core runs a separate program.
+            'trusttunnel/self-signed' => ['trusttunnel', 'Trusttunnel', ['cert_type' => 'self-signed']],
+            'trusttunnel/http2' => ['trusttunnel', 'Trusttunnel', ['cert_type' => 'letsencrypt', 'acme_email' => 'operator@example.test', 'upstream_protocol' => 'http2']],
+            'trusttunnel/http3-custom-sni' => ['trusttunnel', 'Trusttunnel', ['cert_type' => 'letsencrypt', 'acme_email' => 'operator@example.test', 'upstream_protocol' => 'http3', 'custom_sni' => 'front.example.test']],
         ];
     }
 
