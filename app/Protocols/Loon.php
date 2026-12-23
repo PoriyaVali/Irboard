@@ -183,6 +183,17 @@ class Loon
                     array_push($config, 'skip-cert-verify=true');
             }
         }
+        // Loon takes the parts of the value one by one.
+        if (($encryption = ClientTransport::vlessEncryption($server)) !== null) {
+            if (!$server['tls'] && !empty($server['flow'])) {
+                // Vision over the encryption alone; TLS and REALITY name it above.
+                array_push($config, "flow={$server['flow']}");
+            }
+            array_push($config, "encryption-mode={$encryption['mode']}", "encryption-rtt={$encryption['rtt']}", "encryption-public-keys={$encryption['keys']}");
+            if ($encryption['padding'] !== '') {
+                array_push($config, "encryption-padding={$encryption['padding']}");
+            }
+        }
         if ($server['network'] === 'ws') {
             array_push($config, 'transport=ws');
             if ($server['network_settings']) {

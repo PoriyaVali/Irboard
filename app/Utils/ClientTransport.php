@@ -111,4 +111,27 @@ final class ClientTransport
         }
         return !empty($server['tls']) ? 'aes-128-gcm' : 'auto';
     }
+
+    /**
+     * The parts of a node's VLESS encryption its clients have to know, or
+     * null when it has none. Such a node refuses a client that does not
+     * encrypt.
+     *
+     * @return array{method:string,mode:string,rtt:string,padding:string,keys:string}|null
+     */
+    public static function vlessEncryption(array $server): ?array
+    {
+        $method = (string)($server['encryption'] ?? '');
+        if ($method === '' || $method === 'none') {
+            return null;
+        }
+        $settings = is_array($server['encryption_settings'] ?? null) ? $server['encryption_settings'] : [];
+        return [
+            'method' => $method,
+            'mode' => (string)($settings['mode'] ?? 'native'),
+            'rtt' => (string)($settings['rtt'] ?? '1rtt'),
+            'padding' => (string)($settings['client_padding'] ?? ''),
+            'keys' => (string)($settings['password'] ?? ''),
+        ];
+    }
 }

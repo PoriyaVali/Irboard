@@ -275,6 +275,10 @@ class Stash
             $array['network'] = 'xhttp';
             $array['xhttp-opts'] = $opts;
         }
+        // Stash 3.6 (macOS 4.3) takes the value Xray's own clients take.
+        if (($encryption = ClientTransport::vlessEncryption($server)) !== null) {
+            $array['encryption'] = implode('.', array_filter($encryption, 'strlen'));
+        }
 
         return $array;
     }
