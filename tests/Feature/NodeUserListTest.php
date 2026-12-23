@@ -8,6 +8,7 @@ use App\Node\UserList;
 use App\Services\AddonBillingService;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use MessagePack\BufferUnpacker;
 use Tests\Feature\Concerns\PanelFixtures;
 use Tests\TestCase;
@@ -225,6 +226,38 @@ class NodeUserListTest extends TestCase
                 $this->assertEquals($now, $this->follow($users, $etag));
             }
         }
+    }
+
+    /** One such account kept the Xray and Mihomo cores of V2bX, and so everybody on the node, down. */
+    public function testAUuidIsListedOnce(): void
+    {
+        $plan = $this->makePlan();
+        $first = $this->makeActiveUser($plan, ['uuid' => '11111111-1111-4111-8111-111111111111']);
+        $second = $this->makeActiveUser($plan, ['uuid' => '22222222-2222-4222-8222-222222222222']);
+        $same = $this->makeActiveUser($plan, ['uuid' => $first->uuid]);
+        $without = $this->makeActiveUser($plan, ['uuid' => '']);
+        Log::spy();
+        [$etag] = (new UserList(['1']))->whole('json');
+        $users = $this->users();
+        $this->assertSame([$first->id, $second->id], array_keys($users));
+        // Prepared again because of another user: nothing new to say about these.
+        DB::table('v2_user')->where('id', $second->id)->update(['speed_limit' => 7]);
+        $users = $this->follow($users, $etag);
+        $this->assertSame(7, $users[$second->id]['speed_limit']);
+        Log::shouldHaveReceived('warning')->once()->with(\Mockery::on(function ($message) use ($same, $without) {
+            return strpos($message, ": {$same->id}, {$without->id}") !== false;
+        }));
+
+        // The first owner leaves, and the uuid is the other account's.
+        [$etag] = (new UserList(['1']))->whole('json');
+        DB::table('v2_user')->where('id', $first->id)->update(['banned' => 1]);
+        $users = $this->follow($users, $etag);
+        $this->assertSame([$second->id, $same->id], array_keys($users));
+        $this->assertSame($first->uuid, $users[$same->id]['uuid']);
+        // And both have their own again.
+        [$etag] = (new UserList(['1']))->whole('json');
+        DB::table('v2_user')->where('id', $first->id)->update(['banned' => 0, 'uuid' => '33333333-3333-4333-8333-333333333333']);
+        $this->assertSame([$first->id, $second->id, $same->id], array_keys($this->follow($users, $etag)));
     }
 
     public function testTheWholeListIsSentWhenChangesAreUnknownOrNotWorthIt(): void

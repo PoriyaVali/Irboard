@@ -6,6 +6,7 @@ use App\Services\AddonBillingService;
 use App\Services\NodeIntervals;
 use App\Services\ServerService;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
 use MessagePack\Packer;
 
 /**
@@ -174,14 +175,25 @@ final class UserList
         $versions = Changes::versions($names);
         $now = time();
         $until = $now + Changes::maxAge(NodeIntervals::pull());
-        $lines = [];
+        $lines = $owners = $left = [];
         foreach ((new ServerService())->availableUserRows($this->groups, $now) as $id => $row) {
+            // Nothing keeps two accounts from having one uuid, or none, after
+            // an import for one. A node's cores refuse such a list, and one
+            // account kept everybody on the node out.
+            if (trim((string)$row->uuid) === '' || isset($owners[$row->uuid])) {
+                $left[] = $id;
+                continue;
+            }
+            $owners[$row->uuid] = true;
             // A limit that is not set stays empty. The uuid is last because it
             // is the one part that could contain a comma.
             $lines[$id] = $id . ',' . $row->speed_limit . ',' . $row->device_limit . ',' . $row->uuid;
             if ($row->valid_until !== null && $row->valid_until < $until) {
                 $until = (int)$row->valid_until;
             }
+        }
+        if ($left && Cache::add('NODE_SYNC_LEFT_OUT_' . sha1(implode(',', $left)), 1, self::TTL)) {
+            Log::warning('Users left out of the node lists because they have no UUID, or that of a user with a lower ID; reset their UUID: ' . implode(', ', $left));
         }
         $text = implode("\n", $lines);
         $etag = sha1($text);
