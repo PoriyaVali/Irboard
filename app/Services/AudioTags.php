@@ -23,12 +23,18 @@ final class AudioTags
     private const BITRATES_V2 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
     private const RATES = [3 => [44100, 48000, 32000], 2 => [22050, 24000, 16000], 0 => [11025, 12000, 8000]];
 
+    /** The first of the kinds ID3v1 numbered, which is what files hold. */
+    private const GENRES = ['Blues', 'Classic Rock', 'Country', 'Dance', 'Disco', 'Funk', 'Grunge', 'Hip-Hop', 'Jazz', 'Metal', 'New Age', 'Oldies', 'Other', 'Pop', 'R&B', 'Rap',
+        'Reggae', 'Rock', 'Techno', 'Industrial', 'Alternative', 'Ska', 'Death Metal', 'Pranks', 'Soundtrack', 'Euro-Techno', 'Ambient', 'Trip-Hop', 'Vocal', 'Jazz+Funk', 'Fusion',
+        'Trance', 'Classical', 'Instrumental', 'Acid', 'House', 'Game', 'Sound Clip', 'Gospel', 'Noise', 'Alternative Rock', 'Bass', 'Soul', 'Punk', 'Space', 'Meditative',
+        'Instrumental Pop', 'Instrumental Rock', 'Ethnic', 'Gothic', 'Darkwave', 'Techno-Industrial', 'Electronic', 'Pop-Folk', 'Eurodance', 'Dream', 'Southern Rock', 'Comedy'];
+
     /** Domains that song sites write into titles; ".me" and the like only ever after a name. */
     private const SITE = '(?:https?:\/\/)?(?:www\.)?[a-z0-9][a-z0-9-]{1,40}\.(?:com|ir|net|org|info|me|co|top|xyz|site|biz|pro|club|fun|mobi|tv|music)\b(?:\/\S*)?';
 
     /**
      * The song at [path], or null when it is not an MP3 or M4A sound file.
-     * Texts are clean UTF-8 or null, `duration` is in milliseconds, `bitrate`
+     * Texts (title, artist, album, genre, lyrics) are clean UTF-8 or null, `duration` is in milliseconds, `bitrate`
      * in kbit/s, and `picture` holds the bytes of the embedded picture.
      */
     public static function read(string $path): ?array
@@ -45,6 +51,7 @@ final class AudioTags
         }
         if ($found === null) return null;
         foreach (['title', 'artist', 'album'] as $key) $found[$key] = self::name($found[$key] ?? null);
+        $found['genre'] = self::genre($found['genre'] ?? null);
         $found['lyrics'] = self::lyrics($found['lyrics'] ?? null);
         $found['picture'] = $found['picture'] ?? null;
         return $found;
@@ -82,9 +89,28 @@ final class AudioTags
         $text = self::withoutSites(self::utf8($text));
         // Control characters, and the invisible marks that change its direction.
         $text = preg_replace('/[\x{0000}-\x{001F}\x{007F}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}\x{FEFF}]+/u', ' ', $text) ?? '';
-        $text = trim(preg_replace('/\s+/u', ' ', $text) ?? '', " \t-–—|·•~_");
+        $text = self::bare($text, '|~_');
         if ($text === '' || preg_match('/^(?:<?unknown>?(?: artist| album)?|untitled|track ?\d+|various artists?|no (?:title|artist))$/iu', $text)) return null;
         return mb_substr($text, 0, 160);
+    }
+
+    /**
+     * [text] on one line, without the dashes, dots and [marks] around it. Not
+     * trim(): that one works on bytes and would cut the last letter of "شرط".
+     */
+    public static function bare(string $text, string $marks = ''): string
+    {
+        $marks = preg_quote($marks, '/');
+        $text = preg_replace('/\s+/u', ' ', $text) ?? '';
+        return preg_replace("/^[\\s\\-–—·•$marks]+|[\\s\\-–—·•$marks]+$/u", '', $text) ?? '';
+    }
+
+    /** The kind of music in words; old tags hold a number, as "(17)" or "17". */
+    private static function genre(?string $text): ?string
+    {
+        if ($text !== null && preg_match('/^\s*\(?(\d{1,3})\)?\s*(.*)$/s', $text, $m)) $text = $m[2] !== '' ? $m[2] : (self::GENRES[(int)$m[1]] ?? null);
+        $text = self::name($text);
+        return $text === null ? null : mb_substr($text, 0, 60);
     }
 
     private static function lyrics(?string $text): ?string
@@ -189,7 +215,7 @@ final class AudioTags
             if ($version === 2 || strlen($tag) < 4) return [];
             $at = $version === 3 ? 4 + unpack('N', $tag)[1] : (int)self::syncSafe(substr($tag, 0, 4));
         }
-        $texts = ['TIT2' => 'title', 'TT2' => 'title', 'TPE1' => 'artist', 'TP1' => 'artist', 'TALB' => 'album', 'TAL' => 'album'];
+        $texts = ['TIT2' => 'title', 'TT2' => 'title', 'TPE1' => 'artist', 'TP1' => 'artist', 'TALB' => 'album', 'TAL' => 'album', 'TCON' => 'genre', 'TCO' => 'genre'];
         $found = [];
         $timed = null;
         $pictures = [];
@@ -371,6 +397,8 @@ final class AudioTags
             $text = trim(self::oneByte(rtrim(explode("\x00", substr($tag, $at, 30), 2)[0])));
             if ($text !== '') $found[$key] = $text;
         }
+        // 0 ("Blues") is also what programs write that know no kind.
+        if (ord($tag[127]) > 0 && isset(self::GENRES[ord($tag[127])])) $found['genre'] = self::GENRES[ord($tag[127])];
         return $found;
     }
 
@@ -488,7 +516,7 @@ final class AudioTags
         $meta = self::atom(self::atom($moov, 'udta'), 'meta');
         // "meta" has four bytes of its own before its atoms; QuickTime's has not.
         $list = self::atom(substr((string)$meta, 4), 'ilst') ?? self::atom($meta, 'ilst');
-        $texts = ["\xA9nam" => 'title', "\xA9ART" => 'artist', "\xA9alb" => 'album', "\xA9lyr" => 'lyrics', 'aART' => 'band'];
+        $texts = ["\xA9nam" => 'title', "\xA9ART" => 'artist', "\xA9alb" => 'album', "\xA9lyr" => 'lyrics', 'aART' => 'band', "\xA9gen" => 'genre'];
         foreach (self::atoms((string)$list) as [$type, $body]) {
             if (!isset($texts[$type]) && $type !== 'covr') continue;
             foreach (self::atoms($body) as [$kind, $data]) {

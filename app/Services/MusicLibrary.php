@@ -258,17 +258,20 @@ final class MusicLibrary
 
     /**
      * A new song out of the finished file [path], described by its own tags,
-     * then by its file name [name].
+     * then by its file name [name]. What [known] holds (title, artist, album,
+     * and picture as bytes) is certain and comes before both.
      */
-    public static function addTrack(string $path, string $hash, string $name, array $sectionIds, bool $show): MusicTrack
+    public static function addTrack(string $path, string $hash, string $name, array $sectionIds, bool $show, array $known = []): MusicTrack
     {
         $found = AudioTags::read($path);
         if (!$found) abort(422, 'این فایل آهنگ MP3 یا M4A نیست');
         $named = AudioTags::fromName($name);
         // A tag may hold the artist inside the title, where the artist is empty.
-        $title = $found['title'] ?? $named['title'];
-        $artist = $found['artist'] ?? ($found['title'] === null || $named['title'] === $found['title'] ? $named['artist'] : null);
-        $picture = $found['picture'] !== null ? MusicFiles::keepPicture($found['picture'], false) : null;
+        $title = $known['title'] ?? $found['title'] ?? $named['title'];
+        $artist = $known['artist'] ?? $found['artist'] ?? ($found['title'] === null || $named['title'] === $found['title'] ? $named['artist'] : null);
+        $found['album'] = $known['album'] ?? $found['album'];
+        $picture = isset($known['picture']) ? MusicFiles::keepPicture($known['picture'], false) : null;
+        if ($picture === null && $found['picture'] !== null) $picture = MusicFiles::keepPicture($found['picture'], false);
         MusicFiles::keepSong($path, $hash, $found['format']);
         $track = new MusicTrack([
             'title' => $title ?? 'آهنگ بی‌نام',
@@ -315,6 +318,15 @@ final class MusicLibrary
         self::forget($old, $track->cover);
         self::changed();
         return $track;
+    }
+
+    /** Songs that waited for an admin's word become visible, as new ones. */
+    public static function publish(array $ids): int
+    {
+        $ids = MusicTrack::whereIn('id', self::ids($ids))->where('show', 0)->orderBy('id')->pluck('id')->all();
+        foreach (array_chunk($ids, 500) as $some) MusicTrack::whereIn('id', $some)->update(['show' => 1, 'created_at' => time()]);
+        if ($ids) self::changed();
+        return count($ids);
     }
 
     /** What an admin did to several songs at once; returns how many there were. */

@@ -516,6 +516,57 @@ CREATE TABLE `v2_music_setting` (
   PRIMARY KEY (`name`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='settings of the music page (MusicLibrary::DEFAULTS)';
 
+DROP TABLE IF EXISTS `v2_agent_source`;
+CREATE TABLE `v2_agent_source` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `kind` varchar(8) NOT NULL COMMENT 'music or app',
+  `name` varchar(120) NOT NULL,
+  `address` varchar(1000) DEFAULT NULL COMMENT 'page, feed, file or GitHub project the agent looks at',
+  `wanted` mediumtext DEFAULT NULL COMMENT 'names and addresses to get, one per line',
+  `enabled` tinyint(1) NOT NULL DEFAULT '1',
+  `auto` tinyint(1) NOT NULL DEFAULT '0' COMMENT '1: published without waiting for an admin',
+  `every` int(11) NOT NULL DEFAULT '360' COMMENT 'minutes between two looks',
+  `per_day` int(11) NOT NULL DEFAULT '10' COMMENT 'at most this many new ones a day; 0 no limit',
+  `options` text DEFAULT NULL COMMENT 'json, see Agent::options',
+  `state` text DEFAULT NULL COMMENT 'json: how the agent reads this site, and what the last look gave',
+  `next_at` int(11) NOT NULL DEFAULT '0',
+  `created_at` int(11) NOT NULL,
+  `updated_at` int(11) NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_next` (`enabled`,`next_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='sites and lists the agents fetch songs and apps from';
+
+DROP TABLE IF EXISTS `v2_agent_item`;
+CREATE TABLE `v2_agent_item` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `source_id` int(11) NOT NULL,
+  `kind` varchar(8) NOT NULL COMMENT 'music or app',
+  `mark` char(40) NOT NULL COMMENT 'sha1 of the address or the wanted name: one row for each, ever',
+  `url` varchar(1000) DEFAULT NULL,
+  `name` varchar(255) DEFAULT NULL,
+  `state` varchar(12) NOT NULL DEFAULT 'new' COMMENT 'one of Agent::STATES',
+  `note` varchar(255) DEFAULT NULL COMMENT 'why, for the admin',
+  `tries` int(11) NOT NULL DEFAULT '0',
+  `next_at` int(11) NOT NULL DEFAULT '0',
+  `done_at` int(11) DEFAULT NULL,
+  `track_id` int(11) DEFAULT NULL COMMENT 'the song it became',
+  `app_id` varchar(80) DEFAULT NULL COMMENT 'the app it became in the store, as category/id',
+  `data` text DEFAULT NULL COMMENT 'json: what the agent knows about it',
+  `created_at` int(11) NOT NULL,
+  `updated_at` int(11) NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `source_mark` (`source_id`,`mark`),
+  KEY `idx_state` (`kind`,`state`,`next_at`),
+  KEY `idx_track` (`track_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='what the agents found, and what became of it';
+
+DROP TABLE IF EXISTS `v2_agent_setting`;
+CREATE TABLE `v2_agent_setting` (
+  `name` varchar(32) NOT NULL,
+  `value` text DEFAULT NULL,
+  PRIMARY KEY (`name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='settings of the agents (Agent::DEFAULTS)';
+
 DROP TABLE IF EXISTS `v2_payment`;
 CREATE TABLE `v2_payment` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
