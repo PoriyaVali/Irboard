@@ -152,7 +152,7 @@ final class WebPage
     /**
      * Every link once, in the page's order.
      *
-     * @return array<int, array{url: string, text: string, frame: bool, picture: bool, rel: string}>
+     * @return array<int, array{url: string, text: string, frame: bool, picture: bool, image: ?string, rel: string}>
      */
     public function links(): array
     {
@@ -164,7 +164,8 @@ final class WebPage
             $text = self::line($tag->textContent);
             $image = $this->dom()->query('.//img', $tag)->item(0);
             if ($text === '') $text = self::line($tag->getAttribute('title') ?: ($image instanceof DOMElement ? $image->getAttribute('alt') : ''));
-            $link = ['url' => $url, 'text' => mb_substr($text, 0, 200), 'frame' => $this->inFrame($tag), 'picture' => $image !== null, 'rel' => strtolower($tag->getAttribute('rel'))];
+            $link = ['url' => $url, 'text' => mb_substr($text, 0, 200), 'frame' => $this->inFrame($tag), 'picture' => $image !== null,
+                'image' => $image instanceof DOMElement ? $this->source($image) : null, 'rel' => strtolower($tag->getAttribute('rel'))];
             if (!isset($found[$url])) {
                 $found[$url] = $link;
                 continue;
@@ -172,9 +173,20 @@ final class WebPage
             // The same address again: a picture and its caption are one link.
             if (mb_strlen($link['text']) > mb_strlen($found[$url]['text'])) $found[$url]['text'] = $link['text'];
             $found[$url]['picture'] = $found[$url]['picture'] || $link['picture'];
+            $found[$url]['image'] = $found[$url]['image'] ?? $link['image'];
             $found[$url]['frame'] = $found[$url]['frame'] && $link['frame'];
         }
         return $this->linked = array_values($found);
+    }
+
+    /** Where a picture really is: many pages load theirs late and name a blank one first. */
+    private function source(DOMElement $image): ?string
+    {
+        foreach (['data-src', 'data-lazy-src', 'data-original', 'src'] as $name) {
+            $value = trim($image->getAttribute($name));
+            if ($value !== '' && strncmp($value, 'data:', 5) !== 0) return WebReader::join($this->url, $value);
+        }
+        return null;
     }
 
     private function inFrame(DOMElement $tag): bool
@@ -227,25 +239,30 @@ final class WebPage
      * Files whose name ends in one of [endings], wherever the page mentions
      * them: links, players, and the settings of players in scripts.
      *
-     * @return array<int, array{url: string, text: string}>
+     * @return array<int, array{url: string, text: string, frame: bool}>
      */
     public function files(array $endings): array
     {
         $ending = '(?:' . implode('|', $endings) . ')';
         $found = [];
-        $add = function (?string $url, string $text) use (&$found, $ending) {
+        $add = function (?string $url, string $text, bool $frame) use (&$found, $ending) {
             if ($url === null || !preg_match("/\.$ending\$/i", rawurldecode((string)parse_url($url, PHP_URL_PATH)))) return;
+            $frame = $frame && ($found[$url]['frame'] ?? true);
             if (!isset($found[$url]) || ($found[$url]['text'] === '' && $text !== '')) $found[$url] = ['url' => $url, 'text' => mb_substr($text, 0, 200)];
+            $found[$url]['frame'] = $frame;
         };
         foreach ($this->dom()->query('//*[@href or @src or @data-src or @data-url or @data-mp3 or @data-file or @data-audio or @data-song or @data-link or @data-href or @data-download or @content]') as $tag) {
             foreach ($tag->attributes as $attribute) {
                 if (!preg_match("/\.$ending\b/i", $attribute->value)) continue;
-                $add(WebReader::join($this->url, $attribute->value), $this->around($tag));
+                $add(WebReader::join($this->url, $attribute->value), $this->around($tag), $this->inFrame($tag));
             }
         }
         // Players are often started by a script that carries the address.
         if (preg_match_all('~https?:(?:\\\\?/){2}[^\s"\'<>]+?\.' . $ending . '(?=["\'\\\\<>\s?&]|$)~iu', $this->body, $all)) {
-            foreach ($all[0] as $url) $add(WebReader::join($this->url, str_replace('\\/', '/', $url)), '');
+            foreach ($all[0] as $url) {
+                $url = WebReader::join($this->url, str_replace('\\/', '/', $url));
+                if ($url !== null && !isset($found[$url])) $add($url, '', false);
+            }
         }
         return array_values($found);
     }

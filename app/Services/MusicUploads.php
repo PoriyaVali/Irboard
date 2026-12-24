@@ -117,7 +117,8 @@ final class MusicUploads
     {
         $count = 0;
         foreach (glob(MusicFiles::incoming() . '/*.part') ?: [] as $part) {
-            if (@filemtime($part) > time() - self::FORGOTTEN) continue;
+            // The agents keep halves of theirs here, too, and see to them themselves.
+            if (@filemtime($part) > time() - self::FORGOTTEN || strncmp(basename($part), 'agent-', 6) === 0) continue;
             self::cancel(basename($part, '.part'));
             $count++;
         }

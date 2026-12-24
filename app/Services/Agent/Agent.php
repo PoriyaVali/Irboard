@@ -3,9 +3,12 @@
 namespace App\Services\Agent;
 
 use App\Models\MusicSection;
+use App\Services\MusicFiles;
 use App\Services\MusicLibrary;
 use App\Services\MusicUsage;
+use App\Services\StoreFiles;
 use App\Services\TelegramService;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
@@ -47,6 +50,9 @@ final class Agent
     public const OPENED = 'opened';
     /** An app seen on a page; not downloaded before an admin wants it. */
     public const OFFERED = 'offered';
+
+    /** An app in one of these is looked at again with its source. */
+    private const FOLLOWED = [self::ADDED, self::WAITS];
 
     public const STATES = [self::FRESH, self::WAITS, self::ADDED, self::SAME, self::FAILED, self::MISSING, self::REFUSED, self::OLD, self::OPENED, self::OFFERED];
 
@@ -109,7 +115,7 @@ final class Agent
         $yes = fn ($key, $default) => filter_var($input[$key] ?? $default, FILTER_VALIDATE_BOOLEAN);
         if ($kind === self::APPS) {
             $platforms = array_values(array_intersect(AppFinder::PLATFORMS, (array)($input['platforms'] ?? [])));
-            return ['platforms' => $platforms ?: ['android', 'windows']];
+            return ['platforms' => $platforms ?: AppFinder::PLATFORMS, 'search' => $yes('search', true)];
         }
         return [
             // Fixed sections; none lets the agent choose among the admin's.
@@ -186,27 +192,27 @@ final class Agent
 
     // ── Items ──────────────────────────────────────────────────────────────
 
-    /** The same address or name gives the same mark, however it was written. */
-    public static function mark(string $of): string
+    /** The same address or name gives the same mark, however it was written. [part] tells apart what one address has several of. */
+    public static function mark(string $of, string $part = ''): string
     {
         if (preg_match('#^https?://#i', $of)) {
             $of = preg_replace(['#^https?://(?:www\.)?#i', '~\#.*$~', '#/+$#'], '', rawurldecode($of));
         } else {
             $of = implode(' ', SongNames::words($of));
         }
-        return sha1(mb_strtolower($of));
+        return sha1(mb_strtolower($of) . ($part === '' ? '' : "\n$part"));
     }
 
     /**
-     * Notes [found] (url, name, data) as items of the source, in this order;
-     * those it has already stay as they are. Returns how many are new.
+     * Notes [found] (url, part, name, data) as items of the source, in this
+     * order; those it has already stay as they are. Returns how many are new.
      */
     public static function note(object $source, array $found, string $state = self::FRESH, ?string $note = null): int
     {
         $rows = [];
         $now = time();
         foreach ($found as $one) {
-            $mark = self::mark($one['mark'] ?? $one['url'] ?? $one['name']);
+            $mark = self::mark($one['mark'] ?? $one['url'] ?? $one['name'], $one['part'] ?? '');
             $rows[$mark] = $rows[$mark] ?? [
                 'source_id' => $source->id,
                 'kind' => $source->kind,
@@ -250,6 +256,7 @@ final class Agent
     {
         $until = microtime(true) + $seconds;
         $did = ['looked' => 0, 'done' => 0];
+        AppFinder::forget();
         while (microtime(true) < $until) {
             $source = DB::table('v2_agent_source')->where('enabled', 1)->where('next_at', '<=', time())->orderBy('next_at')->orderBy('id')->first();
             if (!$source) break;
@@ -263,7 +270,35 @@ final class Agent
             $did['done']++;
         }
         self::report();
+        if (self::untidy()) self::tidy();
         return $did;
+    }
+
+    /** Whether the next run would have anything to do; asked every minute, and noted: it shows that somebody asks. */
+    public static function due(): bool
+    {
+        if (!self::ready()) return false;
+        self::keep('last_run', time());
+        return DB::table('v2_agent_source')->where('enabled', 1)->where('next_at', '<=', time())->exists()
+            || self::next() !== null || self::untold()->isNotEmpty() || self::untidy();
+    }
+
+    private static function untidy(): bool
+    {
+        return (int)self::setting('tidied_at') < time() - 86400;
+    }
+
+    /** Once a day: files nobody uses, halves of files nobody went on with, addresses of a server that is gone. */
+    private static function tidy(): void
+    {
+        self::keep('tidied_at', time());
+        foreach (glob(MusicFiles::incoming() . '/agent-*') ?: [] as $left) if (@filemtime($left) < time() - 3 * 86400) @unlink($left);
+        try {
+            StoreFiles::follow();
+            StoreFiles::clean(AppAgent::waiting());
+        } catch (Throwable $e) {
+            self::why($e);
+        }
     }
 
     private static function look(object $source): void
@@ -293,14 +328,16 @@ final class Agent
     private static function next(): ?object
     {
         $sources = DB::table('v2_agent_source')->where('enabled', 1)->get(['id', 'per_day'])->keyBy('id');
-        if ($sources->isEmpty()) return null;
+        // Apps the store has first: they are few, and a newer version of one is no new app.
+        $followed = DB::table('v2_agent_item')->where('kind', self::APPS)->whereIn('state', self::FOLLOWED)->whereIn('source_id', $sources->keys())
+            ->where('next_at', '>', 0)->where('next_at', '<=', time())->orderBy('next_at')->orderBy('id')->first();
+        if ($followed) return $followed;
         $today = MusicUsage::dayEnds() - 86400;
         $done = DB::table('v2_agent_item')->whereIn('source_id', $sources->keys())->where('done_at', '>=', $today)
             ->whereIn('state', [self::WAITS, self::ADDED, self::REFUSED])->groupBy('source_id')->selectRaw('source_id, count(*) as n')->pluck('n', 'source_id');
         $open = $sources->filter(fn ($s) => !$s->per_day || ($done[$s->id] ?? 0) < $s->per_day)->keys();
-        // What an admin asked for by hand has no daily share.
-        return DB::table('v2_agent_item')->whereIn('source_id', $sources->keys())
-            ->whereIn('state', [self::FRESH, self::MISSING])->where('next_at', '<=', time())
+        // What an admin asked for by hand has no daily share, nor does its source have to be on.
+        return DB::table('v2_agent_item')->whereIn('state', [self::FRESH, self::MISSING])->where('next_at', '<=', time())
             ->where(fn ($query) => $query->whereIn('source_id', $open)->orWhere('next_at', 1))
             ->orderByDesc(DB::raw('next_at = 1'))->orderBy('tries')->orderBy('id')->first();
     }
@@ -308,6 +345,8 @@ final class Agent
     private static function take(object $item): void
     {
         $source = DB::table('v2_agent_source')->find($item->source_id);
+        $followed = $item->kind === self::APPS && in_array($item->state, self::FOLLOWED, true);
+        $item->asked = (int)$item->next_at === 1;
         // Counted before the work: a file that kills the process is not tried for ever.
         self::change($item, ['tries' => $item->tries + 1, 'next_at' => time() + (self::AGAIN[$item->tries] ?? 86400)]);
         try {
@@ -315,6 +354,11 @@ final class Agent
         } catch (Throwable $e) {
             $passing = $e instanceof WebTrouble ? $e->passing : !($e instanceof HttpException && $e->getStatusCode() < 500);
             $give = !$passing || $item->tries > count(self::AGAIN);
+            if ($followed) {
+                // The store goes on with the version it has, and the next look at the source asks again.
+                self::change($item, ($give ? ['next_at' => 0] : []) + ($item->state === self::ADDED ? ['note' => self::why($e)] : []));
+                return;
+            }
             self::change($item, ['state' => $give ? self::FAILED : self::FRESH, 'note' => self::why($e), 'done_at' => time()]);
         }
     }
@@ -324,6 +368,40 @@ final class Agent
         if ($e instanceof WebTrouble || $e instanceof HttpException) return $e->getMessage();
         Log::warning('agent: ' . get_class($e) . ' ' . $e->getMessage() . ' at ' . $e->getFile() . ':' . $e->getLine());
         return 'خطای داخلی؛ جزئیات در گزارش سرور است';
+    }
+
+    // ── Wanted names ───────────────────────────────────────────────────────
+
+    /** The sources of this kind whose sites are asked for wanted names. */
+    public static function searchable(string $kind): array
+    {
+        return DB::table('v2_agent_source')->where('kind', $kind)->where('enabled', 1)->whereNotNull('address')->orderBy('id')->get()
+            ->filter(fn ($s) => self::options($kind, self::unpack($s->options))['search'] && WebReader::site($s->address) !== 'github.com')->all();
+    }
+
+    /** Pages of those sites that may be the [wanted] one, the likeliest first. */
+    public static function search(string $kind, string $wanted): array
+    {
+        $pages = [];
+        $trouble = null;
+        $asked = [];
+        foreach (self::searchable($kind) as $source) {
+            $site = WebReader::site($source->address);
+            if (isset($asked[$site])) continue;
+            $asked[$site] = true;
+            $state = self::unpack($source->state);
+            $before = $state;
+            try {
+                $pages = array_merge($pages, SitePages::search($source->address, $wanted, $state));
+            } catch (WebTrouble $e) {
+                $trouble = $e;
+            }
+            if ($state !== $before) DB::table('v2_agent_source')->where('id', $source->id)->update(['state' => json_encode($state, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)]);
+            if (array_filter($pages, fn ($page) => $page['score'] >= 1)) break;
+        }
+        if (!$pages && $trouble) throw $trouble;
+        usort($pages, fn ($a, $b) => $b['score'] <=> $a['score']);
+        return $pages;
     }
 
     // ── What an admin decides ──────────────────────────────────────────────
@@ -340,7 +418,7 @@ final class Agent
         $count = 0;
         foreach (self::chosen($ids, [self::WAITS, self::OFFERED]) as $item) {
             if ($item->state === self::OFFERED) {
-                self::change($item, ['state' => self::FRESH, 'tries' => 0, 'next_at' => 1, 'data' => ['wanted' => true] + self::unpack($item->data)]);
+                self::change($item, ['state' => self::FRESH, 'tries' => 0, 'next_at' => 1, 'data' => ['chosen' => true] + self::unpack($item->data)]);
             } else {
                 self::worker($item->kind)::publish($item, $options);
                 self::change($item, ['state' => self::ADDED]);
@@ -364,6 +442,7 @@ final class Agent
         $items = self::chosen($ids, [self::FAILED, self::MISSING, self::REFUSED, self::OLD, self::SAME, self::FRESH]);
         foreach ($items as $item) {
             $data = self::unpack($item->data);
+            unset($data['refused']);
             if ($item->state === self::SAME) $data['anyway'] = true;
             self::change($item, ['state' => self::FRESH, 'tries' => 0, 'next_at' => 1, 'note' => null, 'data' => $data]);
         }
@@ -426,28 +505,35 @@ final class Agent
 
     // ── Telling the admins ─────────────────────────────────────────────────
 
+    /** What came in since the last message, once it is time for the next one. */
+    private static function untold(): Collection
+    {
+        $since = (int)self::setting('told_at');
+        if (self::setting('notify') !== '1' || $since > time() - self::QUIET) return collect();
+        return DB::table('v2_agent_item')->where('done_at', '>', $since)->whereIn('state', [self::ADDED, self::WAITS])->orderBy('id')->get();
+    }
+
     /** One message for all that came in since the last one, at most every hour. */
     private static function report(): void
     {
-        self::keep('last_run', time());
-        if (self::setting('notify') !== '1') return;
-        $since = (int)self::setting('told_at');
-        if ($since > time() - self::QUIET) return;
-        $items = DB::table('v2_agent_item')->where('done_at', '>', $since)->whereIn('state', [self::ADDED, self::WAITS])->orderBy('id')->get();
+        $items = self::untold();
         if ($items->isEmpty()) return;
+        $since = (int)self::setting('told_at');
         $lines = [];
         foreach ([self::MUSIC => '🎵 ایجنت موزیک', self::APPS => '📦 ایجنت برنامه‌ها'] as $kind => $title) {
-            foreach ([self::ADDED => 'اضافه شد', self::WAITS => 'منتظر تأیید شماست'] as $state => $what) {
-                $some = $items->where('kind', $kind)->where('state', $state);
-                if ($some->isEmpty()) continue;
-                if (!in_array($title, $lines, true)) $lines[] = $title;
-                $names = $some->take(5)->pluck('name')->implode('، ');
-                $lines[] = $some->count() . ' مورد ' . $what . ': ' . $names . ($some->count() > 5 ? ' و …' : '');
+            $groups = $items->where('kind', $kind)->groupBy(function ($item) use ($since) {
+                if ($item->state === self::WAITS) return 'منتظر تأیید شماست';
+                return (self::unpack($item->data)['updated'] ?? 0) > $since ? 'به‌روز شد' : 'اضافه شد';
+            });
+            if ($groups->isNotEmpty()) $lines[] = $title;
+            foreach ($groups as $what => $some) {
+                $lines[] = $some->count() . ' مورد ' . $what . ': ' . $some->take(5)->pluck('name')->implode('، ') . ($some->count() > 5 ? ' و …' : '');
             }
         }
         self::keep('told_at', time());
         try {
-            (new TelegramService())->sendMessageWithAdmin(implode("\n", $lines));
+            // Names come from strangers; these signs would be read as formatting.
+            (new TelegramService())->sendMessageWithAdmin(str_replace(['*', '`', '[', ']'], ['', '', '(', ')'], implode("\n", $lines)));
         } catch (Throwable $e) {
             Log::warning('agent: no Telegram message: ' . $e->getMessage());
         }
@@ -459,6 +545,7 @@ final class Agent
         $address = trim((string)($input['address'] ?? ''));
         if ($address === '') abort(422, 'نشانی را وارد کنید');
         if (!preg_match('#^https?://#i', $address)) $address = "https://$address";
+        AppFinder::forget();
         try {
             return self::worker(($input['kind'] ?? '') === self::APPS ? self::APPS : self::MUSIC)::test($address, $input);
         } catch (WebTrouble $e) {

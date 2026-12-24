@@ -140,10 +140,10 @@ final class WebReader
         foreach ([$path, "$path.part", "$path.about"] as $file) if (is_file($file)) @unlink($file);
     }
 
-    /** What is at [url], from the headers alone. */
-    public static function about(string $url, bool $robots = true): array
+    /** What is at [url], from the headers alone, asked as a link on the page [from] would. */
+    public static function about(string $url, bool $robots = true, ?string $from = null): array
     {
-        return self::get($url, ['Accept: */*'], fn () => false, 20, $robots, false);
+        return self::get($url, array_merge(['Accept: */*'], $from === null ? [] : ['Referer: ' . self::encoded($from)]), fn () => false, 20, $robots, false);
     }
 
     /** [link] as found on the page [base], whole; null when it leads to no page or file. */
@@ -278,9 +278,9 @@ final class WebReader
 
     private static function refused(int $status): WebTrouble
     {
-        if ($status === 404 || $status === 410) return new WebTrouble('این صفحه یا فایل دیگر در سایت نیست');
-        if ($status === 401 || $status === 403 || $status === 451) return new WebTrouble("سایت اجازه نداد ($status)");
-        return new WebTrouble("سایت خطا داد ($status)", $status === 429 || $status >= 500);
+        if ($status === 404 || $status === 410) return new WebTrouble('این صفحه یا فایل دیگر در سایت نیست', false, $status);
+        if ($status === 401 || $status === 403 || $status === 451) return new WebTrouble("سایت اجازه نداد ($status)", false, $status);
+        return new WebTrouble("سایت خطا داد ($status)", $status === 429 || $status >= 500, $status);
     }
 
     /** The file name in a Content-Disposition header. */

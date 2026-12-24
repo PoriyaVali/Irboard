@@ -130,11 +130,11 @@ final class MusicAgent
         $data = Agent::unpack($item->data);
         $wanted = $data['wanted'] ?? null;
         if ($item->url === null) {
-            $page = self::search((string)$wanted);
+            $page = Agent::search(Agent::MUSIC, (string)$wanted)[0] ?? null;
             if (!$page) {
                 $given = $item->tries >= self::PATIENCE;
                 Agent::change($item, ['state' => $given ? Agent::FAILED : Agent::MISSING, 'next_at' => time() + 86400,
-                    'note' => self::searchable() ? 'در سایت‌های معرفی‌شده پیدا نشد' . ($given ? '' : '؛ هر روز دوباره جست‌وجو می‌شود') : 'برای پیدا کردن آهنگ با نام، یک سایت هم معرفی کنید']);
+                    'note' => Agent::searchable(Agent::MUSIC) ? 'در سایت‌های معرفی‌شده پیدا نشد' . ($given ? '' : '؛ هر روز دوباره جست‌وجو می‌شود') : 'برای پیدا کردن آهنگ با نام، یک سایت هم معرفی کنید']);
                 return;
             }
             // Kept, so that a broken download does not search again.
@@ -317,39 +317,6 @@ final class MusicAgent
             }
         }
         return SongPlaces::choose($sections, array_merge($data['words'] ?? [], array_filter([$tags['genre'], $about])), $singers, $songs);
-    }
-
-    // ── Wanted names ───────────────────────────────────────────────────────
-
-    private static function searchable(): array
-    {
-        return DB::table('v2_agent_source')->where('kind', Agent::MUSIC)->where('enabled', 1)->whereNotNull('address')->orderBy('id')->get()
-            ->filter(fn ($s) => Agent::options(Agent::MUSIC, Agent::unpack($s->options))['search'])->all();
-    }
-
-    private static function search(string $wanted): ?array
-    {
-        $best = null;
-        $trouble = null;
-        $asked = [];
-        foreach (self::searchable() as $source) {
-            $site = WebReader::site($source->address);
-            if (isset($asked[$site])) continue;
-            $asked[$site] = true;
-            $state = Agent::unpack($source->state);
-            $before = $state;
-            try {
-                foreach (SongFinder::search($source->address, $wanted, $state) as $page) {
-                    if (!$best || $page['score'] > $best['score']) $best = $page;
-                }
-            } catch (WebTrouble $e) {
-                $trouble = $e;
-            }
-            if ($state !== $before) DB::table('v2_agent_source')->where('id', $source->id)->update(['state' => json_encode($state, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)]);
-            if ($best && $best['score'] >= 1) break;
-        }
-        if (!$best && $trouble) throw $trouble;
-        return $best;
     }
 
     // ── What Agent asks of a worker ────────────────────────────────────────

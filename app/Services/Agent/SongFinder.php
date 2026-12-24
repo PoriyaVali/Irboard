@@ -21,9 +21,6 @@ final class SongFinder
     /** Pages opened to learn which links lead to songs. */
     private const PROBES = 4;
 
-    /** Parts of addresses that lead to anything but a song. */
-    private const ELSEWHERE = '#/(?:tag|tags|category|categories|cat|author|page|login|register|signup|wp-login\.php|wp-admin|wp-content|wp-json|contact|contact-us|about|about-us|privacy|dmca|rules|terms|feed|comments?|cart|account|ads|advertis\w*|search|archive|archives)(?:/|$|\?)#i';
-
     /**
      * What the address offers now, newest first.
      *
@@ -183,26 +180,11 @@ final class SongFinder
      */
     private static function songLinks(WebPage $page, ?string $shape): ?array
     {
-        $site = WebReader::site($page->url);
-        $groups = [];
-        foreach ($page->links() as $link) {
-            if (WebReader::site($link['url']) !== $site || $link['url'] === $page->url || preg_match(self::ELSEWHERE, $link['url'])) continue;
-            if (preg_match('/\b(?:tag|category|nofollow author|prev|next)\b/', $link['rel'])) continue;
-            $groups[self::shape($link['url'])][] = $link;
-        }
-        $groups = self::merged($groups);
+        $groups = SitePages::groups($page);
         $songs = fn (array $links) => array_slice(array_map(fn ($l) => self::song($l['url'], $l['text']), array_values(array_filter($links, fn ($l) => $l['text'] !== '' || $l['picture']))), 0, self::MOST);
         if ($shape !== null && isset($groups[$shape])) return ['songs' => $songs($groups[$shape]), 'shape' => $shape];
 
-        $likely = [];
-        foreach ($groups as $key => $links) {
-            $body = array_filter($links, fn ($l) => !$l['frame']);
-            $links = $body ?: $links;
-            $telling = count(array_filter($links, fn ($l) => $l['picture'] || count(SongNames::words($l['text'], false)) >= 2));
-            if ($telling) $likely[$key] = $telling * ($body ? 3 : 1) * (preg_match('/آهنگ|موزیک|song|music|mp3|track/iu', implode(' ', array_column($links, 'text')) . $key) ? 2 : 1);
-        }
-        arsort($likely);
-        foreach (array_slice(array_keys($likely), 0, self::PROBES) as $key) {
+        foreach (array_slice(SitePages::likely($groups, '/آهنگ|موزیک|song|music|mp3|track/iu'), 0, self::PROBES) as $key) {
             $first = array_values(array_filter($groups[$key], fn ($l) => !$l['frame'])) ?: $groups[$key];
             try {
                 $inside = WebReader::page($first[0]['url']);
@@ -212,90 +194,5 @@ final class SongFinder
             }
         }
         return null;
-    }
-
-    /** An address with the parts that differ from page to page left out. */
-    public static function shape(string $url): string
-    {
-        $parts = array_map(function ($part) {
-            if (ctype_digit($part)) return '{n}';
-            $ending = preg_match('/\.(?:html?|php|aspx?)$/i', $part, $m) ? $m[0] : '';
-            $part = substr($part, 0, strlen($part) - strlen($ending));
-            return (preg_match('/[-%_\d]|[^\x00-\x7F]/', $part) || strlen($part) > 15 ? '{s}' : $part) . $ending;
-        }, array_values(array_filter(explode('/', (string)parse_url($url, PHP_URL_PATH)), fn ($p) => $p !== '')));
-        parse_str((string)parse_url($url, PHP_URL_QUERY), $query);
-        return '/' . implode('/', $parts) . ($query ? '?' . implode('&', array_keys($query)) : '');
-    }
-
-    /** One-word names ("/song/entekhab") have a shape of their own until several stand side by side. */
-    private static function merged(array $groups): array
-    {
-        $beside = [];
-        foreach ($groups as $shape => $links) {
-            if (count($links) === 1 && preg_match('#^(.*/)[^/{}?]+$#', $shape, $m)) $beside[$m[1]][] = $shape;
-        }
-        foreach ($beside as $before => $shapes) {
-            if (count($shapes) < 3) continue;
-            foreach ($shapes as $shape) {
-                $groups[$before . '{s}'] = array_merge($groups[$before . '{s}'] ?? [], $groups[$shape]);
-                unset($groups[$shape]);
-            }
-        }
-        return $groups;
-    }
-
-    // ── Searching a site ───────────────────────────────────────────────────
-
-    /**
-     * Pages of the site at [address] that may be the song called [wanted],
-     * the likeliest first.
-     *
-     * @return array<int, array{url: string, name: string, score: float}>
-     */
-    public static function search(string $address, string $wanted, array &$state): array
-    {
-        $parts = parse_url($address);
-        $root = $parts['scheme'] . '://' . $parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : '');
-        $query = rawurlencode(implode(' ', SongNames::words($wanted)) ?: $wanted);
-        $ways = [
-            // WordPress, which most song sites are, answers a search as a feed.
-            'feed' => fn () => array_map(fn ($e) => [$e['url'], $e['title']], WebReader::page("$root/?s=$query&feed=rss2")->entries()),
-            'json' => function () use ($root, $query) {
-                $found = json_decode(WebReader::page("$root/wp-json/wp/v2/search?per_page=20&subtype=post&search=$query")->body, true);
-                return array_map(fn ($e) => [(string)($e['url'] ?? ''), (string)($e['title'] ?? '')], array_filter(is_array($found) ? $found : [], 'is_array'));
-            },
-            'form' => function () use ($root, $query, &$state) {
-                $form = $state['form'] ?? WebReader::page("$root/")->searchForm();
-                if (!$form) return [];
-                $state['form'] = $form;
-                [$url, $field, $others] = $form;
-                $all = http_build_query($others, '', '&', PHP_QUERY_RFC3986);
-                $page = WebReader::page(explode('?', $url)[0] . "?$field=$query" . ($all === '' ? '' : "&$all"));
-                return array_map(fn ($l) => [$l['url'], $l['text']], array_filter($page->links(), fn ($l) => !$l['frame'] && WebReader::site($l['url']) === WebReader::site($root)));
-            },
-        ];
-        $last = null;
-        foreach (array_unique(array_merge(isset($state['search']) ? [$state['search']] : [], array_keys($ways))) as $way) {
-            if (!isset($ways[$way])) continue;
-            try {
-                $found = $ways[$way]();
-            } catch (WebTrouble $e) {
-                $last = $e;
-                continue;
-            }
-            if (!$found) continue;
-            $state['search'] = $way;
-            $good = [];
-            foreach ($found as [$url, $title]) {
-                if ($url === '' || preg_match(self::ELSEWHERE, $url)) continue;
-                $title = WebPage::line($title);
-                $score = SongNames::answers($wanted, $title . ' ' . strtr(rawurldecode((string)parse_url($url, PHP_URL_PATH)), '-_/', '   '));
-                if ($score >= 0.6 && !isset($good[$url])) $good[$url] = ['url' => $url, 'name' => $title, 'score' => $score];
-            }
-            usort($good, fn ($a, $b) => $b['score'] <=> $a['score']);
-            if ($good) return array_slice($good, 0, 5);
-        }
-        if ($last && $last->passing) throw $last;
-        return [];
     }
 }

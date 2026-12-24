@@ -32,8 +32,10 @@ final class AppPackage
      *
      * `signer` is the SHA-256 of the certificate for an APK, and for a program
      * the name in its signature, which nobody here checks: only Windows can.
+     * `runs` names the processors it is for, in Android's words; empty when
+     * any will do.
      *
-     * @return array{type: string, id: ?string, name: ?string, version: ?string, build: int, signer: ?string, icon: ?string, needs: int}|null
+     * @return array{type: string, id: ?string, name: ?string, version: ?string, build: int, signer: ?string, icon: ?string, needs: int, runs: string[]}|null
      */
     public static function read(string $path): ?array
     {
@@ -49,7 +51,7 @@ final class AppPackage
         }
         // Windows Installer: a compound file, whose tables are not read here.
         if ($start === "\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1") {
-            return ['type' => 'msi', 'id' => null, 'name' => null, 'version' => null, 'build' => 0, 'signer' => null, 'icon' => null, 'needs' => 0];
+            return ['type' => 'msi', 'id' => null, 'name' => null, 'version' => null, 'build' => 0, 'signer' => null, 'icon' => null, 'needs' => 0, 'runs' => []];
         }
         return null;
     }
@@ -90,10 +92,21 @@ final class AppPackage
                 'signer' => self::certificate($path, $zip),
                 'icon' => self::icon($zip, $table[$app[self::ICON][1] ?? 0] ?? []),
                 'needs' => (int)($tags['uses-sdk'][self::MIN_SDK][1] ?? 0),
+                'runs' => self::processors($zip),
             ];
         } finally {
             $zip->close();
         }
+    }
+
+    /** The processors an APK has machine code for. */
+    private static function processors(ZipArchive $zip): array
+    {
+        $found = [];
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            if (preg_match('#^lib/([a-z0-9_-]+)/[^/]+\.so$#', (string)$zip->getNameIndex($i), $m)) $found[$m[1]] = true;
+        }
+        return array_keys($found);
     }
 
     private static function entry(ZipArchive $zip, string $name, int $max): ?string
@@ -376,20 +389,29 @@ final class AppPackage
             $start = (string)fread($file, 4096);
             $at = unpack('V', $start, 60)[1];
             if ($at + 200 > strlen($start) || substr($start, $at, 4) !== "PE\0\0") return null;
-            $sections = unpack('v', $start, $at + 6)[1];
             $optional = unpack('v', $start, $at + 20)[1];
             $wide = unpack('v', $start, $at + 24)[1] === 0x20B;
             $directories = $at + 24 + ($wide ? 112 : 96);
+            $resources = unpack('Vat/Vsize', $start, $directories + 2 * 8);
             $signed = unpack('Vat/Vsize', $start, $directories + 4 * 8);
 
-            $words = [];
-            for ($i = 0; $i < $sections; $i++) {
+            // Where each part of the file will be in memory: resources are named by that place.
+            $sections = [];
+            for ($i = 0, $count = min(96, unpack('v', $start, $at + 6)[1]); $i < $count; $i++) {
                 $row = substr($start, $at + 24 + $optional + $i * 40, 40);
-                if (strlen($row) < 40 || strncmp($row, '.rsrc', 5) !== 0) continue;
-                $where = unpack('Vsize/Vat', $row, 16);
-                fseek($file, $where['at']);
-                $words = self::versionWords($file, min($where['size'], 64 * 1048576));
+                if (strlen($row) === 40) $sections[] = unpack('Vwide/Vmemory/Vsize/Vat', $row, 8);
             }
+            $read = function (int $memory, int $size) use ($file, $sections): string {
+                foreach ($sections as $one) {
+                    if ($memory < $one['memory'] || $memory >= $one['memory'] + $one['size']) continue;
+                    fseek($file, $one['at'] + $memory - $one['memory']);
+                    return (string)stream_get_contents($file, max(0, min($size, $one['size'] - ($memory - $one['memory']))));
+                }
+                return '';
+            };
+            $resource = fn (int $type, ?int $id = null) => self::resource($read, $resources['at'], $type, $id);
+
+            $words = self::versionWords($resource(16));
             $signer = null;
             if ($signed['at'] && $signed['size'] > 8 && $signed['size'] < 1048576) {
                 fseek($file, $signed['at'] + 8);
@@ -398,51 +420,106 @@ final class AppPackage
             // "2.4.6.0" and "2, 4, 6, 0" are both how programs write 2.4.6.
             $version = preg_replace('/\s*,\s*/', '.', $words['ProductVersion'] ?? $words['FileVersion'] ?? '');
             $version = preg_match('/^\d+(?:\.\d+)*/', $version, $m) ? preg_replace('/^(\d+\.\d+(?:\.[1-9]\d*)?)(?:\.0)+$/', '$1', $m[0]) : null;
+            $name = $words['ProductName'] ?? $words['FileDescription'] ?? null;
             return [
                 'type' => 'exe',
                 'id' => $words['ProductName'] ?? null,
-                'name' => $words['ProductName'] ?? $words['FileDescription'] ?? null,
+                // The installer of a program is called after it.
+                'name' => $name === null ? null : (preg_replace('/\s*(?:\(?(?:x64|x86|64-bit|32-bit)\)?\s*)?(?:setup|installer)$/i', '', $name) ?: $name),
                 'version' => $version === '0.0' || $version === '0' ? null : $version,
                 'build' => 0,
                 'signer' => $signer,
-                'icon' => null,
+                'icon' => self::programIcon($resource),
                 'needs' => 0,
+                'runs' => array_values(array_filter([[0x8664 => 'x64', 0x14C => 'x86', 0xAA64 => 'arm64'][unpack('v', $start, $at + 4)[1]] ?? null])),
             ];
         } finally {
             fclose($file);
         }
     }
 
-    /** The texts of the version block in the resources that begin at the file's position. */
-    private static function versionWords($file, int $size): array
+    /**
+     * The first resource of [type], or the one with number [id]. They hang on
+     * a tree of three levels: type, number, language.
+     */
+    private static function resource(callable $read, int $root, int $type, ?int $id): string
+    {
+        if (!$root) return '';
+        $at = 0;
+        foreach ([$type, $id, null] as $wanted) {
+            $head = $read($root + $at, 16);
+            if (strlen($head) < 16) return '';
+            $count = unpack('vnamed/vnumbered', $head, 12);
+            $next = null;
+            foreach (str_split($read($root + $at + 16, 8 * min(4096, $count['named'] + $count['numbered'])), 8) as $row) {
+                if (strlen($row) < 8) break;
+                $one = unpack('Vid/Vat', $row);
+                if ($wanted !== null && $one['id'] !== $wanted) continue;
+                $next = $one['at'];
+                break;
+            }
+            if ($next === null) return '';
+            $at = $next & 0x7FFFFFFF;
+            if (!($next & 0x80000000)) break; // no level for languages
+        }
+        $data = $read($root + $at, 16);
+        if (strlen($data) < 16) return '';
+        $about = unpack('Vmemory/Vsize', $data);
+        return $about['size'] > 8 * 1048576 ? '' : $read($about['memory'], $about['size']);
+    }
+
+    /** The texts of a version block. */
+    private static function versionWords(string $block): array
     {
         $wide = fn (string $text) => implode("\0", str_split($text)) . "\0";
-        $mark = $wide('StringFileInfo');
-        $kept = '';
-        while ($size > 0 && ($bytes = (string)fread($file, min($size, 1048576))) !== '') {
-            $size -= strlen($bytes);
-            $kept .= $bytes;
-            $at = strpos($kept, $mark);
-            if ($at === false) {
-                $kept = substr($kept, -64);
-                continue;
-            }
-            if (strlen($kept) - $at < 16384 && $size > 0) $kept .= (string)fread($file, 16384);
-            $block = substr($kept, $at, 16384);
-            $found = [];
-            foreach (['ProductName', 'ProductVersion', 'FileDescription', 'FileVersion'] as $key) {
-                $here = strpos($block, $wide($key) . "\0\0");
-                if ($here === false) continue;
-                $rest = substr($block, $here + 2 * strlen($key) + 2, 512);
-                $rest = preg_replace('/^(?:\0\0)+/', '', $rest);
-                $stop = 0;
-                while ($stop + 1 < strlen($rest) && substr($rest, $stop, 2) !== "\0\0") $stop += 2;
-                $text = WebPage::line(@mb_convert_encoding(substr($rest, 0, $stop), 'UTF-8', 'UTF-16LE'));
-                if ($text !== '') $found[$key] = mb_substr($text, 0, 80);
-            }
-            return $found;
+        $found = [];
+        foreach (['ProductName', 'ProductVersion', 'FileDescription', 'FileVersion'] as $key) {
+            $here = strpos($block, $wide($key) . "\0\0");
+            if ($here === false) continue;
+            $rest = substr($block, $here + 2 * strlen($key) + 2, 512);
+            $rest = preg_replace('/^(?:\0\0)+/', '', $rest);
+            $stop = 0;
+            while ($stop + 1 < strlen($rest) && substr($rest, $stop, 2) !== "\0\0") $stop += 2;
+            $text = WebPage::line(@mb_convert_encoding(substr($rest, 0, $stop), 'UTF-8', 'UTF-16LE'));
+            if ($text !== '') $found[$key] = mb_substr($text, 0, 80);
         }
-        return [];
+        return $found;
+    }
+
+    /** The finest of the pictures Windows shows for the program, as a PNG. */
+    private static function programIcon(callable $resource): ?string
+    {
+        $group = $resource(14);
+        $best = null;
+        for ($at = 6; $at + 14 <= strlen($group); $at += 14) {
+            $one = unpack('Cwidth/Cheight/Ccolors/Czero/vplanes/vbits/Vsize/vid', $group, $at);
+            $one['width'] = $one['width'] ?: 256;
+            if (!$best || [$one['width'], $one['bits']] > [$best['width'], $best['bits']]) $best = $one;
+        }
+        $picture = $best ? $resource(3, $best['id']) : '';
+        if (strncmp($picture, "\x89PNG", 4) === 0) return $picture;
+        // Older ones are a bitmap without the head of a file, from the last line to the first.
+        if (strlen($picture) < 40) return null;
+        $about = unpack('Vhead/Vwidth/Vheight/vplanes/vbits/Vpacked', $picture);
+        [$width, $height] = [$about['width'], intdiv($about['height'], 2)];
+        if ($about['bits'] !== 32 || $about['packed'] !== 0 || $width < 32 || $width > 256 || $height !== $width || strlen($picture) < $about['head'] + 4 * $width * $height) return null;
+        $image = imagecreatetruecolor($width, $height);
+        imagealphablending($image, false);
+        imagesavealpha($image, true);
+        $points = unpack('V*', substr($picture, $about['head'], 4 * $width * $height));
+        // Some have no transparency at all, and say so with nothing but zeros.
+        $solid = !array_filter($points, fn ($point) => $point >> 24);
+        $i = 1;
+        for ($y = $height - 1; $y >= 0; $y--) {
+            for ($x = 0; $x < $width; $x++, $i++) {
+                $alpha = $solid ? 0 : 127 - ($points[$i] >> 25);
+                imagesetpixel($image, $x, $y, ($alpha << 24) | ($points[$i] & 0xFFFFFF));
+            }
+        }
+        ob_start();
+        imagepng($image);
+        imagedestroy($image);
+        return (string)ob_get_clean() ?: null;
     }
 
     private static function signerName(string $signature): ?string

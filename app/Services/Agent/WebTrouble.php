@@ -10,9 +10,13 @@ final class WebTrouble extends RuntimeException
     /** Whether the same address may well answer later. */
     public bool $passing;
 
-    public function __construct(string $why, bool $passing = false)
+    /** What the site answered, 0 when that was not the trouble. */
+    public int $status;
+
+    public function __construct(string $why, bool $passing = false, int $status = 0)
     {
         parent::__construct($why);
         $this->passing = $passing;
+        $this->status = $status;
     }
 }

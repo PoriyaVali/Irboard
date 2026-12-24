@@ -52,8 +52,10 @@ final class SongNames
         $text = preg_replace('/^(?:متن (?:و )?|پخش (?:آنلاین )?(?:و )?|معرفی )?(?:دانلود|download)(?: (?:و|and) (?:پخش|play)(?: آنلاین)?)?(?: فول ?آلبوم)?\s+/iu', '', $text) ?? $text;
         $remix = false;
         $text = preg_replace('/^(?:ریمیکس|remix)\s+(?:' . self::SONG . '\s+)?/iu', '', $text, 1, $remix) ?? $text;
-        $text = preg_replace('/^' . self::SONG . '(?:\s+(?:' . self::PRAISE . '|و)(?=\s))*\s+(?:(?:از|by)\s+(?=.+\s(?:به نام|بنام|به اسم|با نام|called|named|titled)\s))?/iu', '', $text) ?? $text;
+        $text = preg_replace('/^' . self::SONG . '(?:\s+(?:' . self::PRAISE . '|و)(?=\s))*\s+/iu', '', $text) ?? $text;
         $text = preg_replace('/^(?:' . self::PRAISE . '\s+)+' . self::SONG . '\s+/iu', '', $text) ?? $text;
+        // "(the song) of Sara called Delbar"
+        $text = preg_replace('/^(?:از|by)\s+(?=.+\s(?:به نام|بنام|به اسم|با نام|called|named|titled)\s)/iu', '', $text) ?? $text;
         $offered = $text !== $before;
         $text = AudioTags::bare($text, ':،,."\'');
         if ($text === '') return ['title' => null, 'artist' => null, 'sure' => false];

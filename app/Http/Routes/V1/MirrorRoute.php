@@ -27,6 +27,8 @@ class MirrorRoute
             $router->post('/admin-verify', 'V1\\Mirror\\MirrorController@adminVerify');
             // The songs and pictures the relay keeps a copy of (MusicLibrary::files).
             $router->get('/music', 'V1\\Mirror\\MusicController@files');
+            // The same for the installers of store apps (StoreFiles).
+            $router->get('/apps', 'V1\\Mirror\\AppStoreController@files');
         });
     }
 }

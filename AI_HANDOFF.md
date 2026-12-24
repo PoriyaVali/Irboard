@@ -1,5 +1,52 @@
 # AI work log and handoff
 
+## Active handoff - 2026-12-24 - Claude - music page of the app, and agents that fetch songs and apps
+
+Owner asked for an online music player in the app (sections the admin makes,
+online playing without limit, 10 downloads a day per user) and for two agents
+on the server: one that brings new songs from lists and sites the admin names,
+one that does the same for the store's apps. Branch
+`claude/nice-ramanujan-g8xq7n`, on `main` `cbed669`. **Not merged, not
+deployed**: the owner said this is for the release after 2.4.7 and nothing is
+published before they say so. The app and the relay have branches of the same
+name.
+
+What is here
+- Music: `docs/music.md` has the files, the tables and the whole API.
+  `app/Services/Music{Library,Files,Uploads,Usage}.php`, `AudioTags.php`,
+  `V1/{User,Admin,Mirror}/MusicController.php`, `music:clean`, models
+  `MusicSection`, `MusicTrack`.
+- Agents: `docs/agents.md`. `app/Services/Agent/*`, `StoreFiles.php`,
+  `V1/Admin/AgentController.php`, `V1/Mirror/AppStoreController.php`,
+  `agent:run` (scheduled every minute, started only when due).
+- Store: `StoreCatalog` writes its list by renaming a finished file, and
+  everything that changes it takes `StoreCatalog::hold()` first, so an admin
+  and the agent cannot undo each other. An entry may carry `urls` (a build for
+  each processor), which the app has always understood.
+- `database/install.sql` and `update.sql`: seven `v2_music_*` and three
+  `v2_agent_*` tables. Old versions of the app ask for none of this.
+
+Checked here
+- Panel suite: 870 tests in three parts, 0 failures, 214 skipped (they need
+  services this machine has not). The new tests fetch from a real little web
+  server (`tests/fixtures/little-site.php`) with real APK and EXE files made
+  for this, signed with throwaway keys (`tests/fixtures/agent`).
+- MariaDB: a new install and an updated old one end up with the same music and
+  agent tables; `update.sql` twice in a row does no harm.
+- The scheduled event started as root on a copy of the panel with MariaDB and
+  Redis: everything it wrote belonged to the owner of `storage/`, two runs at
+  once did the work once.
+
+Not done, or not checked
+- The page for music and agents in the web admin (both bundles) is still to
+  come; the admin API is complete.
+- `drmobjay` does not fetch store installers yet; until it does they are
+  served by the panel, which is unreachable from Iran without a VPN unless
+  `app_url` is.
+- No agent has read a real site yet. This machine has no free access to the
+  internet; page shapes in the tests are imitations.
+- `public/music` and `public/app-files` are not in the panel's backups.
+
 ## Active handoff - 2026-12-17 - Antigravity - deep audit, bug fixes & performance optimization
 
 Owner asked for a deep review, debugging, bug-fixing, and performance optimization pass
