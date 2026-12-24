@@ -1872,3 +1872,83 @@ ALTER TABLE `v2_stat` MODIFY COLUMN `order_total` bigint(20) NOT NULL;
 ALTER TABLE `v2_stat` MODIFY COLUMN `paid_total` bigint(20) NOT NULL COMMENT '订单合计';
 ALTER TABLE `v2_stat` MODIFY COLUMN `commission_total` bigint(20) NOT NULL COMMENT '佣金合计';
 
+-- Music in the app: sections, songs, the daily download limit, likes and statistics
+-- (app/Services/MusicLibrary.php, docs/music.md).
+CREATE TABLE IF NOT EXISTS `v2_music_section` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `name` varchar(80) NOT NULL,
+  `icon` varchar(32) DEFAULT NULL COMMENT 'one of MusicLibrary::ICONS, shown when there is no picture',
+  `image` varchar(80) DEFAULT NULL COMMENT 'picture under public/music, e.g. c/<name>.jpg',
+  `color` char(7) DEFAULT NULL COMMENT 'main colour of the picture',
+  `show` tinyint(1) NOT NULL DEFAULT '1',
+  `sort` int(11) NOT NULL DEFAULT '0',
+  `created_at` int(11) NOT NULL,
+  `updated_at` int(11) NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_sort` (`sort`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='sections of the app music page';
+
+CREATE TABLE IF NOT EXISTS `v2_music_track` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `title` varchar(160) NOT NULL,
+  `artist` varchar(160) DEFAULT NULL,
+  `album` varchar(160) DEFAULT NULL,
+  `hash` char(64) NOT NULL COMMENT 'sha256 of the audio file, which is public/music/t/<hash>.<format>',
+  `format` varchar(8) NOT NULL COMMENT 'mp3 or m4a',
+  `size` int(11) NOT NULL COMMENT 'bytes',
+  `duration` int(11) NOT NULL DEFAULT '0' COMMENT 'milliseconds',
+  `bitrate` int(11) NOT NULL DEFAULT '0' COMMENT 'kbit/s, on average',
+  `cover` varchar(80) DEFAULT NULL COMMENT 'picture under public/music, e.g. c/<name>.jpg',
+  `color` char(7) DEFAULT NULL COMMENT 'main colour of the cover',
+  `lyrics` mediumtext DEFAULT NULL COMMENT 'plain text, or LRC with a time on each line',
+  `show` tinyint(1) NOT NULL DEFAULT '1',
+  `plays` int(11) NOT NULL DEFAULT '0',
+  `downloads` int(11) NOT NULL DEFAULT '0',
+  `created_at` int(11) NOT NULL,
+  `updated_at` int(11) NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `hash` (`hash`),
+  KEY `idx_show` (`show`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='songs of the app music page';
+
+CREATE TABLE IF NOT EXISTS `v2_music_section_track` (
+  `section_id` int(11) NOT NULL,
+  `track_id` int(11) NOT NULL,
+  `sort` int(11) NOT NULL DEFAULT '0',
+  PRIMARY KEY (`section_id`,`track_id`),
+  KEY `idx_track` (`track_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='which songs a music section holds, and in what order';
+
+CREATE TABLE IF NOT EXISTS `v2_music_download` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `user_id` int(11) NOT NULL,
+  `track_id` int(11) NOT NULL,
+  `day` int(11) NOT NULL COMMENT 'Tehran day, yyyymmdd',
+  `created_at` int(11) NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `user_day_track` (`user_id`,`day`,`track_id`),
+  KEY `idx_day` (`day`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='song downloads per account and day, for the daily limit';
+
+CREATE TABLE IF NOT EXISTS `v2_music_like` (
+  `user_id` int(11) NOT NULL,
+  `track_id` int(11) NOT NULL,
+  `created_at` int(11) NOT NULL,
+  PRIMARY KEY (`user_id`,`track_id`),
+  KEY `idx_track` (`track_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='songs an account likes';
+
+CREATE TABLE IF NOT EXISTS `v2_music_day` (
+  `track_id` int(11) NOT NULL,
+  `day` int(11) NOT NULL COMMENT 'Tehran day, yyyymmdd',
+  `plays` int(11) NOT NULL DEFAULT '0',
+  `downloads` int(11) NOT NULL DEFAULT '0',
+  PRIMARY KEY (`track_id`,`day`),
+  KEY `idx_day` (`day`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='plays and downloads of a song per day';
+
+CREATE TABLE IF NOT EXISTS `v2_music_setting` (
+  `name` varchar(32) NOT NULL,
+  `value` text DEFAULT NULL,
+  PRIMARY KEY (`name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='settings of the music page (MusicLibrary::DEFAULTS)';

@@ -68,6 +68,9 @@ class Kernel extends ConsoleKernel
         // feed once went a day unnoticed. Sends only on a change of state (and
         // every six hours while it lasts), so running often costs nothing.
         $schedule->command('exchange:watch')->everyFifteenMinutes()->withoutOverlapping();
+
+        // Uploads nobody finished, files no song uses, old day counts.
+        $schedule->command('music:clean')->dailyAt('04:20')->withoutOverlapping();
     }
 
     protected function commands()

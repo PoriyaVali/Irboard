@@ -74,3 +74,8 @@ graphify-out/
 
 # Python bytecode: the server-config agent imports scripts/node_ports.py
 __pycache__/
+
+# Songs and pictures of the app's music page, uploaded by the admin
+# (app/Services/MusicFiles.php). Not part of the code, and too large for it.
+/public/music/
+/storage/app/music-uploads/

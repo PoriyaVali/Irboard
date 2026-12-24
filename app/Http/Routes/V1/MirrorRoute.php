@@ -5,7 +5,7 @@ namespace App\Http\Routes\V1;
 use Illuminate\Contracts\Routing\Registrar;
 
 /**
- * The one route the Iranian relay calls.
+ * The routes only the Iranian relay calls.
  *
  * Its own group rather than a line in GuestRoute: the caller is not a guest and
  * not a user, it authenticates with a shared secret nothing else uses, and
@@ -25,6 +25,8 @@ class MirrorRoute
             $router->get('/export', 'V1\\Mirror\\MirrorController@export');
             // The relay's admin sign-in: a verdict on an admin's email and password.
             $router->post('/admin-verify', 'V1\\Mirror\\MirrorController@adminVerify');
+            // The songs and pictures the relay keeps a copy of (MusicLibrary::files).
+            $router->get('/music', 'V1\\Mirror\\MusicController@files');
         });
     }
 }
