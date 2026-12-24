@@ -453,6 +453,7 @@ final class Agent
 
     public static function forAdmin(string $kind): array
     {
+        if ($kind === self::MUSIC) MusicAgent::settle();
         $counts = [];
         foreach (DB::table('v2_agent_item')->where('kind', $kind)->groupBy('source_id', 'state')->selectRaw('source_id, state, count(*) as n')->get() as $row) {
             $counts[$row->source_id][$row->state] = (int)$row->n;
@@ -488,6 +489,7 @@ final class Agent
     /** One page of items: `state` is waiting, done, trouble or all. */
     public static function items(string $kind, array $input): array
     {
+        if ($kind === self::MUSIC) MusicAgent::settle();
         $groups = [
             'waiting' => [self::WAITS, self::OFFERED],
             'done' => [self::ADDED],

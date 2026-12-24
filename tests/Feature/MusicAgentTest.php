@@ -319,6 +319,24 @@ class MusicAgentTest extends TestCase
         $this->assertSame(0, DB::table('v2_agent_item')->count());
     }
 
+    public function testAWaitingSongThatIsShownOrDeletedOnTheMusicPageHasItsAnswer()
+    {
+        foreach (['one' => 'یک', 'two' => 'دو', 'three' => 'سه', 'four' => 'چهار'] as $file => $title) $this->serveFile("/$file.mp3", $this->song($title, 'سارا', 60, $file), 'audio/mpeg');
+        $source = $this->source(['wanted' => implode("\n", array_map(fn ($f) => self::$site . "/$f.mp3", ['one', 'two', 'three', 'four'])), 'per_day' => 0]);
+        Agent::work(60);
+        $this->assertSame(['waiting' => 4], (array)Agent::forAdmin('music')['counts']);
+        $ids = MusicTrack::pluck('id', 'title');
+        MusicLibrary::changeTracks([$ids['یک']], ['show' => true]);
+        MusicLibrary::dropTracks([$ids['دو']]);
+        $this->assertSame(2, Agent::items('music', ['state' => 'waiting'])['total']);
+        $this->assertSame(['یک'], array_column(array_column(Agent::items('music', ['state' => 'done'])['items'], 'track'), 'title'));
+        $this->assertEquals(['added' => 1, 'rejected' => 1, 'waiting' => 2], (array)Agent::forAdmin('music')['counts']);
+        // The source goes: what waits goes along, what was just shown does not.
+        MusicLibrary::changeTracks([$ids['سه']], ['show' => true]);
+        Agent::dropSource((int)$source->id);
+        $this->assertSame(['سه', 'یک'], MusicTrack::orderBy('title')->pluck('title')->all());
+    }
+
     // ── The panel's side ───────────────────────────────────────────────────
 
     public function testTheSchedulerStartsItOnlyWhenThereIsSomethingToDo()

@@ -790,10 +790,13 @@ jobs:
           python3 scripts/patch_admin_subscribe_serve_ips.py --check
           python3 scripts/patch_admin_card_receipt.py --check
           python3 scripts/patch_admin_products.py --check
+          python3 scripts/patch_admin_music.py --check
+          node --check scripts/admin_music.js
           node --check public/assets/admin/umi.js
           node --check public/assets/admin/umi-fa.js
           node --check scripts/admin_tailored_pricing.js
           node --test tests/AdminTailoredPricingBrowserTest.cjs
+          node --test tests/AdminMusicBrowserTest.cjs
           node --check scripts/admin_mihomo_profiles.js
           node --check scripts/admin_mihomo_form.js
           node --test tests/AdminNodePortsTest.cjs

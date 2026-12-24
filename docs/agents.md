@@ -128,6 +128,11 @@ before saying yes.
 `options` for songs: `sections`, `quality`, `old`, `search`; for apps:
 `platforms` (`android`, `windows`), `search`.
 
+In the web admin the agent for songs is a tab of the music page and the one
+for apps a tab of the store page; both are `agent()` in
+`scripts/admin_music.js`. A waiting song that is shown or deleted on the music
+page itself has its answer, too.
+
 ## The copy in Iran
 
 `GET /api/v1/mirror/apps?rev=` works like the list of songs. When `drmobjay`

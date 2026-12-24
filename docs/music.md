@@ -90,6 +90,11 @@ tracks[{id, title, artist, album, file, size, duration, cover, color, lyrics, ad
 An upload that breaks off goes on where it stopped when the same file is
 begun again within three days.
 
+The web admin's page for all of this is `#/music`: `scripts/admin_music.js`,
+put into both bundles by `scripts/patch_admin_music.py`. Edit the first, run
+the second, and change the string in `resources/views/admin.blade.php` that
+makes browsers fetch the bundle anew. Tests: `tests/AdminMusicBrowserTest.cjs`.
+
 ## The copy in Iran
 
 `GET /api/v1/mirror/music?rev=` with the header `X-Mirror-Secret`

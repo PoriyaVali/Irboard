@@ -23,11 +23,16 @@ What is here
   everything that changes it takes `StoreCatalog::hold()` first, so an admin
   and the agent cannot undo each other. An entry may carry `urls` (a build for
   each processor), which the app has always understood.
+- Web admin: page `#/music` (songs with uploads of whole folders, sections,
+  agent, statistics, settings) and a tab "ایجنت برنامه‌ها" on the store page.
+  Source `scripts/admin_music.js`, put into both bundles by
+  `scripts/patch_admin_music.py`; the store page's own patch script got the
+  tab, and a late answer for one tab no longer draws over the next.
 - `database/install.sql` and `update.sql`: seven `v2_music_*` and three
   `v2_agent_*` tables. Old versions of the app ask for none of this.
 
 Checked here
-- Panel suite: 870 tests in three parts, 0 failures, 214 skipped (they need
+- Panel suite: 871 tests in three parts, 0 failures, 214 skipped (they need
   services this machine has not). The new tests fetch from a real little web
   server (`tests/fixtures/little-site.php`) with real APK and EXE files made
   for this, signed with throwaway keys (`tests/fixtures/agent`).
@@ -37,12 +42,16 @@ Checked here
   Redis: everything it wrote belonged to the owner of `storage/`, two runs at
   once did the work once.
 
+- The web admin's page against a real copy of the panel in Chromium (desktop,
+  phone width, dark): uploads, listening, editing, sorting, both agents with
+  `agent:run` in between. `tests/AdminMusicBrowserTest.cjs` (6 tests, also in
+  `ci.yml`) covers it with a made-up panel.
+
 Not done, or not checked
-- The page for music and agents in the web admin (both bundles) is still to
-  come; the admin API is complete.
-- `drmobjay` does not fetch store installers yet; until it does they are
-  served by the panel, which is unreachable from Iran without a VPN unless
-  `app_url` is.
+- Store links lead to the server in Iran only after `drmobjay` (branch of the
+  same name) is deployed with its new `rewrite-fragment.conf`; until then to
+  `app_url`. Both servers were run side by side here with real nginx: copying,
+  the change of the links to Iran and back, and an outdated web server rule.
 - No agent has read a real site yet. This machine has no free access to the
   internet; page shapes in the tests are imitations.
 - `public/music` and `public/app-files` are not in the panel's backups.

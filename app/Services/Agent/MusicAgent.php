@@ -340,6 +340,18 @@ final class MusicAgent
         foreach ($items as $item) WebReader::forget(MusicFiles::incoming() . '/agent-' . $item->id);
     }
 
+    /** A waiting song that an admin has shown, or deleted, on the music page itself has its answer. */
+    public static function settle(): void
+    {
+        $waiting = DB::table('v2_agent_item')->where('kind', Agent::MUSIC)->where('state', Agent::WAITS)->whereNotNull('track_id')->get()->all();
+        if (!$waiting) return;
+        $show = MusicTrack::whereIn('id', array_map(fn ($i) => $i->track_id, $waiting))->pluck('show', 'id')->all();
+        foreach ($waiting as $item) {
+            if (!array_key_exists($item->track_id, $show)) Agent::change($item, ['state' => Agent::REFUSED, 'note' => null]);
+            elseif ($show[$item->track_id]) Agent::change($item, ['state' => Agent::ADDED, 'note' => null]);
+        }
+    }
+
     public static function describe(array $items): array
     {
         $tracks = MusicTrack::whereIn('id', array_filter(array_map(fn ($i) => $i->track_id, $items)))->get()->keyBy('id');
