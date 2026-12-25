@@ -7,10 +7,12 @@ online playing without limit, 10 downloads a day per user) and for two agents
 on the server: one that brings new songs from lists and sites the admin names,
 one that does the same for the store's apps. Branch
 `claude/nice-ramanujan-g8xq7n`, on `main` `cbed669`. **Merged into `main` on
-2026-12-25**: the owner asked for that, to update the server themselves with
-`update.sh`. Whether the server has it is for them to say; nobody else has
-deployed it. The relay (`drmobjay`) and the app have branches of the same name,
-**not merged**: users see the music only with an app that has its page.
+2026-12-25** (`3ae94f2`), and **on the panel's server since the same day**: the
+owner ran `update.sh` there. Seen from outside, without a login: the music's
+address answers 403 (log in) where an unknown one answers 404, and the web
+admin's bundle is the one of `main`, byte for byte. The relay (`drmobjay`) and
+the app have branches of the same name, **not merged**: users see the music
+only with an app that has its page.
 
 What is here
 - Music: `docs/music.md` has the files, the tables and the whole API.
@@ -107,7 +109,8 @@ Not done, or not checked
 - No agent has read a real site yet. This machine has no free access to the
   internet; page shapes in the tests are imitations.
 - `public/music` and `public/app-files` are not in the panel's backups.
-- No server of the owner's has been touched or looked at.
+- On the owner's server only what the first lines say was looked at: no song
+  has been uploaded and no agent has run there that this log knows of.
 - Seen, older, left as it is: `ThemeService::init()` waits in `while (true)` for
   `config("theme.<name>")`, which a running webman never gets to see. The first
   look at a theme without `config/theme/<name>.php` (a new install) hangs until
