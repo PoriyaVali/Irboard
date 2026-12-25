@@ -203,6 +203,32 @@ class AdminRoute
             $router->post('/product/item/drop', 'V1\\Admin\\ProductController@itemDrop');
             $router->get ('/product/deliveries', 'V1\\Admin\\ProductController@deliveries');
             $router->post('/product/deliver', 'V1\\Admin\\ProductController@deliver');
+            // Music (MusicLibrary, MusicUploads)
+            $router->get ('/music/fetch', 'V1\\Admin\\MusicController@fetch');
+            $router->get ('/music/stats', 'V1\\Admin\\MusicController@stats');
+            $router->post('/music/settings', 'V1\\Admin\\MusicController@settings');
+            $router->post('/music/section/save', 'V1\\Admin\\MusicController@sectionSave');
+            $router->post('/music/section/drop', 'V1\\Admin\\MusicController@sectionDrop');
+            $router->post('/music/section/sort', 'V1\\Admin\\MusicController@sectionSort');
+            $router->post('/music/section/tracks', 'V1\\Admin\\MusicController@sectionTracks');
+            $router->post('/music/track/save', 'V1\\Admin\\MusicController@trackSave');
+            $router->post('/music/track/change', 'V1\\Admin\\MusicController@trackChange');
+            $router->post('/music/track/drop', 'V1\\Admin\\MusicController@trackDrop');
+            $router->post('/music/upload/begin', 'V1\\Admin\\MusicController@uploadBegin');
+            $router->post('/music/upload/piece', 'V1\\Admin\\MusicController@uploadPiece');
+            $router->post('/music/upload/finish', 'V1\\Admin\\MusicController@uploadFinish');
+            $router->post('/music/upload/cancel', 'V1\\Admin\\MusicController@uploadCancel');
+            // The agents that fetch songs and apps (Services/Agent)
+            $router->get ('/agent/fetch', 'V1\\Admin\\AgentController@fetch');
+            $router->get ('/agent/items', 'V1\\Admin\\AgentController@items');
+            $router->post('/agent/settings', 'V1\\Admin\\AgentController@settings');
+            $router->post('/agent/source/save', 'V1\\Admin\\AgentController@sourceSave');
+            $router->post('/agent/source/drop', 'V1\\Admin\\AgentController@sourceDrop');
+            $router->post('/agent/source/run', 'V1\\Admin\\AgentController@sourceRun');
+            $router->post('/agent/source/test', 'V1\\Admin\\AgentController@sourceTest');
+            $router->post('/agent/item/accept', 'V1\\Admin\\AgentController@itemAccept');
+            $router->post('/agent/item/refuse', 'V1\\Admin\\AgentController@itemRefuse');
+            $router->post('/agent/item/again', 'V1\\Admin\\AgentController@itemAgain');
             // User
             $router->get ('/user/fetch', 'V1\\Admin\\UserController@fetch');
             $router->post('/user/update', 'V1\\Admin\\UserController@update');

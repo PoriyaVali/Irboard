@@ -1,0 +1,482 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\MusicTrack;
+use App\Services\Agent\Agent;
+use App\Services\MusicFiles;
+use App\Services\MusicLibrary;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
+use Tests\Feature\Concerns\LittleSite;
+use Tests\Feature\Concerns\PanelFixtures;
+use Tests\TestCase;
+
+/**
+ * The music agent against a real little web site: it finds the songs, fetches
+ * them, puts their names in order, knows what the library has, and publishes
+ * nothing an admin has not agreed to.
+ */
+class MusicAgentTest extends TestCase
+{
+    use PanelFixtures;
+    use LittleSite;
+
+    private string $dir;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->setUpPanel();
+        $this->createInstallTables(['v2_music_section', 'v2_music_track', 'v2_music_section_track', 'v2_music_download',
+            'v2_music_like', 'v2_music_day', 'v2_music_setting', 'v2_agent_source', 'v2_agent_item', 'v2_agent_setting', 'v2_log']);
+        DB::statement('CREATE UNIQUE INDEX m_track ON v2_music_track (hash)');
+        DB::statement('CREATE UNIQUE INDEX m_link ON v2_music_section_track (section_id, track_id)');
+        DB::statement('CREATE UNIQUE INDEX m_setting ON v2_music_setting (name)');
+        DB::statement('CREATE UNIQUE INDEX a_mark ON v2_agent_item (source_id, mark)');
+        DB::statement('CREATE UNIQUE INDEX a_setting ON v2_agent_setting (name)');
+        $this->dir = sys_get_temp_dir() . '/agent-' . bin2hex(random_bytes(6));
+        config(['music.dir' => $this->dir . '/public', 'music.incoming' => $this->dir . '/incoming', 'agent.files_dir' => $this->dir . '/app-files']);
+        $this->openSite();
+    }
+
+    protected function tearDown(): void
+    {
+        File::deleteDirectory($this->dir);
+        parent::tearDown();
+    }
+
+    // ── Helpers ────────────────────────────────────────────────────────────
+
+    /** A song file with names in it; [seconds] decides its size and length, [salt] its content. */
+    private function song(?string $title, ?string $artist, int $seconds = 60, string $salt = '', ?string $picture = null): string
+    {
+        $frame = fn ($id, $body) => $id . pack('N', strlen($body)) . "\x00\x00" . $body;
+        $body = ($title === null ? '' : $frame('TIT2', "\x03" . $title)) . ($artist === null ? '' : $frame('TPE1', "\x03" . $artist)) . $frame('TXXX', "\x03salt\x00" . $salt);
+        if ($picture !== null) $body .= $frame('APIC', "\x00image/png\x00\x03\x00" . $picture);
+        $n = strlen($body);
+        return "ID3\x03\x00\x00" . chr(($n >> 21) & 127) . chr(($n >> 14) & 127) . chr(($n >> 7) & 127) . chr($n & 127) . $body
+            . str_repeat("\xFF\xFB\x10\x00" . str_repeat("\x00", 100), (int)ceil($seconds * 38.28));
+    }
+
+    private function png(int $r, int $g, int $b, int $side = 80): string
+    {
+        $image = imagecreatetruecolor($side, $side);
+        imagefill($image, 0, 0, imagecolorallocate($image, $r, $g, $b));
+        ob_start();
+        imagepng($image);
+        return ob_get_clean();
+    }
+
+    /** The page of a song as the usual site has it, with files in two qualities; returns its address. */
+    private function songPage(string $path, string $title, string $file, ?string $bytes = null, array $words = ['پاپ'], ?string $picture = null): string
+    {
+        if ($bytes !== null) {
+            $this->serveFile("/files/$file 128.mp3", $bytes, 'audio/mpeg');
+            $this->serveFile("/files/$file 320.mp3", $bytes . 'better', 'audio/mpeg');
+        }
+        $tags = implode('', array_map(fn ($word) => "<a rel=\"tag\" href=\"/tag/$word\">$word</a>", $words));
+        $head = $picture === null ? '' : "<meta property=\"og:image\" content=\"$picture\">";
+        return $this->serve($path, $this->html($title, "<article><h1>$title</h1><a href=\"/files/" . rawurlencode($file) . '%20320.mp3">دانلود آهنگ با کیفیت 320</a> <a href="/files/' . rawurlencode($file) . "%20128.mp3\">دانلود آهنگ با کیفیت 128</a>$tags</article>", $head));
+    }
+
+    private function feed(array $entries): string
+    {
+        $items = '';
+        foreach ($entries as [$path, $title]) $items .= '<item><title>' . htmlspecialchars($title) . '</title><link>' . self::$site . $path . '</link><category>آهنگ جدید</category><description>متن کوتاه</description></item>';
+        return '<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>سایت موزیک</title>' . $items . '</channel></rss>';
+    }
+
+    private function section(string $name): int
+    {
+        return (int)MusicLibrary::saveSection(['name' => $name])->id;
+    }
+
+    private function source(array $input): object
+    {
+        return DB::table('v2_agent_source')->find(Agent::saveSource(['kind' => 'music'] + $input));
+    }
+
+    /** What the agent knows, in the order it found it: [name, state] or more [fields]. */
+    private function items(string ...$fields): array
+    {
+        $fields = $fields ?: ['name', 'state'];
+        return DB::table('v2_agent_item')->orderBy('id')->get($fields)->map(fn ($row) => array_values((array)$row))->all();
+    }
+
+    /** The songs people see, newest first. */
+    private function heard(): array
+    {
+        return array_column(MusicLibrary::catalogue(MusicLibrary::settings()['rev'])['tracks'], 'title');
+    }
+
+    private function later(int $seconds): void
+    {
+        DB::table('v2_agent_source')->update(['next_at' => DB::raw("next_at - $seconds")]);
+        DB::table('v2_agent_item')->where('next_at', '>', 1)->update(['next_at' => DB::raw("case when next_at - $seconds > 2 then next_at - $seconds else 2 end")]);
+        DB::table('v2_agent_item')->update(['done_at' => DB::raw("done_at - $seconds")]);
+    }
+
+    // ── A site ─────────────────────────────────────────────────────────────
+
+    public function testTheNewestSongsOfASiteWaitForAnAdmin()
+    {
+        $pop = $this->section('پاپ');
+        $this->section('سنتی');
+        $entries = [];
+        foreach (['نسیم' => 'مهراد', 'باران' => 'سارا', 'دریا' => 'کامران'] as $title => $artist) {
+            $path = '/' . rawurlencode("$artist-$title") . '/';
+            $this->songPage($path, "دانلود آهنگ جدید $artist به نام $title با کیفیت 320 + متن", "$artist - $title", $this->song($title, $artist));
+            $entries[] = [$path, "دانلود آهنگ جدید $artist به نام $title"];
+        }
+        $this->serve('/feed/', ['body' => $this->feed($entries), 'type' => 'application/rss+xml']);
+        $address = $this->serve('/', $this->html('سایت موزیک', '<p>خوش آمدید</p>', '<link rel="alternate" type="application/rss+xml" href="/feed/">'));
+
+        $found = Agent::test(['kind' => 'music', 'address' => $address]);
+        $this->assertSame([3, 'feed'], [$found['found'], $found['how']]);
+        $this->assertSame([], $this->items(), 'the check adds nothing');
+
+        $source = $this->source(['address' => $address, 'per_day' => 2]);
+        $this->assertSame(['looked' => 1, 'done' => 2], Agent::work(60));
+        // Two a day: the two newest, the older of them first, so that the newest ends up on top.
+        $this->assertSame([['کامران - دریا', 'old'], ['سارا - باران', 'waiting'], ['مهراد - نسیم', 'waiting']], array_map(fn ($i) => [str_replace('دانلود آهنگ جدید کامران به نام دریا', 'کامران - دریا', $i[0]), $i[1]], $this->items()));
+        $tracks = MusicTrack::orderBy('id')->get();
+        $this->assertSame([['باران', 'سارا', 0], ['نسیم', 'مهراد', 0]], $tracks->map(fn ($t) => [$t->title, $t->artist, (int)$t->show])->all());
+        // The quality for a phone's network, not the largest.
+        $this->assertStringNotContainsString('better', file_get_contents(MusicFiles::root() . '/' . MusicFiles::songName($tracks[0]->hash, $tracks[0]->format)));
+        $this->assertSame([$pop], DB::table('v2_music_section_track')->where('track_id', $tracks[0]->id)->pluck('section_id')->map(fn ($id) => (int)$id)->all(), 'the page said which section');
+        $this->assertSame([], $this->heard(), 'nobody hears it yet');
+
+        $ids = DB::table('v2_agent_item')->where('state', 'waiting')->pluck('id')->all();
+        $this->assertSame(1, Agent::accept([$ids[0]]));
+        $this->assertSame(1, Agent::refuse([$ids[1]]));
+        $this->assertSame([['باران', 1]], MusicTrack::get()->map(fn ($t) => [$t->title, (int)$t->show])->all(), 'the refused one is gone, file and all');
+        $this->assertCount(1, glob(MusicFiles::root() . '/t/*'));
+
+        // The next looks bring nothing back, and nothing twice.
+        $this->asked();
+        $this->later(86400);
+        $this->assertSame(['looked' => 1, 'done' => 0], Agent::work(60));
+        $this->assertSame(['/feed/'], array_column($this->asked(), 'uri'), 'one request for a site without news');
+        // An older one can be asked for by hand.
+        $this->assertSame(1, Agent::again(DB::table('v2_agent_item')->where('state', 'old')->pluck('id')->all()));
+        Agent::work(60);
+        $this->assertSame(2, MusicTrack::count());
+        $this->assertSame((int)$source->id, (int)DB::table('v2_agent_item')->min('source_id'));
+    }
+
+    public function testASourceThatPublishesByItselfDoesSoUnlessSomethingIsInDoubt()
+    {
+        $this->songPage('/a-1/', 'دانلود آهنگ سارا به نام باران', 'a', $this->song('باران', 'سارا'));
+        $this->songPage('/a-2/', 'صفحه', 'b', $this->song(null, null, 60, 'b'));
+        $this->songPage('/a-3/', 'دانلود آهنگ کامران به نام دریا', 'c', $this->song('دریا', 'کامران', 60, 'c'));
+        $address = $this->serve('/new/', $this->html('آهنگ‌های جدید', '<ul><li><a href="/a-3/">آهنگ دریا از کامران</a></li><li><a href="/a-2/">آهنگ تازه</a></li><li><a href="/a-1/">آهنگ باران از سارا</a></li></ul>'));
+        $this->source(['address' => $address, 'auto' => true, 'per_day' => 0]);
+        Agent::work(60);
+        $this->assertSame([['سارا - باران', 'added', null], ['کامران - دریا', 'added', null]], array_values(array_filter($this->items('name', 'state', 'note'), fn ($i) => $i[1] === 'added')));
+        $waits = array_values(array_filter($this->items('state', 'note'), fn ($i) => $i[0] === 'waiting'));
+        $this->assertSame([['waiting', 'نام خواننده پیدا نشد']], $waits);
+        $this->assertSame(['دریا', 'باران'], $this->heard());
+    }
+
+    public function testASongTheLibraryHasIsNotAddedAgain()
+    {
+        $bytes = $this->song('باران', 'سارا', 60, 'one');
+        $this->serveFile('/x/first.mp3', $bytes, 'audio/mpeg');
+        // The same file elsewhere; the same song from another encoder; a live one, which is another song.
+        $this->serveFile('/x/copy.mp3', $bytes, 'audio/mpeg');
+        $this->serveFile('/x/other.mp3', $this->song('باران', 'سارا', 61, 'two'), 'audio/mpeg');
+        $this->serveFile('/x/live.mp3', $this->song('باران (اجرای زنده)', 'سارا', 60, 'three'), 'audio/mpeg');
+        $lines = implode("\n", array_map(fn ($name) => self::$site . "/x/$name.mp3", ['first', 'copy', 'other', 'live']));
+        $this->source(['wanted' => $lines, 'auto' => true]);
+        Agent::work(60);
+        $this->assertSame(['added', 'duplicate', 'duplicate', 'added'], array_column($this->items('state'), 0));
+        $this->assertSame(2, MusicTrack::count());
+        // An admin who knows better gets the second recording.
+        Agent::again([3]);
+        Agent::work(60);
+        $this->assertSame(3, MusicTrack::count());
+    }
+
+    public function testPersianNamesOfThePageWinOverLatinOnesInTheFile()
+    {
+        $picture = $this->png(200, 30, 30);
+        $this->serveFile('/cover.png', $picture, 'image/png');
+        $url = $this->songPage('/baran/', 'دانلود آهنگ سارا به نام باران با متن و کیفیت 320', 'Sara - Baran', $this->song('Baran', 'Sara'), ['پاپ'], self::$site . '/cover.png');
+        $this->source(['wanted' => $url]);
+        Agent::work(60);
+        $track = MusicTrack::first();
+        $this->assertSame(['باران', 'سارا'], [$track->title, $track->artist]);
+        $this->assertNotNull($track->cover, 'the page had a picture, the file none');
+        $this->assertStringStartsWith('#', (string)$track->color);
+        $this->assertSame('waiting', $this->items('state')[0][0]);
+    }
+
+    public function testAnAlbumsPageBecomesItsSongs()
+    {
+        $body = '';
+        foreach (['یک', 'دو', 'سه'] as $i => $title) {
+            $this->serveFile("/album/0$i-$title.mp3", $this->song($title, 'کامران', 60 + 10 * $i, $title), 'audio/mpeg');
+            $body .= '<a href="/album/0' . $i . '-' . rawurlencode($title) . '.mp3">دانلود</a> ';
+        }
+        $this->source(['wanted' => $this->serve('/album-page/', $this->html('آلبوم کامران', $body)), 'auto' => true, 'per_day' => 2]);
+        Agent::work(60);
+        $this->assertSame(['opened', 'added', 'added', 'new'], array_column($this->items('state'), 0), 'the third is for tomorrow');
+        $this->later(86400);
+        Agent::work(60);
+        $this->assertSame(['یک', 'دو', 'سه'], $this->heard(), 'the first song of the album on top');
+    }
+
+    // ── Wanted names ───────────────────────────────────────────────────────
+
+    public function testAWantedNameIsLookedForOnTheSitesAndAgainTheNextDay()
+    {
+        $this->source(['wanted' => "1. سارا - باران\nکامران - دریا"]);
+        Agent::work(60);
+        $this->assertSame([['missing', 'برای پیدا کردن آهنگ با نام، یک سایت هم معرفی کنید'], ['missing', 'برای پیدا کردن آهنگ با نام، یک سایت هم معرفی کنید']], $this->items('state', 'note'));
+
+        // A site that answers searches with a feed, as WordPress does.
+        $this->songPage('/sara-baran/', 'دانلود آهنگ سارا به نام باران', 'sara', $this->song('باران', 'سارا'));
+        $this->songPage('/sara-barf/', 'دانلود آهنگ سارا به نام برف', 'barf', $this->song('برف', 'سارا', 60, 'x'));
+        $this->serve('/', ['body' => $this->feed([['/sara-barf/', 'دانلود آهنگ سارا به نام برف'], ['/sara-baran/', 'دانلود آهنگ سارا به نام باران']]), 'type' => 'application/rss+xml']);
+        $site = $this->source(['address' => $this->serve('/list/', $this->html('آهنگ‌ها', '<a href="/files/none.mp3">x</a>')), 'per_day' => 0]);
+        Agent::work(60);
+        $this->assertSame('missing', $this->items('state')[0][0], 'not before its time');
+        $this->later(86401);
+        Agent::work(60);
+        $items = DB::table('v2_agent_item')->where('source_id', '<>', $site->id)->orderBy('id')->get();
+        $this->assertSame([['waiting', 'سارا - باران'], ['missing', 'کامران - دریا']], $items->map(fn ($i) => [$i->state, $i->name])->all());
+        $this->assertSame('در سایت‌های معرفی‌شده پیدا نشد؛ هر روز دوباره جست‌وجو می‌شود', $items[1]->note);
+        $this->assertStringEndsWith('/sara-baran/', $items[0]->url);
+        $this->assertSame('feed', Agent::unpack(DB::table('v2_agent_source')->find($site->id)->state)['search'], 'the way that worked is kept');
+    }
+
+    public function testAWantedNameThatCameAnotherWayIsFound()
+    {
+        $this->source(['wanted' => "سارا - باران\nکامران دریا\nمهراد - شب"]);
+        Agent::work(60);
+        $this->assertSame(['missing', 'missing', 'missing'], array_column($this->items('state'), 0));
+        // From a site's own list, which has no search; another song of the same singer is not it.
+        foreach ([['sara', 'سارا', 'باران'], ['kamran', 'کامران', 'دریا'], ['mehrad', 'مهراد', 'شب‌های تهران']] as [$file, $singer, $title]) {
+            $this->songPage("/new/$file/", "دانلود آهنگ $singer به نام $title", $file, $this->song($title, $singer));
+        }
+        $this->serve('/new/', $this->html('آهنگ‌ها', implode('', array_map(fn ($file) => "<h2><a href=\"/new/$file/\">دانلود آهنگ $file</a></h2>", ['sara', 'kamran', 'mehrad']))));
+        $this->source(['address' => self::$site . '/new/']);
+        Agent::work(60);
+        $items = array_slice($this->items('state', 'note'), 0, 3);
+        $this->assertSame([['duplicate', 'این آهنگ در موزیک هست: سارا - باران'], ['duplicate', 'این آهنگ در موزیک هست: کامران - دریا']], array_slice($items, 0, 2));
+        $this->assertSame('missing', $items[2][0], 'that is another song');
+        // Which is no trouble, unlike the one that is not to be found.
+        $this->assertSame(['کامران دریا', 'سارا - باران'], array_column(Agent::items(Agent::MUSIC, ['state' => 'left'])['items'], 'name'));
+        $this->assertSame(['مهراد - شب'], array_column(Agent::items(Agent::MUSIC, ['state' => 'trouble'])['items'], 'name'));
+        // Wanted once it is there: it is not even looked for.
+        $this->asked();
+        $this->source(['wanted' => 'سارا - باران']);
+        Agent::work(60);
+        $this->assertSame(['duplicate'], array_column(array_slice($this->items('state'), -1), 0));
+        $this->assertSame([], $this->asked());
+    }
+
+    // ── Trouble ────────────────────────────────────────────────────────────
+
+    public function testWhatFailsIsTriedAgainLaterAndHoldsNothingUp()
+    {
+        $good = $this->song('باران', 'سارا');
+        $this->serve('/busy.mp3', ['status' => 503, 'body' => 'busy']);
+        $this->serveFile('/short.mp3', $this->song('نمونه', 'سارا', 20), 'audio/mpeg');
+        $this->serve('/words.mp3', ['body' => str_repeat('no song', 100), 'type' => 'audio/mpeg']);
+        $this->serveFile('/good.mp3', $good, 'audio/mpeg', ['cut' => 100000]);
+        $this->source(['auto' => true, 'wanted' => implode("\n", array_map(fn ($n) => self::$site . $n, ['/busy.mp3', '/none.mp3', '/short.mp3', '/words.mp3', '/good.mp3']))]);
+        Agent::work(60);
+        $this->assertSame([
+            ['new', 'سایت خطا داد (503)'], ['failed', 'این صفحه یا فایل دیگر در سایت نیست'], ['failed', 'فایل فقط نمونهٔ کوتاهی از آهنگ است'],
+            ['failed', 'فایل این نشانی آهنگ نیست'], ['added', null],
+        ], $this->items('state', 'note'));
+        // The good one broke off on the way and was gone on with, not begun again.
+        $ranges = array_column(array_filter($this->asked(), fn ($one) => $one['uri'] === '/good.mp3'), 'range');
+        $this->assertSame([null, null, 'bytes=100000-'], array_values($ranges));
+        $this->assertSame(hash('sha256', $good), MusicTrack::first()->hash);
+        $this->assertSame([], glob($this->dir . '/incoming/agent-*'), 'nothing is left lying about');
+
+        Agent::work(60);
+        $this->assertSame([], $this->asked(), 'not again at once');
+        $this->serveFile('/busy.mp3', $this->song('دریا', 'کامران', 60, 'y'), 'audio/mpeg');
+        $this->later(901);
+        Agent::work(60);
+        $this->assertSame('added', $this->items('state')[0][0]);
+    }
+
+    public function testAFileThatWasWholeWhenTheWorkBrokeOffIsNoTrouble()
+    {
+        $song = $this->song('باران', 'سارا');
+        $this->serveFile('/one.mp3', $song, 'audio/mpeg');
+        $this->source(['wanted' => self::$site . '/one.mp3']);
+        // The process died between the last byte and the file's own name.
+        mkdir($this->dir . '/incoming', 0755, true);
+        file_put_contents($this->dir . '/incoming/agent-1.part', $song);
+        file_put_contents($this->dir . '/incoming/agent-1.about', '"' . md5($song) . '"');
+        Agent::work(60);
+        $this->assertSame([['waiting', null]], $this->items('state', 'note'));
+        $this->assertSame(hash('sha256', $song), MusicTrack::first()->hash);
+        $this->assertContains('bytes=' . strlen($song) . '-', array_column($this->asked(), 'range'));
+    }
+
+    public function testAFileThatKillsTheProcessEachTimeIsGivenUp()
+    {
+        $this->serveFile('/one.mp3', $this->song('باران', 'سارا'), 'audio/mpeg');
+        $this->source(['wanted' => self::$site . '/one.mp3']);
+        Agent::work(60);
+        $this->assertNotEmpty($this->asked());
+        // Taken five times, and never came to an end of any kind.
+        DB::table('v2_agent_item')->update(['state' => 'new', 'tries' => 5, 'next_at' => time() - 1, 'note' => null, 'done_at' => null]);
+        Agent::work(60);
+        [[$state, $note]] = $this->items('state', 'note');
+        $this->assertSame('failed', $state);
+        $this->assertStringContainsString('نیمه‌تمام', $note);
+        $this->assertSame([], $this->asked());
+        $this->assertFalse(Agent::due());
+    }
+
+    public function testNoAddressLeadsIntoTheServersOwnNetwork()
+    {
+        $this->serve('/in.mp3', ['to' => 'http://10.0.0.5/secret.mp3']);
+        $this->serve('/port.mp3', ['to' => 'http://127.0.0.1:6379/a.mp3']);
+        $this->serve('/meta.mp3', ['to' => 'http://169.254.169.254/latest/meta-data/']);
+        $this->source(['wanted' => implode("\n", [self::$site . '/in.mp3', self::$site . '/port.mp3', self::$site . '/meta.mp3', 'http://localhost/x.mp3', 'http://[::1]/x.mp3'])]);
+        Agent::work(60);
+        $this->assertSame(['failed', 'failed', 'failed', 'failed', 'failed'], array_column($this->items('state'), 0));
+        foreach ($this->items('note') as [$note]) $this->assertMatchesRegularExpression('/شبکهٔ داخلی|درگاه این نشانی/u', $note);
+    }
+
+    public function testASiteThatClosesItsPagesToReadersLikeThisIsLeftAlone()
+    {
+        $this->serve('/robots.txt', ['body' => "User-agent: *\nDisallow: /songs/\nAllow: /songs/open", 'type' => 'text/plain']);
+        $this->songPage('/songs/closed/', 'دانلود آهنگ سارا به نام باران', 'closed', $this->song('باران', 'سارا'));
+        $this->source(['address' => self::$site . '/songs/closed/']);
+        Agent::work(30);
+        $this->assertSame([], $this->asked());
+        $last = Agent::forAdmin('music')['sources'][0]['last'];
+        $this->assertSame('این سایت خواندن خودکار این صفحه را بسته است (robots.txt)', $last['trouble']);
+        // A page an admin names one by one is opened for the admin, not by a robot.
+        $this->source(['wanted' => self::$site . '/songs/closed/']);
+        Agent::work(30);
+        $this->assertSame('waiting', $this->items('state')[0][0]);
+    }
+
+    public function testASourceThatIsDroppedTakesWhatWaitedAlong()
+    {
+        $this->serveFile('/one.mp3', $this->song('یک', 'سارا', 60, '1'), 'audio/mpeg');
+        $this->serveFile('/two.mp3', $this->song('دو', 'سارا', 60, '2'), 'audio/mpeg');
+        $source = $this->source(['wanted' => self::$site . "/one.mp3\n" . self::$site . '/two.mp3']);
+        Agent::work(60);
+        Agent::accept([1]);
+        Agent::dropSource((int)$source->id);
+        $this->assertSame([['یک', 1]], MusicTrack::get()->map(fn ($t) => [$t->title, (int)$t->show])->all());
+        $this->assertSame(0, DB::table('v2_agent_item')->count());
+    }
+
+    public function testAWaitingSongThatIsShownOrDeletedOnTheMusicPageHasItsAnswer()
+    {
+        foreach (['one' => 'یک', 'two' => 'دو', 'three' => 'سه', 'four' => 'چهار'] as $file => $title) $this->serveFile("/$file.mp3", $this->song($title, 'سارا', 60, $file), 'audio/mpeg');
+        $source = $this->source(['wanted' => implode("\n", array_map(fn ($f) => self::$site . "/$f.mp3", ['one', 'two', 'three', 'four'])), 'per_day' => 0]);
+        Agent::work(60);
+        $this->assertSame(['waiting' => 4], (array)Agent::forAdmin('music')['counts']);
+        $ids = MusicTrack::pluck('id', 'title');
+        MusicLibrary::changeTracks([$ids['یک']], ['show' => true]);
+        MusicLibrary::dropTracks([$ids['دو']]);
+        $this->assertSame(2, Agent::items('music', ['state' => 'waiting'])['total']);
+        $this->assertSame(['یک'], array_column(array_column(Agent::items('music', ['state' => 'done'])['items'], 'track'), 'title'));
+        $this->assertEquals(['added' => 1, 'rejected' => 1, 'waiting' => 2], (array)Agent::forAdmin('music')['counts']);
+        // The source goes: what waits goes along, what was just shown does not.
+        MusicLibrary::changeTracks([$ids['سه']], ['show' => true]);
+        Agent::dropSource((int)$source->id);
+        $this->assertSame(['سه', 'یک'], MusicTrack::orderBy('title')->pluck('title')->all());
+    }
+
+    // ── The panel's side ───────────────────────────────────────────────────
+
+    public function testItCanWriteWhereAWebServerThatRunsAsRootMadeTheFolders()
+    {
+        if (!function_exists('posix_geteuid') || posix_geteuid() !== 0) $this->markTestSkipped('only root can take on another user');
+        $panel = $this->dir . '/panel';
+        mkdir("$panel/storage", 0755, true);
+        mkdir("$panel/storage/app/music-uploads", 0750, true);
+        mkdir("$panel/storage/app/card-receipts", 0750);
+        mkdir("$panel/storage/appstore");
+        mkdir("$panel/public/music/t", 0755, true);
+        touch("$panel/storage/appstore/.lock");
+        chown("$panel/storage", 65534);
+        // In a process of its own: who gives these rights up does not get them back.
+        $run = <<<'PHP'
+            [, $repo, $panel] = $argv;
+            require "$repo/vendor/autoload.php";
+            $app = require "$repo/bootstrap/app.php";
+            $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+            $app->setBasePath($panel);
+            $down = new ReflectionMethod(App\Console\Commands\AgentRun::class, 'stepDown');
+            $down->setAccessible(true);
+            $down->invoke(new App\Console\Commands\AgentRun());
+            $places = ['storage', 'storage/app/music-uploads', 'storage/appstore', 'storage/appstore/.lock', 'public/music/t', 'public/music/c', 'public/app-files/f', 'public/app-files/i'];
+            echo json_encode([posix_geteuid(), array_values(array_filter($places, fn ($place) => !is_writable("$panel/$place")))]);
+            PHP;
+        exec(implode(' ', array_map('escapeshellarg', [PHP_BINARY, '-r', $run, '--', base_path(), $panel])) . ' 2>&1', $said, $status);
+        $this->assertSame([0, '[65534,[]]'], [$status, implode("\n", $said)]);
+        // What is none of its business stays as it was.
+        $this->assertSame([0, 0], [fileowner("$panel/public"), fileowner("$panel/storage/app/card-receipts")]);
+    }
+
+    public function testTheSchedulerStartsItOnlyWhenThereIsSomethingToDo()
+    {
+        Agent::keep('tidied_at', time());
+        $this->assertFalse(Agent::due());
+        $this->assertGreaterThan(time() - 5, (int)Agent::setting('last_run'), 'an admin sees that the scheduler runs');
+        $this->serveFile('/one.mp3', $this->song('یک', 'سارا'), 'audio/mpeg');
+        $source = $this->source(['wanted' => self::$site . '/one.mp3']);
+        $this->assertTrue(Agent::due());
+        $this->artisan('agent:run', ['--seconds' => 30])->expectsOutput('looked at 1 sources, did 1 items')->assertExitCode(0);
+        $this->assertFalse(Agent::due(), 'and it has told the admins');
+        Agent::runSource((int)$source->id);
+        $this->assertTrue(Agent::due());
+        DB::table('v2_agent_source')->update(['enabled' => 0]);
+        $this->assertFalse(Agent::due());
+        // What an admin asks for by hand is fetched even so.
+        DB::table('v2_agent_item')->update(['state' => 'failed']);
+        Agent::again([1]);
+        $this->assertTrue(Agent::due());
+    }
+
+    public function testOnlyAdminsReachTheAgentAndWhatTheyEnterIsChecked()
+    {
+        $call = function (string $method, string $path, array $data, bool $admin = true) {
+            $user = $this->makeUser(['is_admin' => $admin ? 1 : 0]);
+            $token = 'agent-' . bin2hex(random_bytes(16));
+            Cache::put(\App\Services\AuthService::authCacheKey($token), $user->only(['id', 'email', 'is_admin', 'is_staff']), 3600);
+            foreach (app('router')->getRoutes() as $route) {
+                if (str_ends_with($route->uri(), "/agent/$path")) return $this->withHeaders(['authorization' => $token])->json($method, '/' . $route->uri(), $data);
+            }
+            $this->fail("no route agent/$path");
+        };
+        $call('GET', 'fetch', ['kind' => 'music'], false)->assertStatus(403);
+        $call('POST', 'source/save', ['kind' => 'music'])->assertStatus(422);
+        $call('POST', 'source/save', ['kind' => 'music', 'address' => 'http://'])->assertStatus(422);
+        $id = $call('POST', 'source/save', ['kind' => 'music', 'address' => 'example.com/music', 'every' => 1, 'per_day' => 9999, 'options' => ['quality' => 320, 'sections' => ['7']]])->assertOk()->json('data');
+        $shown = $call('GET', 'fetch', ['kind' => 'music'])->assertOk()->json('data');
+        $this->assertSame(['https://example.com/music', 'example.com', 30, 500, 320, [], false], [$shown['sources'][0]['address'], $shown['sources'][0]['name'], $shown['sources'][0]['every'], $shown['sources'][0]['per_day'],
+            $shown['sources'][0]['options']['quality'], $shown['sources'][0]['options']['sections'], $shown['sources'][0]['auto']]);
+        // Changing one thing leaves the others.
+        $call('POST', 'source/save', ['id' => $id, 'auto' => 1])->assertOk();
+        $kept = $call('GET', 'fetch', ['kind' => 'music'])->json('data.sources.0');
+        $this->assertSame([true, 320, 500], [$kept['auto'], $kept['options']['quality'], $kept['per_day']]);
+        $this->songPage('/s/', 'دانلود آهنگ سارا به نام باران', 's', $this->song('باران', 'سارا'));
+        $found = $call('POST', 'source/test', ['kind' => 'music', 'address' => self::$site . '/s/'])->assertOk()->json('data');
+        $this->assertSame([1, 'files', ['دانلود آهنگ سارا به نام باران']], [$found['found'], $found['how'], $found['names']]);
+        $call('POST', 'source/test', ['kind' => 'music', 'address' => self::$site . '/nothing/'])->assertStatus(422);
+        $call('POST', 'settings', ['notify' => 0])->assertOk();
+        $this->assertFalse($call('GET', 'fetch', ['kind' => 'music'])->json('data.settings.notify'));
+        // Pressed again in the same second there is nothing left to change.
+        foreach ([1, 2, 3] as $press) $call('POST', 'source/run', ['id' => $id])->assertOk();
+        $call('POST', 'source/drop', ['id' => $id])->assertOk();
+        $call('POST', 'source/run', ['id' => $id])->assertStatus(404);
+    }
+}

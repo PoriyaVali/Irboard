@@ -1,0 +1,508 @@
+<?php
+
+namespace App\Services\Agent;
+
+use App\Services\MusicFiles;
+use App\Services\StoreCatalog;
+use App\Services\StoreFiles;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * Apps for the store, from the pages, sites and GitHub projects an admin
+ * names. One item is one app on one platform: its installer is fetched and
+ * opened to see what it really is, and it waits for an admin's word. An app
+ * that got into the store is looked for again whenever its source is, and a
+ * newer version takes its place there.
+ *
+ * What shows that an update comes from the same people is the certificate an
+ * Android app is signed with; such an update needs nobody's word. The
+ * signature of a Windows program can only be checked by Windows, so those
+ * wait, unless the source publishes by itself.
+ */
+final class AppAgent
+{
+    /** Larger installers are games, or no installers. */
+    private const MOST = 400 * 1048576;
+
+    /** Days a wanted name is looked for. */
+    private const PATIENCE = 7;
+
+    /** Apps of a list that are fetched at the first look when the source publishes by itself and has no daily share. */
+    private const AT_ONCE = 20;
+
+    /** Seconds an app stays on offer after the list it was in has dropped it. */
+    private const OFFERED_FOR = 30 * 86400;
+
+    private const TITLES = ['android' => 'اندروید', 'windows' => 'ویندوز'];
+
+    /** What an admin said about an item stays with the apps its page turns out to have. */
+    private const SAID = ['wanted' => 1, 'typed' => 1, 'chosen' => 1];
+
+    // ── Looking at a source ────────────────────────────────────────────────
+
+    /** @return array{0: int, 1: array} how many apps are new, and the state to remember */
+    public static function look(object $source, array $state): array
+    {
+        // Is there a newer version of what the store has from here, or of what still waits?
+        DB::table('v2_agent_item')->where('source_id', $source->id)->whereIn('state', [Agent::ADDED, Agent::WAITS])->update(['next_at' => time(), 'tries' => 0]);
+        $new = $source->wanted === null ? 0 : self::noteWanted($source);
+        if ($source->address === null) return [$new, $state];
+        $found = AppFinder::look($source->address, self::platforms($source), $state);
+        $state = $found['state'] + $state;
+        // The whole of a list goes to the admin, to choose from, and is fetched only by a source that publishes by itself.
+        $take = $found['offers'] ? ($source->auto ? ($source->per_day ?: self::AT_ONCE) : 0) : count($found['apps']);
+        $new += Agent::note($source, array_slice($found['apps'], 0, $take));
+        $new += Agent::note($source, array_slice($found['apps'], $take), Agent::OFFERED);
+        if ($found['offers']) {
+            // What the list no longer has, and nobody chose for a month, is no offer any more.
+            $marks = array_map(fn ($app) => Agent::mark($app['url'], $app['part'] ?? ''), $found['apps']);
+            DB::table('v2_agent_item')->where('source_id', $source->id)->where('state', Agent::OFFERED)->where('created_at', '<', time() - self::OFFERED_FOR)
+                ->whereNotIn('mark', $marks)->update(['state' => Agent::OLD, 'updated_at' => time()]);
+        }
+        return [$new, $state];
+    }
+
+    private static function platforms(object $source): array
+    {
+        return Agent::options(Agent::APPS, Agent::unpack($source->options))['platforms'];
+    }
+
+    private static function noteWanted(object $source): int
+    {
+        $found = [];
+        foreach (explode("\n", $source->wanted) as $line) {
+            $line = WebPage::line($line);
+            if ($line === '') continue;
+            // An address, with or without the app's name beside it.
+            if (preg_match('#https?://\S+#i', $line, $m)) {
+                $name = trim(str_replace($m[0], '', $line), " \t|-:");
+                $found[] = ['url' => WebReader::encoded($m[0]), 'name' => $name === '' ? WebReader::site($m[0]) : $name, 'data' => ['typed' => true] + ($name === '' ? [] : ['wanted' => $name])];
+            } else {
+                $found[] = ['name' => $line, 'data' => ['wanted' => $line]];
+            }
+        }
+        return Agent::note($source, $found);
+    }
+
+    // ── One app ────────────────────────────────────────────────────────────
+
+    public static function take(object $item, object $source): void
+    {
+        $data = Agent::unpack($item->data);
+        if ($item->app_id !== null && !self::entry(StoreCatalog::load(), $item->app_id)) {
+            if ($item->state !== Agent::FRESH) {
+                self::drop($data['next'] ?? null);
+                unset($data['next'], $data['app']);
+                Agent::change($item, ['state' => Agent::REFUSED, 'app_id' => null, 'data' => $data, 'note' => 'از فروشگاه حذف شده است و دیگر دنبال نمی‌شود']);
+                return;
+            }
+            // Asked for once more: from the beginning.
+            unset($data['app']);
+            Agent::change($item, ['app_id' => null]);
+        }
+        if (isset($data['platform'])) {
+            self::fetch($item, $source, $data);
+            return;
+        }
+        $apps = null;
+        if ($item->url === null) {
+            [$url, $apps] = self::search((string)$data['wanted'], self::platforms($source));
+            if ($url === null) {
+                $given = $item->tries >= self::PATIENCE;
+                Agent::change($item, ['state' => $given ? Agent::FAILED : Agent::MISSING, 'next_at' => time() + 86400,
+                    'note' => Agent::searchable(Agent::APPS) ? 'در سایت‌های معرفی‌شده پیدا نشد' . ($given ? '' : '؛ هر روز دوباره جست‌وجو می‌شود') : 'برای پیدا کردن برنامه با نام، یک سایت هم معرفی کنید']);
+                return;
+            }
+        }
+        $apps = $apps ?? AppFinder::at($item->url, self::platforms($source), empty($data['typed']));
+        if (!$apps) throw new WebTrouble('در این صفحه چند برنامه هست؛ نشانی صفحهٔ همان برنامه را بدهید');
+        // From here on each platform's app goes its own way.
+        $said = array_intersect_key($data, self::SAID);
+        Agent::note($source, array_map(fn ($app) => ['data' => $said + $app['data']] + $app, $apps));
+        if ($item->asked) {
+            $marks = array_map(fn ($app) => Agent::mark($app['url'], $app['part']), $apps);
+            Agent::again(DB::table('v2_agent_item')->where('source_id', $source->id)->whereIn('mark', $marks)->pluck('id')->all());
+        }
+        Agent::change($item, ['state' => Agent::OPENED, 'done_at' => time(), 'note' => null]);
+    }
+
+    /** @return array{0: ?string, 1: ?array} the page of the [wanted] app and what can be installed from it */
+    private static function search(string $wanted, array $platforms): array
+    {
+        foreach (Agent::search(Agent::APPS, $wanted) as $page) {
+            try {
+                $apps = AppFinder::at($page['url'], $platforms);
+            } catch (WebTrouble $e) {
+                continue;
+            }
+            if ($apps) return [$page['url'], $apps];
+        }
+        return [null, null];
+    }
+
+    /** Gets the newest installer of the app and decides what becomes of it. */
+    private static function fetch(object $item, object $source, array $data): void
+    {
+        if ($item->state === Agent::FRESH) {
+            // Left over from a run that did not get to its end.
+            self::drop($data['next'] ?? null);
+            unset($data['next']);
+        }
+        $now = $data['app'] ?? null;
+        $known = $data['next'] ?? $now;
+        $file = AppFinder::newest($item->url, $data['platform'], $data['key'], empty($data['typed']));
+        $about = WebReader::about($file['url'], false, $file['from']);
+        $seen = $about['size'] === null && $about['mark'] === '' ? null : sha1(implode('|', [strtok($about['url'], '?'), $about['size'], $about['mark']]));
+        $data = ['key' => $file['key'], 'title' => $file['title'], 'about' => $file['about'], 'from' => $file['from'] ?? $item->url] + $data;
+        if ($known && $seen !== null && $seen === ($data['seen'] ?? null)) {
+            self::rest($item, $data);
+            return;
+        }
+        if ($about['size'] > self::MOST) throw new WebTrouble('حجم این فایل بیش از حد مجاز است (' . WebReader::mega($about['size']) . ')');
+        $room = MusicFiles::room();
+        if ($room !== null && $room < 2 * ($about['size'] ?? 104857600)) throw new WebTrouble('فضای خالی سرور کافی نیست', true);
+
+        $path = MusicFiles::ready(MusicFiles::incoming()) . '/agent-app-' . $item->id;
+        try {
+            // What arrived of a file that breaks off stays, and the next try goes on from there.
+            WebReader::file($file['url'], $path, self::MOST, false, $file['from']);
+            [$app, $picture] = self::opened($path, $data['platform'], $file);
+            $data['seen'] = $seen;
+            if ($known && ($app['hash'] === $known['hash'] || in_array($app['hash'], $data['refused'] ?? [], true) || !self::newer($app, $known))) {
+                self::rest($item, $data);
+                return;
+            }
+            self::settle($item, $source, $data, $app, $picture, $path, $file);
+        } finally {
+            @unlink($path);
+        }
+    }
+
+    /** Nothing new: the item is as it was, until its source is looked at again. */
+    private static function rest(object $item, array $data): void
+    {
+        Agent::change($item, ['data' => $data, 'next_at' => 0, 'tries' => 0] + ($item->state === Agent::ADDED ? ['note' => null] : []));
+    }
+
+    /** What the installer at [path] is, from the file itself, and its picture. */
+    private static function opened(string $path, string $platform, array $file): array
+    {
+        $package = AppPackage::read($path);
+        if (!$package || ($package['type'] === 'apk') !== ($platform === 'android')) throw new WebTrouble('فایلی که از این نشانی آمد نصب‌کنندهٔ این سیستم‌عامل نیست');
+        if ($platform === 'android' && $package['signer'] === null) throw new WebTrouble('این فایل امضا ندارد و روی هیچ گوشی نصب نمی‌شود');
+        return [[
+            'type' => $package['type'],
+            'id' => $package['id'],
+            'name' => $package['name'] ?? ($file['title'] !== null ? AppFinder::named($file['title']) : AppFinder::spoken($file['name'])),
+            'version' => $package['version'] ?? $file['version'],
+            'build' => $package['build'],
+            'signer' => $package['signer'],
+            'needs' => $package['needs'],
+            'runs' => $package['runs'],
+            'size' => (int)filesize($path),
+            'hash' => hash_file('sha256', $path),
+        ], $package['icon']];
+    }
+
+    /** Whether [app] is a later version than [known]. What does not say so is taken for one: its file is another. */
+    private static function newer(array $app, array $known): bool
+    {
+        if ($app['version'] !== null && $known['version'] !== null) {
+            $order = version_compare(self::number($app['version']), self::number($known['version']));
+            if ($order !== 0) return $order > 0;
+            return $app['build'] > $known['build'];
+        }
+        return $app['build'] === $known['build'] || $app['build'] > $known['build'];
+    }
+
+    /** "11.2.0 (5432)" and "v11.2" down to what can be compared. */
+    private static function number(string $version): string
+    {
+        return preg_match('/\d+(?:\.\d+)*/', $version, $m) ? preg_replace('/(?:\.0)+$/', '', $m[0]) : $version;
+    }
+
+    private static function settle(object $item, object $source, array $data, array $app, ?string $picture, string $path, array $file): void
+    {
+        $now = $data['app'] ?? null;
+        $doubt = null;
+        $back = false;
+        if ($now) {
+            if (!self::sameId($now, $app)) $doubt = 'فایل تازهٔ این صفحه برنامهٔ دیگری است' . ($app['id'] === null ? '' : ": {$app['id']}");
+            elseif ($now['signer'] !== null && $app['signer'] !== $now['signer']) $doubt = 'امضای این نسخه با نسخهٔ قبلی فرق دارد؛ شاید دست‌کاری شده باشد';
+        } else {
+            [$twin, $entry, $there] = empty($data['anyway']) ? self::twins($item, $data['platform'], $app) : [null, null, null];
+            if ($twin) {
+                Agent::change($item, ['state' => Agent::SAME, 'done_at' => time(), 'name' => $app['name'], 'data' => $data, 'note' => "این برنامه از منبع دیگری هم می‌آید: $twin->name"]);
+                return;
+            }
+            $data['takes'] = $entry ? $data['platform'] . '/' . $entry['id'] : null;
+            // The very file the store has, whose source was taken away and is here again: nothing changes for anybody.
+            $back = $there && $there['hash'] === $app['hash'];
+            if ($entry && !$back) {
+                $doubt = "«{$entry['name']}» در فروشگاه هست؛ با تأیید شما لینک و نسخهٔ آن عوض می‌شود";
+                if ($there && $there['signer'] !== null && $app['signer'] !== $there['signer']) $doubt .= '. امضای این نسخه با نسخهٔ قبلی فرق دارد؛ شاید دست‌کاری شده باشد';
+            } elseif (!$back && $data['platform'] === 'windows' && $app['signer'] === null && !$source->auto) $doubt = 'این برنامه امضای دیجیتال ندارد';
+        }
+
+        self::drop($data['next'] ?? null);
+        $app['file'] = StoreFiles::keep($path, $app['hash'], self::fileName($app, $data));
+        $app['icon'] = self::picture($picture, $file);
+        $app['builds'] = $data['platform'] === 'android' ? self::builds($item, $app, $data, $file) : [];
+        $data['next'] = $app;
+        Agent::change($item, ['state' => Agent::WAITS, 'name' => $app['name'], 'note' => $doubt, 'data' => $data, 'done_at' => time(), 'next_at' => 0, 'tries' => 0]);
+        if ($doubt !== null || !($back || $source->auto || ($now ? $data['platform'] === 'android' : !empty($data['chosen'])))) return;
+        self::publish($item, null);
+        Agent::change($item, ['state' => Agent::ADDED]);
+    }
+
+    /** Android knows an app by its package. Windows programs only have a name, and some put the version in it. */
+    private static function sameId(array $a, array $b): bool
+    {
+        if ($a['id'] === null || $b['id'] === null) return $a['type'] !== 'apk';
+        $plain = fn (array $app) => $app['type'] === 'apk' ? $app['id'] : SongNames::key(preg_replace('/\d+(?:\.\d+)*/', '', $app['id']));
+        return $plain($a) === $plain($b);
+    }
+
+    /** Whether both say which app they are, and it is one app. */
+    private static function isOne(?array $a, array $b): bool
+    {
+        return $a && (($a['hash'] ?? null) === $b['hash'] || $a['id'] !== null && $b['id'] !== null && self::sameId($a, $b));
+    }
+
+    /**
+     * The item that brings the same app from elsewhere, or else the store's
+     * entry for it that no item keeps up to date: one an admin made by hand,
+     * or one whose source is gone. Of the latter also what its file is.
+     *
+     * @return array{0: ?object, 1: ?array, 2: ?array}
+     */
+    private static function twins(object $item, string $platform, array $app): array
+    {
+        $taken = [];
+        foreach (DB::table('v2_agent_item')->where('kind', Agent::APPS)->whereIn('state', [Agent::ADDED, Agent::WAITS])->where('id', '<>', $item->id)->orderBy('id')->get() as $other) {
+            $data = Agent::unpack($other->data);
+            if (($data['platform'] ?? null) !== $platform) continue;
+            if (self::isOne($data['next'] ?? $data['app'] ?? null, $app)) return [$other, null, null];
+            if ($other->app_id !== null) $taken[$other->app_id] = true;
+        }
+        $free = [];
+        foreach (StoreCatalog::apps(StoreCatalog::load()) as [$category, $entry]) {
+            if ($category === $platform && isset($entry['id'], $entry['name']) && !isset($taken["$category/{$entry['id']}"])) $free[] = $entry;
+        }
+        // The file tells which app it is, whatever an admin calls it.
+        foreach ($free as $entry) {
+            $file = StoreFiles::named($entry['downloadUrl'] ?? null);
+            $path = StoreFiles::root() . "/$file";
+            $there = $file === null ? null : AppPackage::read($path);
+            if ($there && self::isOne($there += ['hash' => hash_file('sha256', $path)], $app)) return [null, $entry, $there];
+        }
+        foreach ($free as $entry) if (SongNames::key((string)$entry['name']) === SongNames::key($app['name'])) return [null, $entry, null];
+        return [null, null, null];
+    }
+
+    /** The app's name in the letters of file names and ids, from wherever it has one. */
+    private static function plainName(array $app, array $data): string
+    {
+        $latin = fn (?string $text) => trim(preg_replace('/[^a-z0-9]+/', '-', strtolower((string)$text)), '-');
+        return substr($latin(preg_replace('/\d+(?:\.\d+)+/', '', $app['name'])) ?: ($latin($data['key']) ?: ($latin(substr((string)strrchr('.' . $app['id'], '.'), 1)) ?: 'app')), 0, 40);
+    }
+
+    private static function fileName(array $app, array $data, string $build = ''): string
+    {
+        $version = preg_replace('/[^A-Za-z0-9.]+/', '-', (string)$app['version']);
+        return self::plainName($app, $data) . ($version === '' ? '' : '-' . substr($version, 0, 24)) . ($build === '' ? '' : "-$build") . '.' . $app['type'];
+    }
+
+    /** The app's picture: its own, else the page's, as long as it is no banner. */
+    private static function picture(?string $own, array $file): ?string
+    {
+        $kept = $own === null ? null : StoreFiles::picture($own);
+        if ($kept !== null) return $kept;
+        $path = MusicFiles::incoming() . '/agent-picture-' . getmypid();
+        foreach (array_slice($file['pictures'], 0, 2) as $url) {
+            try {
+                WebReader::file($url, $path, 4 * 1048576, false, $file['from'], 40);
+                $kept = StoreFiles::picture((string)file_get_contents($path));
+            } catch (WebTrouble $e) {
+                continue;
+            } finally {
+                WebReader::forget($path);
+            }
+            if ($kept !== null) return $kept;
+        }
+        return null;
+    }
+
+    /**
+     * The smaller files for one kind of processor that came out together with
+     * [app]: most phones are spared half the download, and old ones get one
+     * that runs at all. They have to be the same app of the same people.
+     *
+     * @return array<string, array{file: string, size: int}>
+     */
+    private static function builds(object $item, array $app, array $data, array $file): array
+    {
+        $kept = [];
+        foreach (['arm64-v8a', 'armeabi-v7a'] as $build) {
+            if (!isset($file['builds'][$build]) || $app['runs'] === [$build] || !$app['runs']) continue;
+            $path = MusicFiles::incoming() . "/agent-app-$item->id-$build";
+            try {
+                WebReader::file($file['builds'][$build], $path, self::MOST, false, $file['from']);
+                [$one] = self::opened($path, 'android', $file);
+                if ($one['id'] !== $app['id'] || $one['signer'] !== $app['signer'] || $one['version'] !== $app['version'] || $one['runs'] !== [$build]) continue;
+                $kept[$build] = ['file' => StoreFiles::keep($path, $one['hash'], self::fileName($app, $data, $build)), 'size' => $one['size']];
+            } catch (WebTrouble $e) {
+                continue; // the one for all is there
+            } finally {
+                WebReader::forget($path);
+            }
+        }
+        return $kept;
+    }
+
+    private static function files(?array $app): array
+    {
+        return $app ? array_filter(array_merge([$app['file'] ?? null, $app['icon'] ?? null], array_column($app['builds'] ?? [], 'file'))) : [];
+    }
+
+    private static function drop(?array $app): void
+    {
+        foreach (self::files($app) as $file) StoreFiles::drop($file);
+    }
+
+    // ── In the store ───────────────────────────────────────────────────────
+
+    /** The entry called [id], as "category/id", and null when it is gone. */
+    private static function entry(array $catalog, ?string $id): ?array
+    {
+        foreach (StoreCatalog::apps($catalog) as [$category, $app]) if ($category . '/' . ($app['id'] ?? '') === $id) return $app;
+        return null;
+    }
+
+    /**
+     * Puts the version that waits into the store: as a new entry, or into the
+     * one it has, whose name, description and order are the admin's.
+     */
+    public static function publish(object $item, ?array $options): void
+    {
+        $data = Agent::unpack($item->data);
+        $app = $data['next'] ?? null;
+        if (!$app) return;
+        if (!is_file(StoreFiles::root() . '/' . $app['file'])) abort(422, 'فایل این برنامه دیگر روی سرور نیست؛ «دوباره» را بزنید');
+        // The app takes nothing else, and would leave the entry out without a word.
+        if (StoreCatalog::https(StoreFiles::address($app['file'])) === null) abort(422, 'نشانی پنل در تنظیمات (نشانی سایت) باید با https شروع شود');
+        $hold = StoreCatalog::hold();
+        $catalog = StoreCatalog::load();
+        $platform = $data['platform'];
+        $entry = self::entry($catalog, $item->app_id ?? $data['takes'] ?? null);
+        if (!$entry) {
+            $entry = ['id' => StoreCatalog::newId($catalog, self::plainName($app, $data), $platform), 'name' => $app['name'], 'description' => self::description($data['about'] ?? null)];
+        }
+        foreach (['name' => 80, 'description' => 500] as $field => $length) {
+            $text = trim((string)($options[$field] ?? ''));
+            if ($text !== '') $entry[$field] = mb_substr($text, 0, $length);
+        }
+        foreach (array_merge([$entry['downloadUrl'] ?? null, $entry['icon'] ?? null], array_values($entry['urls'] ?? [])) as $address) StoreFiles::leave(StoreFiles::named($address));
+        // An icon an admin chose stays.
+        if ($app['icon'] !== null && (empty($entry['icon']) || StoreFiles::named($entry['icon']) !== null)) $entry['icon'] = StoreFiles::address($app['icon']);
+        $entry['version'] = (string)$app['version'];
+        $entry['size'] = self::size($app['size']);
+        $entry['downloadUrl'] = StoreFiles::address($app['file']);
+        unset($entry['urls']);
+        if ($app['builds']) $entry['urls'] = array_map(fn ($build) => StoreFiles::address($build['file']), $app['builds']);
+        StoreCatalog::save(StoreCatalog::place($catalog, $platform, self::TITLES[$platform], $entry));
+
+        if (isset($data['app'])) $data['updated'] = time();
+        unset($data['next'], $data['takes']);
+        $data['app'] = $app;
+        Agent::change($item, ['app_id' => $platform . '/' . $entry['id'], 'name' => $entry['name'], 'data' => $data, 'note' => null, 'next_at' => 0, 'tries' => 0]);
+    }
+
+    /** One or two sentences in Persian; the others are for the people of the page it is from. */
+    private static function description(?string $about): string
+    {
+        if ($about === null || !preg_match('/\p{Arabic}/u', $about)) return '';
+        if (mb_strlen($about) <= 160) return $about;
+        $short = mb_substr($about, 0, 160);
+        return preg_match('/^.{40,}[.!؟](?=\s|$)/su', $short, $m) ? $m[0] : trim(preg_replace('/\s\S*$/u', '', $short), ' ,') . '…';
+    }
+
+    private static function size(int $bytes): string
+    {
+        if ($bytes < 1048576) return max(1, (int)round($bytes / 1024)) . ' KB';
+        return ($bytes < 10485760 ? round($bytes / 1048576, 1) : (int)round($bytes / 1048576)) . ' MB';
+    }
+
+    // ── What Agent asks of a worker ────────────────────────────────────────
+
+    /** What was fetched and not wanted goes; an app the store has stays there with the version it has. */
+    public static function discard(array $items): void
+    {
+        foreach ($items as $item) {
+            foreach (glob(MusicFiles::incoming() . "/agent-app-$item->id{,-*,.part,.about}", GLOB_BRACE) ?: [] as $left) @unlink($left);
+            $data = Agent::unpack($item->data);
+            $next = $data['next'] ?? null;
+            if (!$next) continue;
+            unset($data['next']);
+            $data['refused'] = array_slice(array_merge([$next['hash']], $data['refused'] ?? []), 0, 5);
+            Agent::change($item, ['data' => $data] + ($item->app_id === null ? [] : ['state' => Agent::ADDED, 'note' => null, 'next_at' => 0]));
+            self::drop($next);
+        }
+    }
+
+    /** The files of versions that wait; nothing else knows of them. */
+    public static function waiting(): array
+    {
+        $files = [];
+        foreach (DB::table('v2_agent_item')->where('kind', Agent::APPS)->where('state', Agent::WAITS)->pluck('data') as $data) {
+            $files = array_merge($files, self::files(Agent::unpack($data)['next'] ?? null));
+        }
+        return $files;
+    }
+
+    public static function describe(array $items): array
+    {
+        return array_map(function ($item) {
+            $data = Agent::unpack($item->data);
+            $app = $data['next'] ?? $data['app'] ?? null;
+            return [
+                'id' => (int)$item->id,
+                'source_id' => (int)$item->source_id,
+                'state' => $item->state,
+                'name' => $item->name,
+                'note' => $item->note,
+                'url' => $data['from'] ?? $item->url,
+                'at' => (int)($item->done_at ?? $item->created_at),
+                'platform' => $data['platform'] ?? null,
+                'about' => $data['about'] ?? null,
+                'picture' => isset($app['icon']) ? StoreFiles::address($app['icon']) : StoreCatalog::https($data['picture'] ?? null),
+                'app' => $app ? [
+                    'package' => $app['id'],
+                    'version' => $app['version'],
+                    'size' => $app['size'],
+                    'hash' => $app['hash'],
+                    'signer' => $app['signer'],
+                    'needs' => $app['needs'],
+                    'runs' => $app['runs'],
+                    'address' => StoreFiles::address($app['file']),
+                    'builds' => array_keys($app['builds']),
+                ] : null,
+                // The version the store has while a newer one waits.
+                'replaces' => isset($data['next'], $data['app']) ? $data['app']['version'] : null,
+                'app_id' => $item->app_id,
+            ];
+        }, $items);
+    }
+
+    public static function test(string $address, array $input): array
+    {
+        $platforms = Agent::options(Agent::APPS, (array)($input['options'] ?? []))['platforms'];
+        $found = AppFinder::look(WebReader::encoded($address), $platforms);
+        return [
+            'title' => $found['state']['title'] ?? null,
+            'found' => count($found['apps']),
+            'how' => $found['state']['mode'],
+            'names' => array_map(fn ($app) => $app['name'] . (isset($app['data']['platform']) ? ' (' . self::TITLES[$app['data']['platform']] . ')' : ''), array_slice($found['apps'], 0, 8)),
+        ];
+    }
+}

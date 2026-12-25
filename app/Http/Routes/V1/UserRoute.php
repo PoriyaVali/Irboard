@@ -43,6 +43,12 @@ class UserRoute
             $router->post('/product/order', 'V1\\User\\ProductController@order');
             $router->get ('/product/purchases', 'V1\\User\\ProductController@purchases');
             $router->get ('/product/delivery', 'V1\\User\\ProductController@delivery');
+            // Music (MusicLibrary, MusicUsage)
+            $router->get ('/music/fetch', 'V1\\User\\MusicController@fetch');
+            $router->get ('/music/lyrics', 'V1\\User\\MusicController@lyrics');
+            $router->post('/music/download', 'V1\\User\\MusicController@download');
+            $router->post('/music/played', 'V1\\User\\MusicController@played');
+            $router->post('/music/like', 'V1\\User\\MusicController@like');
             // Plan
             $router->get ('/plan/fetch', 'V1\\User\\PlanController@fetch');
             $router->get ('/plan/custom', 'V1\\User\\CustomPlanController@catalogue');

@@ -1,5 +1,118 @@
 # AI work log and handoff
 
+## Active handoff - 2026-12-25 - Claude - music page of the app, and agents that fetch songs and apps
+
+Owner asked for an online music player in the app (sections the admin makes,
+online playing without limit, 10 downloads a day per user) and for two agents
+on the server: one that brings new songs from lists and sites the admin names,
+one that does the same for the store's apps. Branch
+`claude/nice-ramanujan-g8xq7n`, on `main` `cbed669`. **Merged into `main` on
+2026-12-25**: the owner asked for that, to update the server themselves with
+`update.sh`. Whether the server has it is for them to say; nobody else has
+deployed it. The relay (`drmobjay`) and the app have branches of the same name,
+**not merged**: users see the music only with an app that has its page.
+
+What is here
+- Music: `docs/music.md` has the files, the tables and the whole API.
+  `app/Services/Music{Library,Files,Uploads,Usage}.php`, `AudioTags.php`,
+  `V1/{User,Admin,Mirror}/MusicController.php`, `music:clean`, models
+  `MusicSection`, `MusicTrack`.
+- Agents: `docs/agents.md`. `app/Services/Agent/*`, `StoreFiles.php`,
+  `V1/Admin/AgentController.php`, `V1/Mirror/AppStoreController.php`,
+  `agent:run` (scheduled every minute, started only when due).
+- Store: `StoreCatalog` writes its list by renaming a finished file, and
+  everything that changes it takes `StoreCatalog::hold()` first, so an admin
+  and the agent cannot undo each other. An entry may carry `urls` (a build for
+  each processor), which the app has always understood.
+- Web admin: page `#/music` (songs with uploads of whole folders, sections,
+  agent, statistics, settings) and a tab "ایجنت برنامه‌ها" on the store page.
+  Source `scripts/admin_music.js`, put into both bundles by
+  `scripts/patch_admin_music.py`; the store page's own patch script got the
+  tab, and a late answer for one tab no longer draws over the next.
+- `database/install.sql` and `update.sql`: seven `v2_music_*` and three
+  `v2_agent_*` tables. Old versions of the app ask for none of this.
+
+Checked here
+- Panel suite: 882 tests in three parts, 0 failures, 214 skipped (they need
+  services this machine has not). The new tests fetch from a real little web
+  server (`tests/fixtures/little-site.php`) with real APK and EXE files made
+  for this, signed with throwaway keys (`tests/fixtures/agent`).
+- MariaDB: a new install and an updated old one end up with the same music and
+  agent tables; `update.sql` twice in a row does no harm.
+- The scheduled event started as root on a copy of the panel with MariaDB and
+  Redis: everything it wrote belonged to the owner of `storage/`, two runs at
+  once did the work once.
+
+- The web admin's page against a real copy of the panel in Chromium (desktop,
+  phone width, dark): uploads, listening, editing, sorting, both agents with
+  `agent:run` in between. `tests/AdminMusicBrowserTest.cjs` (7 tests, also in
+  `ci.yml`) covers it with a made-up panel.
+- 2026-12-25: the app's own code (its management pages and uploads, `drmobile`
+  branch of the same name) against a copy of the panel with MariaDB and nginx,
+  and `MusicTest`, `MusicAgentTest`, `AppAgentTest`, `ProductStoreTest` and
+  `StoreCatalogTest` on MariaDB instead of SQLite. Repaired after that:
+  "look now" pressed twice in a second said that the source was not there
+  (MySQL only counts rows that change); an app whose source was dropped and
+  added again came into the store a second time once an admin had renamed it
+  (it is known by its file now); a wanted name whose song came another way was
+  searched for every day; in the web admin a late answer took away what was
+  just being typed into the settings. Duplicates are listed among what was left
+  out, no longer among the trouble.
+- 2026-12-25, everything read a second time, with trials as the server really
+  runs (webman as root, as `install.sh` sets it up). Repaired:
+  - `AgentRun.php`: folders that webman made as root for an admin's upload
+    could not be written by the agent, which works as the owner of `storage/`;
+    it stopped at once and no admin saw why. The command now gives those
+    folders (only ours, only root's) to that owner first, with `lchown`:
+    aaPanel has `chown` among its switched-off functions. Its lock is
+    `storage/agent.lock`. Memory ends at 512 MB.
+  - `StoreFiles.php`: an installer that is here already (its folder is named by
+    its hash) is not written again. Before, an app found once more failed when
+    somebody else had made that folder.
+  - Two older files, not mine: `RequestLog.php` wrote every 512 KB piece of an
+    uploaded song into the panel's log, and `MysqlLoggerHandler.php` failed on
+    anything over 64 KB, which put the whole statement into
+    `storage/logs/laravel-*.log` instead - some 1.4 MB a megabyte of music.
+    Pieces are not noted any more; long values (a picture, too) are shortened
+    until the row takes them.
+  - `WebReader.php`: a file that was whole when a run broke off failed for good
+    (status 416). `Agent.php`: a file that kills the process is given up after
+    five tries; a day's log that cannot be written stops nothing.
+  - Songs that came into a section (an upload, the agent) while its order was
+    being changed were thrown out of it by saving. `section/tracks` takes `was`
+    now, and gives the songs the section holds; the web admin and the app send
+    it. Without it all is as before.
+  - Tests: `PanelLogTest`, and new ones in `MusicTest` and `MusicAgentTest`;
+    each fails without its repair. The three classes pass on MariaDB as well.
+- 2026-12-25, before the merge, with PHP 8.1.2, which `install.sh` expects on a
+  server (the runs above were on 8.3): the same 882 tests, 0 failures.
+  Then `update.sh` itself, on a copy of the panel at `cbed669` with the data of
+  one in use, MariaDB 10.11, Redis, webman as root behind nginx with
+  `_server_configs/backend_rewrite.conf`, and php-fpm as the web user:
+  - it went through in 9 seconds, and once more with nothing left to do;
+  - 125 requests of the app, the site, the web admin and subscriptions were
+    answered as before the update, but for the time of day in them;
+  - afterwards a song of 60 MB came through nginx and php-fpm in 121 pieces,
+    a user got it, and `agent:run` worked as root from the scheduler, before and
+    after the web user had written there.
+  Repaired after a look at the page there: its header said "مدیریت سفارش‌ها",
+  the page whose place it takes (`admin_music.js`, tested). The older pages in
+  that place (store, devices, smart bot, group tariffs) still say so.
+
+Not done, or not checked
+- Store links lead to the server in Iran only after `drmobjay` (branch of the
+  same name) is deployed with its new `rewrite-fragment.conf`; until then to
+  `app_url`. Both servers were run side by side here with real nginx: copying,
+  the change of the links to Iran and back, and an outdated web server rule.
+- No agent has read a real site yet. This machine has no free access to the
+  internet; page shapes in the tests are imitations.
+- `public/music` and `public/app-files` are not in the panel's backups.
+- No server of the owner's has been touched or looked at.
+- Seen, older, left as it is: `ThemeService::init()` waits in `while (true)` for
+  `config("theme.<name>")`, which a running webman never gets to see. The first
+  look at a theme without `config/theme/<name>.php` (a new install) hangs until
+  webman reloads. A panel in use has the file.
+
 ## Active handoff - 2026-12-17 - Antigravity - deep audit, bug fixes & performance optimization
 
 Owner asked for a deep review, debugging, bug-fixing, and performance optimization pass

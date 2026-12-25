@@ -2,6 +2,7 @@
 
 namespace App\Console;
 
+use App\Services\Agent\Agent;
 use App\Utils\CacheKey;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Foundation\Console\Kernel as ConsoleKernel;
@@ -68,6 +69,14 @@ class Kernel extends ConsoleKernel
         // feed once went a day unnoticed. Sends only on a change of state (and
         // every six hours while it lasts), so running often costs nothing.
         $schedule->command('exchange:watch')->everyFifteenMinutes()->withoutOverlapping();
+
+        // The agents that fetch songs and apps. Asked every minute and started
+        // only when there is something to do; the command itself sees to it
+        // that a second one does not run beside a long download.
+        $schedule->command('agent:run')->everyMinute()->when(fn () => Agent::due())->runInBackground();
+
+        // Uploads nobody finished, files no song uses, old day counts.
+        $schedule->command('music:clean')->dailyAt('04:20')->withoutOverlapping();
     }
 
     protected function commands()

@@ -19,7 +19,7 @@ class StoreCatalog
 
     public static function file(): string
     {
-        return base_path('storage/appstore/apps.json');
+        return (string)config('agent.store_file', base_path('storage/appstore/apps.json'));
     }
 
     public static function load(): array
@@ -33,12 +33,83 @@ class StoreCatalog
         ];
     }
 
+    /**
+     * Written beside the old file and put in its place: whoever reads at that
+     * moment gets the one or the other, never half a list.
+     */
     public static function save(array $data): void
     {
         $file = self::file();
         @mkdir(dirname($file), 0755, true);
-        file_put_contents($file, json_encode($data, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES), LOCK_EX);
+        $text = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+        $new = "$file.new";
+        if (@file_put_contents($new, $text) !== strlen($text) || !@rename($new, $file)) {
+            @unlink($new);
+            // A folder only its owner may add to: into the file itself then.
+            if (@file_put_contents($file, $text, LOCK_EX) !== strlen($text)) abort(500, 'ذخیرهٔ فروشگاه ممکن نشد؛ دسترسی نوشتن در storage/appstore را بررسی کنید');
+        }
         clearstatcache(true, $file);
+    }
+
+    /**
+     * To be kept in a variable from before the list is read until it is saved:
+     * an admin and the apps agent would otherwise undo each other's change.
+     *
+     * @return resource|null
+     */
+    public static function hold()
+    {
+        $dir = dirname(self::file());
+        @mkdir($dir, 0755, true);
+        $lock = @fopen("$dir/.lock", 'c');
+        if (!$lock) return null;
+        flock($lock, LOCK_EX);
+        return $lock; // let go when the variable is gone
+    }
+
+    // ── Apps in the list ───────────────────────────────────────────────────
+
+    /** An id for a new app, never one already in use: the same app for a second platform is a second entry, not a move of the first. */
+    public static function newId(array $data, string $name, string $category): string
+    {
+        $base = trim(preg_replace('/[^a-z0-9]+/', '-', strtolower($name . '-' . $category)), '-') ?: 'app';
+        $taken = [];
+        foreach ($data['categories'] as $cat) {
+            foreach ($cat['apps'] ?? [] as $app) $taken[(string)($app['id'] ?? '')] = true;
+        }
+        $id = $base;
+        for ($n = 2; isset($taken[$id]); $n++) $id = $base . '-' . $n;
+        return $id;
+    }
+
+    /** [data] with [app] in its category: in place of the one that has its id, or as the last. */
+    public static function place(array $data, string $category, string $title, array $app): array
+    {
+        $at = null;
+        foreach ($data['categories'] as $i => $cat) if ($at === null && ($cat['id'] ?? null) === $category) $at = $i;
+        if ($at === null) {
+            $icons = ['android' => '🤖', 'windows' => '💻', 'ios' => '🍎', 'macos' => '🖥️', 'linux' => '🐧'];
+            $data['categories'][] = ['id' => $category, 'title' => $title, 'icon' => $icons[$category] ?? '📦', 'apps' => []];
+            $at = count($data['categories']) - 1;
+        }
+        foreach ($data['categories'][$at]['apps'] ?? [] as $i => $one) {
+            if (($one['id'] ?? null) !== $app['id']) continue;
+            $data['categories'][$at]['apps'][$i] = $app;
+            return $data;
+        }
+        $app['order'] = $app['order'] ?? (count($data['categories'][$at]['apps'] ?? []) + 1);
+        $data['categories'][$at]['apps'][] = $app;
+        return $data;
+    }
+
+    /** Every app of the list with the category it is in: [[category, app], ...]. */
+    public static function apps(array $data): array
+    {
+        $all = [];
+        foreach ($data['categories'] as $cat) {
+            foreach (is_array($cat['apps'] ?? null) ? $cat['apps'] : [] as $app) if (is_array($app)) $all[] = [(string)($cat['id'] ?? ''), $app];
+        }
+        return $all;
     }
 
     /**
@@ -166,10 +237,13 @@ class StoreCatalog
                 $name = self::text($a['name'] ?? null, 80);
                 $url = self::https($a['downloadUrl'] ?? ($a['url'] ?? null));
                 if ($name === null || $url === null) continue;
+                // Smaller files for one kind of Android processor; the app takes the one for its phone.
+                $urls = array_filter(array_map([self::class, 'https'], is_array($a['urls'] ?? null) ? $a['urls'] : []));
                 $apps[] = array_filter([
                     'id' => self::text($a['id'] ?? null, 64) ?? $name,
                     'name' => $name,
                     'url' => $url,
+                    'urls' => $urls ?: null,
                     'description' => self::text($a['description'] ?? null, 500),
                     'icon' => self::https($a['icon'] ?? null),
                     'version' => self::text($a['version'] ?? null, 32),

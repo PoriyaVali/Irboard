@@ -14,7 +14,8 @@ This adds to both prebuilt admin bundles:
     field editor and presets, bulk stock import, units), orders waiting to be
     delivered by hand and delivered ones, banners (title, colour, image, and
     where they lead: a product, a category, a web address or a panel page),
-    and apps to download by platform.
+    apps to download by platform, and the agent that brings such apps (drawn
+    by the music page, patch_admin_music.py).
 
 Everything the API returns goes into the page through textContent or an
 escaping helper, never as markup. All other bytes, including local operator
@@ -108,7 +109,7 @@ function inject(){
  var area=document.getElementById("main-container");if(!area)return;
  injected=true;css();area.innerHTML="";
  var box=document.createElement("div");box.className="block block-rounded dpr";box.style.marginTop="20px";
- box.innerHTML='<div class="block-header block-header-default" style="background:linear-gradient(135deg,#6c5ce7,#a855f7);border-radius:5px 5px 0 0"><h3 class="block-title" style="color:#fff">🛍 فروشگاه</h3><button class="dpr-btn g" id="dprNew" type="button">+ محصول جدید</button></div><div class="block-content"><div style="font-size:12px;color:#888;margin-bottom:8px">هرچه این‌جا تعریف شود، هم در سایت و هم در تب «فروشگاه» اپلیکیشن نمایش داده می‌شود.</div><div class="dpr-tabs" id="dprTabs"><div class="dpr-tab" data-t="products">محصولات</div><div class="dpr-tab" data-t="waiting">منتظر تحویل</div><div class="dpr-tab" data-t="delivered">تحویل‌شده</div><div class="dpr-tab" data-t="banners">بنرها</div><div class="dpr-tab" data-t="apps">برنامه‌ها</div></div><div id="dprBody"></div></div>';
+ box.innerHTML='<div class="block-header block-header-default" style="background:linear-gradient(135deg,#6c5ce7,#a855f7);border-radius:5px 5px 0 0"><h3 class="block-title" style="color:#fff">🛍 فروشگاه</h3><button class="dpr-btn g" id="dprNew" type="button">+ محصول جدید</button></div><div class="block-content"><div style="font-size:12px;color:#888;margin-bottom:8px">هرچه این‌جا تعریف شود، هم در سایت و هم در تب «فروشگاه» اپلیکیشن نمایش داده می‌شود.</div><div class="dpr-tabs" id="dprTabs"><div class="dpr-tab" data-t="products">محصولات</div><div class="dpr-tab" data-t="waiting">منتظر تحویل</div><div class="dpr-tab" data-t="delivered">تحویل‌شده</div><div class="dpr-tab" data-t="banners">بنرها</div><div class="dpr-tab" data-t="apps">برنامه‌ها</div><div class="dpr-tab" data-t="agent">ایجنت برنامه‌ها</div></div><div id="dprBody"></div></div>';
  area.appendChild(box);
  document.getElementById("dprNew").onclick=function(){if(tab==="banners")editBanner(null);else if(tab==="apps")editApp(null);else editProduct(null)};
  Array.prototype.forEach.call(document.querySelectorAll("#dprTabs .dpr-tab"),function(t){t.onclick=function(){tab=t.dataset.t;show()}});
@@ -116,10 +117,16 @@ function inject(){
 }
 function show(){
  Array.prototype.forEach.call(document.querySelectorAll("#dprTabs .dpr-tab"),function(t){t.classList.toggle("on",t.dataset.t===tab)});
+ var old=body();if(old)old.replaceWith(old.cloneNode(false)); // a late answer for the tab before draws nowhere
  var nb=document.getElementById("dprNew");if(nb){nb.style.display=NEW_LABEL[tab]?"":"none";nb.textContent=NEW_LABEL[tab]||""}
- if(tab==="products")listProducts();else if(tab==="banners")listBanners();else if(tab==="apps")listApps();else listDeliveries(tab==="waiting"?0:1);
+ if(tab==="products")listProducts();else if(tab==="banners")listBanners();else if(tab==="apps")listApps();else if(tab==="agent")appsAgent();else listDeliveries(tab==="waiting"?0:1);
 }
 function body(){return document.getElementById("dprBody")}
+// The agent that fetches apps and follows their versions: scripts/admin_music.js.
+function appsAgent(){
+ var el=body();if(!el)return;el.innerHTML="";
+ if(window.irboardAppsAgent)window.irboardAppsAgent(el);else el.innerHTML='<div class="dpr-empty">این بخش در این نسخهٔ پنل نیست</div>';
+}
 
 function listProducts(){
  var el=body();if(!el)return;el.innerHTML='<div class="dpr-empty">در حال بارگذاری…</div>';

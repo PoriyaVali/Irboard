@@ -1,0 +1,146 @@
+# The agents that fetch songs and apps
+
+An admin names sites and lists; the **music agent** brings new songs from
+them into the music page ([music.md](music.md)), the **apps agent** brings
+installers into the store ([digital-products.md](digital-products.md)) and
+follows their new versions. What is found waits for an admin, unless a source
+is set to publish by itself.
+
+Only songs and programs the operator may distribute should be fetched.
+
+| Code (`app/Services/Agent`) | |
+|---|---|
+| `Agent` | sources, items and their states, one run, messages to the admins |
+| `MusicAgent`, `SongFinder`, `SongNames`, `SongPlaces` | songs: finding, naming, the section |
+| `AppAgent`, `AppFinder`, `AppPackage` | apps: finding, checking, versions |
+| `SitePages`, `WebPage`, `WebReader`, `WebTrouble` | reading sites |
+| `../StoreFiles` | the installers and pictures the panel hands out |
+
+## How it runs
+
+The scheduler asks every minute whether there is something to do and only then
+starts `agent:run`. A run lasts at most about four minutes and leaves the rest
+to the next; a second one beside it ends at once (`storage/agent.lock`). The
+scheduler runs as root under aaPanel, so the command takes on the user
+`storage/` belongs to before it writes anything. The web server runs as root
+there, too, and makes the folders for songs and apps as root: those the
+command gives to that user first.
+
+By hand: `php artisan agent:run`. Tables come with `v2board:update`:
+`v2_agent_source`, `v2_agent_item`, `v2_agent_setting`.
+
+A **source** has an address (`address`), a list written by hand (`wanted`, a
+name or an address per line, up to 2000 lines), or both. `every` is the time
+between two looks in minutes (songs 6 hours, apps a day), `per_day` how many
+new items it may bring in a day (0: any number), `auto` publishes by itself.
+
+An **item** is one song, or one app on one platform. Its address or name is
+kept for good, so nothing is fetched twice, and nothing refused comes back.
+
+| State | |
+|---|---|
+| `new` | to be fetched, or tried again later |
+| `offered` | an app in a list; not fetched before an admin chooses it |
+| `waiting` | fetched and checked; an admin decides |
+| `added` | in the music page or the store |
+| `duplicate` | it was there already |
+| `failed`, `missing` | the note says why; `missing` names are looked for daily, songs for 14 days, apps for 7 |
+| `rejected`, `old` | refused; there before the source was added, or beyond its daily share |
+| `opened` | a page of several songs or apps, each an item of its own now |
+
+A failed item is tried again after 15 minutes, 2, 12 and 24 hours. Admins with
+a linked Telegram account get one message an hour at most (setting `notify`).
+
+## Songs
+
+The address may be a site, a page of new songs, an album, an RSS feed, a
+playlist file or a folder of files. Of a list only the newest songs are taken
+at first; with the option `old` the older pages follow little by little.
+
+- Names come from the file's tags and the title of its page, cleaned of
+  adverts and site names. A song whose title or singer cannot be told, or that
+  is not what a wanted name asked for, waits whatever the source is set to.
+- `quality` is 128 or 320. Samples, files under 45 seconds and pages that only
+  look like files are left out; length and format are read from the file.
+- A song the library has is recognised by its content, or by singer, title and
+  length in any spelling. A remix is another song.
+- The section is chosen from the admin's own by what page and file say, or by
+  where the singer's other songs are. `sections` fixes it.
+- A picture that comes with many singers is the site's and is not used.
+- Wanted names are searched for on every site the panel has as a source. One
+  whose song came another way, from a site's own list or an admin, is found.
+
+## Apps
+
+The address may be the page of one app, a list of apps, a project on GitHub or
+the file itself.
+
+- An installer is opened before anything else happens: package, version, name,
+  picture, processors and signer come from the APK, EXE or MSI. A web page
+  under the name of an installer, or a package for another platform, is left
+  out. At most 400 MB.
+- One app means one item for Android and one for Windows; a list gives offers,
+  and an accepted offer goes into the store as soon as it is fetched and in
+  order.
+- **New versions.** An Android update signed with the same certificate
+  replaces the old version by itself. One signed by others waits with a
+  warning, whatever the source is set to. The signature of a Windows program
+  can only be verified on Windows, so those wait unless the source publishes
+  by itself; one without a signature says so. An older version is never taken.
+- What an admin wrote about an app (name, description, order, category) stays
+  when a new version comes. An app deleted from the store is not brought back.
+  An entry made by hand under the same name is taken over only after an
+  admin's word, and so is one whose source was dropped: that one is known by
+  its file, whatever it is called now. Only when it is still the very same
+  file is there nothing to ask.
+- Smaller builds for single processors are kept beside the general one
+  (`urls`), and the app downloads the one for its phone.
+
+Files are in `public/app-files`: `f/<hash>/<name>.apk|exe|msi` and
+`i/<hash>.png`. One that no app uses goes after two days. The app takes only
+https addresses, so `app_url` must be one.
+
+## What keeps it safe
+
+Pages are written by strangers, and the panel stands inside its own network.
+Every address, each redirect included, is resolved first; one that is not on
+the public internet is refused, and the connection goes to the address that
+was checked. Only the usual web ports are used. Pages are read up to 4 MB, at
+one request a second for each site, as `DrMobileAgent`, and `robots.txt` is
+respected for what the agent finds by itself.
+
+A file is never run on the server. That an installer is what it says it is
+does not make it harmless: the hash is shown so that an admin can look it up
+before saying yes.
+
+## Admin API (secure path, `/agent`)
+
+`kind` is `music` or `app`.
+
+| Method | Path | |
+|---|---|---|
+| GET | `/fetch?kind=` | settings, sources with their counts, what waits, when the agent last ran |
+| GET | `/items?kind=&state=&source_id=&page=&size=` | `state`: `waiting`, `done`, `trouble`, `left` or `all` |
+| POST | `/settings` | `notify` |
+| POST | `/source/save` | `id` to change; `kind`, `name`, `address`, `wanted`, `enabled`, `auto`, `every`, `per_day`, `options` |
+| POST | `/source/drop` | `id`; what it brought stays |
+| POST | `/source/run` | `id`: look now (and switch it on) |
+| POST | `/source/test` | `kind`, `address`, `options` → what this address would give |
+| POST | `/item/accept` | `ids`; for songs `sections`, for one app `name` and `description` |
+| POST | `/item/refuse` | `ids` |
+| POST | `/item/again` | `ids`: try once more, also what was refused or taken for a duplicate |
+
+`options` for songs: `sections`, `quality`, `old`, `search`; for apps:
+`platforms` (`android`, `windows`), `search`.
+
+In the web admin the agent for songs is a tab of the music page and the one
+for apps a tab of the store page; both are `agent()` in
+`scripts/admin_music.js`. A waiting song that is shown or deleted on the music
+page itself has its answer, too.
+
+## The copy in Iran
+
+`GET /api/v1/mirror/apps?rev=` works like the list of songs. When `drmobjay`
+adds `X-Mirror-Address` with its own https address it says that it hands these
+files out, and the store links to it from then on. If it is not heard of for
+three days, the links go back to the panel.
