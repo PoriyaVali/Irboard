@@ -32,7 +32,7 @@ What is here
   `v2_agent_*` tables. Old versions of the app ask for none of this.
 
 Checked here
-- Panel suite: 874 tests in three parts, 0 failures, 214 skipped (they need
+- Panel suite: 882 tests in three parts, 0 failures, 214 skipped (they need
   services this machine has not). The new tests fetch from a real little web
   server (`tests/fixtures/little-site.php`) with real APK and EXE files made
   for this, signed with throwaway keys (`tests/fixtures/agent`).
@@ -57,6 +57,28 @@ Checked here
   searched for every day; in the web admin a late answer took away what was
   just being typed into the settings. Duplicates are listed among what was left
   out, no longer among the trouble.
+- 2026-12-25, everything read a second time, with trials as the server really
+  runs (webman as root, as `install.sh` sets it up). Repaired:
+  - `AgentRun.php`: folders that webman made as root for an admin's upload
+    could not be written by the agent, which works as the owner of `storage/`;
+    it stopped at once and no admin saw why. The command now gives those
+    folders (only ours, only root's) to that owner first. Its lock is
+    `storage/agent.lock`. Memory ends at 512 MB.
+  - Two older files, not mine: `RequestLog.php` wrote every 512 KB piece of an
+    uploaded song into the panel's log, and `MysqlLoggerHandler.php` failed on
+    anything over 64 KB, which put the whole statement into
+    `storage/logs/laravel-*.log` instead - some 1.4 MB a megabyte of music.
+    Pieces are not noted any more; long values (a picture, too) are shortened
+    until the row takes them.
+  - `WebReader.php`: a file that was whole when a run broke off failed for good
+    (status 416). `Agent.php`: a file that kills the process is given up after
+    five tries; a day's log that cannot be written stops nothing.
+  - Songs that came into a section (an upload, the agent) while its order was
+    being changed were thrown out of it by saving. `section/tracks` takes `was`
+    now, and gives the songs the section holds; the web admin and the app send
+    it. Without it all is as before.
+  - Tests: `PanelLogTest`, and new ones in `MusicTest` and `MusicAgentTest`;
+    each fails without its repair. The three classes pass on MariaDB as well.
 
 Not done, or not checked
 - Store links lead to the server in Iran only after `drmobjay` (branch of the

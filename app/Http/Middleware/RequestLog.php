@@ -15,7 +15,8 @@ class RequestLog
      */
     public function handle($request, Closure $next)
     {
-        if ($request->method() === 'POST') {
+        // A song arrives in dozens of pieces; its beginning and its end are noted.
+        if ($request->method() === 'POST' && !$request->is('*/music/upload/piece')) {
             $path = $request->path();
             info("POST {$path}");
         };

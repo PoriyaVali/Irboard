@@ -20,9 +20,11 @@ Only songs and programs the operator may distribute should be fetched.
 
 The scheduler asks every minute whether there is something to do and only then
 starts `agent:run`. A run lasts at most about four minutes and leaves the rest
-to the next; a second one beside it ends at once. The scheduler runs as root
-under aaPanel, so the command takes on the user `storage/` belongs to before
-it writes anything.
+to the next; a second one beside it ends at once (`storage/agent.lock`). The
+scheduler runs as root under aaPanel, so the command takes on the user
+`storage/` belongs to before it writes anything. The web server runs as root
+there, too, and makes the folders for songs and apps as root: those the
+command gives to that user first.
 
 By hand: `php artisan agent:run`. Tables come with `v2board:update`:
 `v2_agent_source`, `v2_agent_item`, `v2_agent_setting`.

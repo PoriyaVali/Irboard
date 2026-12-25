@@ -82,3 +82,7 @@ __pycache__/
 # (app/Services/MusicFiles.php). Not part of the code, and too large for it.
 /public/music/
 /storage/app/music-uploads/
+
+# Locks of the agents (app/Console/Commands/AgentRun.php) and of the store's list
+/storage/agent.lock
+/storage/appstore/.lock

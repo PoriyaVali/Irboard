@@ -106,6 +106,12 @@ final class WebReader
                 }, $seconds, $robots, false);
             } catch (WebTrouble $e) {
                 if (is_resource($out)) fclose($out);
+                if ($e->status === 416 && $have) {
+                    // Nothing comes after what is here: from the beginning, to be sure of it.
+                    self::forget($path);
+                    $last = $e;
+                    continue;
+                }
                 if (!$e->passing) {
                     self::forget($path);
                     throw $e;

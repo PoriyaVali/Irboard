@@ -351,7 +351,12 @@ final class Agent
         $source = DB::table('v2_agent_source')->find($item->source_id);
         $followed = $item->kind === self::APPS && in_array($item->state, self::FOLLOWED, true);
         $item->asked = (int)$item->next_at === 1;
-        // Counted before the work: a file that kills the process is not tried for ever.
+        // Counted before the work: a file that kills the process is not tried
+        // for ever. Whatever else goes wrong ends below, the last time as well.
+        if ($item->state === self::FRESH && $item->tries > count(self::AGAIN)) {
+            self::change($item, ['state' => self::FAILED, 'note' => 'کار ایجنت هر بار سر این مورد نیمه‌تمام ماند؛ شاید فایل آن خراب است', 'done_at' => time()]);
+            return;
+        }
         self::change($item, ['tries' => $item->tries + 1, 'next_at' => time() + (self::AGAIN[$item->tries] ?? 86400)]);
         try {
             self::worker($item->kind)::take($item, $source);
@@ -370,8 +375,18 @@ final class Agent
     private static function why(Throwable $e): string
     {
         if ($e instanceof WebTrouble || $e instanceof HttpException) return $e->getMessage();
-        Log::warning('agent: ' . get_class($e) . ' ' . $e->getMessage() . ' at ' . $e->getFile() . ':' . $e->getLine());
+        self::log(get_class($e) . ' ' . $e->getMessage() . ' at ' . $e->getFile() . ':' . $e->getLine());
         return 'خطای داخلی؛ جزئیات در گزارش سرور است';
+    }
+
+    /** The day's log may be root's until the scheduler has seen to it: no reason to stop working. */
+    private static function log(string $text): void
+    {
+        try {
+            Log::warning("agent: $text");
+        } catch (Throwable $e) {
+            // Nowhere to say it.
+        }
     }
 
     // ── Wanted names ───────────────────────────────────────────────────────
@@ -541,7 +556,7 @@ final class Agent
             // Names come from strangers; these signs would be read as formatting.
             (new TelegramService())->sendMessageWithAdmin(str_replace(['*', '`', '[', ']'], ['', '', '(', ')'], implode("\n", $lines)));
         } catch (Throwable $e) {
-            Log::warning('agent: no Telegram message: ' . $e->getMessage());
+            self::log('no Telegram message: ' . $e->getMessage());
         }
     }
 

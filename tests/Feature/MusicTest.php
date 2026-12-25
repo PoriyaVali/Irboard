@@ -230,7 +230,7 @@ class MusicTest extends TestCase
         $this->withHeaders($user)->postJson('/api/v1/user/music/download', ['id' => $song['id']])->assertStatus(404);
         // Before the panel's update has made the tables, on a connection of its own.
         $this->admin('POST', 'settings', ['enabled' => true])->assertOk();
-        config(['database.connections.empty' => config('database.connections.sqlite'), 'database.default' => 'empty']);
+        config(['database.connections.empty' => ['database' => ':memory:'] + config('database.connections.sqlite'), 'database.default' => 'empty']);
         $this->assertSame(['enabled' => false], $this->fetch($user));
         $this->admin('GET', 'fetch')->assertStatus(503);
     }
@@ -377,6 +377,24 @@ class MusicTest extends TestCase
         $this->admin('POST', 'section/save', ['name' => 'x', 'image' => base64_encode('GIF89a....')])->assertStatus(422);
     }
 
+    public function testSongsThatComeWhileASectionIsArrangedStayInIt()
+    {
+        $one = $this->section('یک');
+        [$a, $b, $c] = array_map(fn ($name) => $this->add($name, ['sections' => [$one]])['id'], ['A', 'B', 'C']);
+        $was = $this->admin('GET', 'fetch')->json('data.sections.0.tracks');
+        $this->assertSame([$c, $b, $a], $was);
+        // While they are put in order an upload brings two more, and one is deleted.
+        [$d, $e] = array_map(fn ($name) => $this->add($name, ['sections' => [$one]])['id'], ['D', 'E']);
+        $this->admin('POST', 'track/drop', ['ids' => [$b]])->assertOk();
+        $this->assertSame([$e, $d, $a, $c], $this->admin('POST', 'section/tracks', ['id' => $one, 'ids' => [$a, $b, $c], 'was' => $was])->assertOk()->json('data'));
+        $this->assertSame([$e, $d, $a, $c], $this->admin('GET', 'fetch')->json('data.sections.0.tracks'));
+        // What is taken out on purpose goes, and whoever says nothing means exactly these.
+        $this->assertSame([$c, $d], $this->admin('POST', 'section/tracks', ['id' => $one, 'ids' => [$c, $d], 'was' => [$e, $d, $a, $c]])->json('data'));
+        $this->assertSame([$a], $this->admin('POST', 'section/tracks', ['id' => $one, 'ids' => [$a]])->json('data'));
+        $this->assertSame([], $this->admin('POST', 'section/tracks', ['id' => $one, 'ids' => [], 'was' => [$a]])->json('data'));
+        $this->assertSame([], $this->admin('GET', 'fetch')->json('data.sections.0.tracks'));
+    }
+
     public function testSongsAreChangedAndRemoved()
     {
         [$one, $two] = [$this->section('یک'), $this->section('دو')];
@@ -412,6 +430,25 @@ class MusicTest extends TestCase
         $this->assertSame(MusicLibrary::ICONS, $data['icons']);
         $this->assertSame(0, $data['storage']['used']);
         $this->assertSame(['https://cdn.example.com/files', 'https://two.example.com'], $this->fetch($this->auth($this->makeUser()))['hosts']);
+    }
+
+    public function testThePanelsLogHoldsNeitherSongsNorPictures()
+    {
+        $noise = imagecreatetruecolor(200, 200);
+        for ($i = 0; $i < 40000; $i++) imagesetpixel($noise, $i % 200, intdiv($i, 200), random_int(0, 0xFFFFFF));
+        ob_start();
+        imagepng($noise);
+        $picture = base64_encode(ob_get_clean());
+        $this->assertGreaterThan(65535, strlen($picture));
+        $this->upload($this->song('نسیم شب'))->assertOk();
+        $this->section('پاپ', ['image' => $picture]);
+        $rows = DB::table('v2_log')->where('title', 'like', 'POST %')->orderBy('id')->get();
+        // One line for a song, not one for each of its dozens of pieces.
+        $this->assertSame(['upload/begin', 'upload/finish', 'section/save'], $rows->map(fn ($row) => explode('/music/', $row->title)[1])->all());
+        $sent = json_decode($rows[2]->data, true);
+        $this->assertSame('پاپ', $sent['name'], 'what else was sent is there');
+        $this->assertLessThan(300, strlen($sent['image']));
+        $this->assertStringEndsWith('… (' . strlen($picture) . ' bytes)', $sent['image']);
     }
 
     // ── The copy in Iran, and cleaning up ──────────────────────────────────

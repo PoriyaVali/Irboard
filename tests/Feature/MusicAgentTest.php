@@ -114,7 +114,7 @@ class MusicAgentTest extends TestCase
     private function later(int $seconds): void
     {
         DB::table('v2_agent_source')->update(['next_at' => DB::raw("next_at - $seconds")]);
-        DB::table('v2_agent_item')->where('next_at', '>', 1)->update(['next_at' => DB::raw("max(2, next_at - $seconds)")]);
+        DB::table('v2_agent_item')->where('next_at', '>', 1)->update(['next_at' => DB::raw("case when next_at - $seconds > 2 then next_at - $seconds else 2 end")]);
         DB::table('v2_agent_item')->update(['done_at' => DB::raw("done_at - $seconds")]);
     }
 
@@ -307,6 +307,37 @@ class MusicAgentTest extends TestCase
         $this->assertSame('added', $this->items('state')[0][0]);
     }
 
+    public function testAFileThatWasWholeWhenTheWorkBrokeOffIsNoTrouble()
+    {
+        $song = $this->song('باران', 'سارا');
+        $this->serveFile('/one.mp3', $song, 'audio/mpeg');
+        $this->source(['wanted' => self::$site . '/one.mp3']);
+        // The process died between the last byte and the file's own name.
+        mkdir($this->dir . '/incoming', 0755, true);
+        file_put_contents($this->dir . '/incoming/agent-1.part', $song);
+        file_put_contents($this->dir . '/incoming/agent-1.about', '"' . md5($song) . '"');
+        Agent::work(60);
+        $this->assertSame([['waiting', null]], $this->items('state', 'note'));
+        $this->assertSame(hash('sha256', $song), MusicTrack::first()->hash);
+        $this->assertContains('bytes=' . strlen($song) . '-', array_column($this->asked(), 'range'));
+    }
+
+    public function testAFileThatKillsTheProcessEachTimeIsGivenUp()
+    {
+        $this->serveFile('/one.mp3', $this->song('باران', 'سارا'), 'audio/mpeg');
+        $this->source(['wanted' => self::$site . '/one.mp3']);
+        Agent::work(60);
+        $this->assertNotEmpty($this->asked());
+        // Taken five times, and never came to an end of any kind.
+        DB::table('v2_agent_item')->update(['state' => 'new', 'tries' => 5, 'next_at' => time() - 1, 'note' => null, 'done_at' => null]);
+        Agent::work(60);
+        [[$state, $note]] = $this->items('state', 'note');
+        $this->assertSame('failed', $state);
+        $this->assertStringContainsString('نیمه‌تمام', $note);
+        $this->assertSame([], $this->asked());
+        $this->assertFalse(Agent::due());
+    }
+
     public function testNoAddressLeadsIntoTheServersOwnNetwork()
     {
         $this->serve('/in.mp3', ['to' => 'http://10.0.0.5/secret.mp3']);
@@ -364,6 +395,36 @@ class MusicAgentTest extends TestCase
     }
 
     // ── The panel's side ───────────────────────────────────────────────────
+
+    public function testItCanWriteWhereAWebServerThatRunsAsRootMadeTheFolders()
+    {
+        if (!function_exists('posix_geteuid') || posix_geteuid() !== 0) $this->markTestSkipped('only root can take on another user');
+        $panel = $this->dir . '/panel';
+        mkdir("$panel/storage", 0755, true);
+        mkdir("$panel/storage/app/music-uploads", 0750, true);
+        mkdir("$panel/storage/app/card-receipts", 0750);
+        mkdir("$panel/storage/appstore");
+        mkdir("$panel/public/music/t", 0755, true);
+        touch("$panel/storage/appstore/.lock");
+        chown("$panel/storage", 65534);
+        // In a process of its own: who gives these rights up does not get them back.
+        $run = <<<'PHP'
+            [, $repo, $panel] = $argv;
+            require "$repo/vendor/autoload.php";
+            $app = require "$repo/bootstrap/app.php";
+            $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+            $app->setBasePath($panel);
+            $down = new ReflectionMethod(App\Console\Commands\AgentRun::class, 'stepDown');
+            $down->setAccessible(true);
+            $down->invoke(new App\Console\Commands\AgentRun());
+            $places = ['storage', 'storage/app/music-uploads', 'storage/appstore', 'storage/appstore/.lock', 'public/music/t', 'public/music/c', 'public/app-files/f', 'public/app-files/i'];
+            echo json_encode([posix_geteuid(), array_values(array_filter($places, fn ($place) => !is_writable("$panel/$place")))]);
+            PHP;
+        exec(implode(' ', array_map('escapeshellarg', [PHP_BINARY, '-r', $run, '--', base_path(), $panel])) . ' 2>&1', $said, $status);
+        $this->assertSame([0, '[65534,[]]'], [$status, implode("\n", $said)]);
+        // What is none of its business stays as it was.
+        $this->assertSame([0, 0], [fileowner("$panel/public"), fileowner("$panel/storage/app/card-receipts")]);
+    }
 
     public function testTheSchedulerStartsItOnlyWhenThereIsSomethingToDo()
     {

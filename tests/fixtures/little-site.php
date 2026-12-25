@@ -41,6 +41,10 @@ if (empty($page['unmarked'])) header("ETag: $mark");
 $start = 0;
 if ($range !== null && preg_match('/^bytes=(\d+)-$/', $range, $m) && ($_SERVER['HTTP_IF_RANGE'] ?? '') === $mark) {
     $start = (int)$m[1];
+    if ($start >= strlen($body)) {
+        header('Content-Range: bytes */' . strlen($body), true, 416);
+        return true;
+    }
     http_response_code(206);
     header("Content-Range: bytes $start-" . (strlen($body) - 1) . '/' . strlen($body));
 }

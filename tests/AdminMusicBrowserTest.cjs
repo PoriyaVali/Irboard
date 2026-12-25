@@ -133,7 +133,7 @@ test('sections are made, sorted and filled', async () => {
     assert.deepEqual(admin.sent('music/section/save'), [{ name: 'شب', icon: 'night', show: true }]);
     await page.click('.imu-row[data-id="1"] >> text=آهنگ‌ها'); await page.click('.imu-box .imu-hits >> text=+ افزودن');
     await page.press('.imu-box .imu-list [data-id="2"] .imu-grip', 'ArrowDown'); await page.click('.imu-box >> text=ذخیره'); await page.wait(`!document.querySelector('.imu-box')`);
-    assert.deepEqual(admin.sent('music/section/tracks'), [{ id: 1, ids: [3, 2, 1] }]);
+    assert.deepEqual(admin.sent('music/section/tracks'), [{ id: 1, ids: [3, 2, 1], was: [3, 1] }]);
     await page.click('[data-tab=settings]'); await page.type('.imu-form input[type=number]', '7'); await page.click('.imu-form >> text=ذخیره'); await page.find('text=ذخیره شد');
     assert.deepEqual(admin.sent('music/settings'), [{ enabled: true, daily_limit: '7', active_only: false, hosts: '' }]);
     await page.close();

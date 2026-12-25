@@ -57,8 +57,8 @@ class MusicController extends Controller
     public function sectionTracks(Request $request)
     {
         $this->ready();
-        MusicLibrary::setSectionTracks((int)$request->input('id'), (array)$request->input('ids', []));
-        return $this->json(true);
+        $was = $request->input('was');
+        return $this->json(MusicLibrary::setSectionTracks((int)$request->input('id'), (array)$request->input('ids', []), is_array($was) ? $was : null));
     }
 
     public function trackSave(Request $request)

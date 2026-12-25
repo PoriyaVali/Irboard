@@ -78,7 +78,7 @@ tracks[{id, title, artist, album, file, size, duration, cover, color, lyrics, ad
 | POST | `/section/save` | `id` to change; `name`, `icon`, `show`, `image` (base64) or `remove_image` |
 | POST | `/section/drop` | `id`; the songs stay |
 | POST | `/section/sort` | `ids` in the new order |
-| POST | `/section/tracks` | `id`, `ids`: the songs of a section in their order |
+| POST | `/section/tracks` | `id`, `ids`: the songs of a section in their order; `was`: what it held when somebody began to arrange it, so that songs that came since stay → the songs it holds now |
 | POST | `/track/save` | `id`, and what changes of `title`, `artist`, `album`, `lyrics`, `show`, `sections`, `cover` (base64), `remove_cover` |
 | POST | `/track/change` | `ids`, and `show`, `add_section` or `remove_section` |
 | POST | `/track/drop` | `ids`; the files go, too |

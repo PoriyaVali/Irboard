@@ -228,18 +228,30 @@ final class MusicLibrary
         self::changed();
     }
 
-    /** The songs of a section, all of them, in this order. */
-    public static function setSectionTracks(int $sectionId, array $ids): void
+    /**
+     * The songs of a section, all of them, in this order. [was] is what it held
+     * when somebody began to arrange it: what an upload or the agent has put
+     * there since stays, in front, where new songs go.
+     *
+     * @return int[] the songs it holds now
+     */
+    public static function setSectionTracks(int $sectionId, array $ids, ?array $was = null): array
     {
         if (!MusicSection::where('id', $sectionId)->exists()) abort(404, 'این بخش یافت نشد');
-        $known = array_flip(MusicTrack::pluck('id')->all());
-        $rows = [];
-        foreach (self::ids($ids) as $id) if (isset($known[$id])) $rows[] = ['section_id' => $sectionId, 'track_id' => $id, 'sort' => count($rows)];
-        DB::transaction(function () use ($sectionId, $rows) {
-            DB::table('v2_music_section_track')->where('section_id', $sectionId)->delete();
+        $known = MusicTrack::pluck('id')->map(fn ($id) => (int)$id)->all();
+        $ids = array_values(array_intersect(self::ids($ids), $known));
+        DB::transaction(function () use ($sectionId, $was, &$ids) {
+            $inside = DB::table('v2_music_section_track')->where('section_id', $sectionId);
+            if ($was !== null) {
+                $now = (clone $inside)->orderBy('sort')->orderBy('track_id')->lockForUpdate()->pluck('track_id')->map(fn ($id) => (int)$id)->all();
+                $ids = array_merge(array_values(array_diff($now, self::ids($was), $ids)), $ids);
+            }
+            $inside->delete();
+            $rows = array_map(fn ($id, $sort) => ['section_id' => $sectionId, 'track_id' => $id, 'sort' => $sort], $ids, array_keys($ids));
             foreach (array_chunk($rows, 200) as $some) DB::table('v2_music_section_track')->insert($some);
         });
         self::changed();
+        return $ids;
     }
 
     // ── Songs ──────────────────────────────────────────────────────────────

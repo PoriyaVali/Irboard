@@ -620,7 +620,8 @@ function sectionSongs(one) {
   rows();
   hits();
   dialog('آهنگ‌های «' + one.name + '»', h('div', {}, search, results, h('h5.imu-sub', {}, 'ترتیب در این بخش'), list), [['ذخیره', function (d) {
-    return ask('/music/section/tracks', {id: one.id, ids: ids}).then(function () { d.close(); say('ذخیره شد'); return reload(); });
+    // What it held when this was opened: songs that came since are not lost.
+    return ask('/music/section/tracks', {id: one.id, ids: ids, was: one.tracks}).then(function () { d.close(); say('ذخیره شد'); return reload(); });
   }, 'g']], true);
 }
 

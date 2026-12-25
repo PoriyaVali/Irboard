@@ -42,6 +42,7 @@ final class MusicUploads
         if ($track) return ['track' => MusicLibrary::trackForAdmin($track)];
         $dir = MusicFiles::ready(MusicFiles::incoming());
         $part = "$dir/$hash.part";
+        clearstatcache(true, $part);
         $offset = is_file($part) ? (int)filesize($part) : 0;
         if ($offset > $size) {
             @unlink($part);
