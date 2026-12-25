@@ -33,7 +33,7 @@ async function answer({ path, method, body, url }) {
     const p = panel;
     if (p.refuse && path === p.refuse) return { status: 422, message: 'پنل این را نپذیرفت' };
     switch (path) {
-        case 'music/fetch': return { data: { settings: p.settings, icons: ['music', 'mic', 'party', 'night'], sections: p.sections, tracks: p.tracks, storage: { used: 5000000, room: 900000000, max_file: 1000, piece: 4 } } };
+        case 'music/fetch': await p.hold; return { data: { settings: p.settings, icons: ['music', 'mic', 'party', 'night'], sections: p.sections, tracks: p.tracks, storage: { used: 5000000, room: 900000000, max_file: 1000, piece: 4 } } };
         case 'music/stats': return { data: { days: Array.from({ length: +url.searchParams.get('days') }, (_, i) => ({ day: 20260900 + 1 + i % 30, plays: i, downloads: 0 })), plays: 21, downloads: 0, downloaders: 0, tracks: [{ id: 1, plays: 21, downloads: 0 }, { id: 99, plays: 1, downloads: 0 }] } };
         case 'music/upload/begin': return { data: p.known ? { track: p.known } : { id: body.hash, offset: p.offset } };
         case 'music/upload/piece': if (p.fail-- > 0) return { status: 503, message: 'busy' }; return { data: { offset: body.offset + Buffer.from(body.data, 'base64').length } };
@@ -136,6 +136,28 @@ test('sections are made, sorted and filled', async () => {
     assert.deepEqual(admin.sent('music/section/tracks'), [{ id: 1, ids: [3, 2, 1] }]);
     await page.click('[data-tab=settings]'); await page.type('.imu-form input[type=number]', '7'); await page.click('.imu-form >> text=ذخیره'); await page.find('text=ذخیره شد');
     assert.deepEqual(admin.sent('music/settings'), [{ enabled: true, daily_limit: '7', active_only: false, hosts: '' }]);
+    await page.close();
+});
+
+test('an answer that takes its time leaves alone what the admin does meanwhile', async () => {
+    const page = await admin.open('/music'), hold = () => { let go; panel.hold = new Promise(done => { go = done; }); return go; };
+    const hide = async () => { await page.click('.imu-bulk >> text=پنهان'); await page.find('text=برای ۱ آهنگ انجام شد'); };
+    let go = null;
+    await page.click('.imu-row[data-id="2"] input');
+    go = hold(); await hide();
+    await page.evaluate(`__find('input[type=search]').focus()`); await page.type('input[type=search]', 'آهنگ');
+    panel.tracks = [track(2), track(4)]; go(); await page.find('.imu-row[data-id="4"]');
+    assert.deepEqual(await page.evaluate(`[document.activeElement.type,document.activeElement.value]`), ['search', 'آهنگ']);
+
+    go = hold(); await hide();
+    await page.click('[data-tab=settings]'); await page.type('.imu-form input[type=number]', '7');
+    panel.settings = { ...panel.settings, enabled: false }; go(); await page.find('#imuState:not(.on)');
+    panel.refuse = 'music/settings'; await page.click('.imu-form >> text=ذخیره'); await page.find('text=پنل این را نپذیرفت');
+    await page.click('.imu-form >> text=ذخیره'); await delay(200);
+    assert.equal(await page.evaluate(`__find('.imu-form input[type=number]').value`), '7');
+    panel.refuse = null; panel.settings = { ...panel.settings, enabled: true, daily_limit: 7, hosts: ['https://a.example'] };
+    await page.click('.imu-form >> text=ذخیره'); await page.find('#imuState.on');
+    assert.deepEqual(await page.evaluate(`[__find('.imu-form input[type=number]').value,__find('.imu-form textarea').value]`), ['7', 'https://a.example'], 'saved: as the panel has it');
     await page.close();
 });
 

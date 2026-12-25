@@ -48,7 +48,7 @@ panel's other address when an answer gets lost.
 | GET | `/fetch?rev=` | the list, see below; without `sections` and `tracks` when `rev` is the present one |
 | GET | `/lyrics?id=` | the words of a song |
 | POST | `/download` | `id` → the quota and `granted`. A song granted before is granted again without counting |
-| POST | `/played` | `ids`: songs played to the end, at most one count per song, account and half hour |
+| POST | `/played` | `ids`: songs that were listened to, at least half of each or four minutes; at most one count per song, account and half hour |
 | POST | `/like` | `id`, `on` |
 
 `/fetch` answers `{enabled: false}`, or

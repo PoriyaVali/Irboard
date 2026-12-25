@@ -348,6 +348,57 @@ class AppAgentTest extends TestCase
         $this->assertSame('android/clock', $this->items('app_id')[0][0]);
     }
 
+    public function testAnAppWhoseSourceIsAddedAgainIsNotInTheStoreTwice()
+    {
+        $this->offer('/dl/clock-1.2.0.apk', 'clock-1.2.0.apk');
+        $input = ['address' => $this->serve('/clock/', $this->appPage('/dl/clock-1.2.0.apk'))];
+        $first = $this->source($input);
+        Agent::work(60);
+        Agent::accept([1], ['name' => 'زمان من', 'description' => 'توضیح من']);
+        Agent::dropSource((int)$first->id);
+        // The same file: it only is looked after again, without a question.
+        $second = $this->source($input);
+        Agent::work(60);
+        $this->assertSame([['زمان من', 'added', null, 'android/clock-android']], $this->items('name', 'state', 'note', 'app_id'));
+        $this->assertSame([['android', 'زمان من', '1.2.0']], $this->store());
+        $this->assertSame('توضیح من', StoreCatalog::apps(StoreCatalog::load())[0][1]['description']);
+        $this->assertSame(['clock-1.2.0.apk'], $this->kept());
+
+        // With a newer one meanwhile the admin is asked, and told when others signed it.
+        Agent::dropSource((int)$second->id);
+        $this->offer('/dl/clock-1.3.0.apk', 'clock-1.3.0-other-signer.apk');
+        $this->serve('/clock/', $this->appPage('/dl/clock-1.3.0.apk', null, '1.3.0'));
+        $this->source($input + ['auto' => true]);
+        Agent::work(60);
+        [[$state, $note]] = $this->items('state', 'note');
+        $this->assertSame('waiting', $state);
+        $this->assertStringStartsWith('«زمان من» در فروشگاه هست؛ با تأیید شما', $note);
+        $this->assertStringContainsString('امضای این نسخه با نسخهٔ قبلی فرق دارد', $note);
+        $this->assertSame([['android', 'زمان من', '1.2.0']], $this->store());
+        $this->offer('/dl/clock-1.3.0.apk', 'clock-1.3.0.apk');
+        Agent::refuse([DB::table('v2_agent_item')->value('id')]);
+        Agent::again([DB::table('v2_agent_item')->value('id')]);
+        Agent::work(60);
+        $this->assertStringNotContainsString('امضا', $this->items('note')[0][0]);
+        Agent::accept([DB::table('v2_agent_item')->value('id')]);
+        $this->assertSame([['android', 'زمان من', '1.3.0']], $this->store());
+    }
+
+    public function testAnInstallerThatDoesNotSayWhatItIsIsNobodysTwin()
+    {
+        $msi = fn (string $what) => "\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1" . str_repeat($what, 500);
+        $page = fn (string $path, string $title, string $file) => $this->serve($path, $this->html($title, "<a href=\"$file\">Download for Windows</a>"));
+        $this->serveFile('/dl/one.msi', $msi('one'), 'application/x-msi');
+        $this->serveFile('/dl/two.msi', $msi('two'), 'application/x-msi');
+        $this->serveFile('/dl/copy.msi', $msi('one'), 'application/x-msi');
+        $this->offer('/dl/setup.exe', 'messenger-5.8.3.exe');
+        foreach ([$page('/one/', 'First Tool', '/dl/one.msi'), $page('/m/', 'Test Messenger', '/dl/setup.exe'), $page('/two/', 'Second Tool', '/dl/two.msi'), $page('/copy/', 'Third Tool', '/dl/copy.msi')] as $address) {
+            $this->source(['address' => $address, 'options' => ['platforms' => ['windows']]]);
+        }
+        Agent::work(60);
+        $this->assertSame([['First Tool', 'waiting'], ['Test Messenger', 'waiting'], ['Second Tool', 'waiting'], ['Third Tool', 'duplicate']], $this->items());
+    }
+
     public function testAnAppDeletedFromTheStoreStaysAway()
     {
         $this->offer('/dl/clock-1.2.0.apk', 'clock-1.2.0.apk');

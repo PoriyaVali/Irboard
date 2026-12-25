@@ -252,6 +252,32 @@ class MusicAgentTest extends TestCase
         $this->assertSame('feed', Agent::unpack(DB::table('v2_agent_source')->find($site->id)->state)['search'], 'the way that worked is kept');
     }
 
+    public function testAWantedNameThatCameAnotherWayIsFound()
+    {
+        $this->source(['wanted' => "سارا - باران\nکامران دریا\nمهراد - شب"]);
+        Agent::work(60);
+        $this->assertSame(['missing', 'missing', 'missing'], array_column($this->items('state'), 0));
+        // From a site's own list, which has no search; another song of the same singer is not it.
+        foreach ([['sara', 'سارا', 'باران'], ['kamran', 'کامران', 'دریا'], ['mehrad', 'مهراد', 'شب‌های تهران']] as [$file, $singer, $title]) {
+            $this->songPage("/new/$file/", "دانلود آهنگ $singer به نام $title", $file, $this->song($title, $singer));
+        }
+        $this->serve('/new/', $this->html('آهنگ‌ها', implode('', array_map(fn ($file) => "<h2><a href=\"/new/$file/\">دانلود آهنگ $file</a></h2>", ['sara', 'kamran', 'mehrad']))));
+        $this->source(['address' => self::$site . '/new/']);
+        Agent::work(60);
+        $items = array_slice($this->items('state', 'note'), 0, 3);
+        $this->assertSame([['duplicate', 'این آهنگ در موزیک هست: سارا - باران'], ['duplicate', 'این آهنگ در موزیک هست: کامران - دریا']], array_slice($items, 0, 2));
+        $this->assertSame('missing', $items[2][0], 'that is another song');
+        // Which is no trouble, unlike the one that is not to be found.
+        $this->assertSame(['کامران دریا', 'سارا - باران'], array_column(Agent::items(Agent::MUSIC, ['state' => 'left'])['items'], 'name'));
+        $this->assertSame(['مهراد - شب'], array_column(Agent::items(Agent::MUSIC, ['state' => 'trouble'])['items'], 'name'));
+        // Wanted once it is there: it is not even looked for.
+        $this->asked();
+        $this->source(['wanted' => 'سارا - باران']);
+        Agent::work(60);
+        $this->assertSame(['duplicate'], array_column(array_slice($this->items('state'), -1), 0));
+        $this->assertSame([], $this->asked());
+    }
+
     // ── Trouble ────────────────────────────────────────────────────────────
 
     public function testWhatFailsIsTriedAgainLaterAndHoldsNothingUp()
@@ -387,6 +413,8 @@ class MusicAgentTest extends TestCase
         $call('POST', 'source/test', ['kind' => 'music', 'address' => self::$site . '/nothing/'])->assertStatus(422);
         $call('POST', 'settings', ['notify' => 0])->assertOk();
         $this->assertFalse($call('GET', 'fetch', ['kind' => 'music'])->json('data.settings.notify'));
+        // Pressed again in the same second there is nothing left to change.
+        foreach ([1, 2, 3] as $press) $call('POST', 'source/run', ['id' => $id])->assertOk();
         $call('POST', 'source/drop', ['id' => $id])->assertOk();
         $call('POST', 'source/run', ['id' => $id])->assertStatus(404);
     }

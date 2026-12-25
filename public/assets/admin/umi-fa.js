@@ -120147,7 +120147,7 @@ function badge(count) {
   var node = document.querySelector('#irboard-music [data-tab=agent]');
   if (node) fill(node, 'ایجنت', count > 0 && h('sup', {}, num(count)));
 }
-function reload() { return ask('/music/fetch').then(function (fresh) { data = fresh; if (body) draw(); }); }
+function reload() { return ask('/music/fetch').then(function (fresh) { data = fresh; redraw(); }); }
 
 function page(area) {
   var tabs = h('div.imu-tabs', {role: 'tablist'});
@@ -120166,14 +120166,26 @@ function page(area) {
 }
 function draw() {
   if (!body || !data) return;
+  head();
+  fill(body);
+  ({songs: songs, sections: sections, agent: function () { agent('music', body); }, stats: stats, settings: settings})[tab]();
+}
+/** The same once an answer is there, which may take its time: what the admin does meanwhile goes on. */
+function redraw() {
+  if (!body || !data) return;
+  var at = document.activeElement, seeks = at && at.type === 'search' && body.contains(at);
+  if (body.querySelector('.imu-form.typed') || (tab === 'agent' && body.querySelector('.imu-agent'))) return head();
+  draw();
+  at = seeks && body.querySelector('input[type=search]');
+  if (at) at.focus();
+}
+function head() {
   Array.prototype.forEach.call(document.querySelectorAll('#irboard-music .imu-tab'), function (one) {
     one.classList.toggle('on', one.dataset.tab === tab);
     one.setAttribute('aria-selected', one.dataset.tab === tab ? 'true' : 'false');
   });
   var chip = document.getElementById('imuState');
   if (chip) { chip.className = 'imu-state' + (data.settings.enabled ? ' on' : ''); chip.textContent = data.settings.enabled ? 'روشن' : 'خاموش'; }
-  fill(body);
-  ({songs: songs, sections: sections, agent: function () { agent('music', body); }, stats: stats, settings: settings})[tab]();
 }
 
 // ── Songs ─────────────────────────────────────────────────────────────────
@@ -120267,7 +120279,7 @@ function editSong(one, saved) {
     h('p.imu-note', {}, bits([size(one.size), one.bitrate && num(one.bitrate) + ' kbps', length(one.duration), 'افزوده‌شده ' + ago(one.added)]))), [
     ['ذخیره', function (d) {
       return ask('/music/track/save', Object.assign({id: one.id, title: title.value, artist: artist.value, album: album.value, lyrics: lyrics.value, show: show.input.checked, sections: inside.value()}, image.value()))
-        .then(function (track) { put(track); d.close(); say('ذخیره شد'); if (saved) saved(track); else draw(); });
+        .then(function (track) { put(track); d.close(); say('ذخیره شد'); if (saved) saved(track); else redraw(); });
     }, 'g'],
     ['حذف آهنگ', function (d) { dropSongs([one.id], d.close); }, 'r']], true);
 }
@@ -120386,13 +120398,13 @@ function sections() {
     ask('/music/section/sort', {ids: ids}).then(function () {
       data.sections.sort(function (a, b) { return ids.indexOf(a.id) - ids.indexOf(b.id); });
       say('ترتیب ذخیره شد');
-    }).catch(function (error) { trouble(error); draw(); });
+    }).catch(function (error) { trouble(error); redraw(); });
   });
   data.sections.forEach(function (one) {
     list.appendChild(h('div.imu-row' + (one.show ? '' : '.hidden'), {'data-id': String(one.id)}, grip(), sectionPicture(one),
       h('div.imu-name', {}, h('b', {}, one.name), h('span', {}, num(one.tracks.length) + ' آهنگ' + (one.show ? '' : ' · پنهان'))),
       h('div.imu-acts', {}, button('آهنگ‌ها', function () { sectionSongs(one); }), button('ویرایش', function () { editSection(one); }, 'l'),
-        button(one.show ? 'پنهان' : 'نمایش', function (e) { busy(e, function () { return ask('/music/section/save', {id: one.id, show: !one.show}).then(function () { one.show = !one.show; draw(); }); }); }, 'l'),
+        button(one.show ? 'پنهان' : 'نمایش', function (e) { busy(e, function () { return ask('/music/section/save', {id: one.id, show: !one.show}).then(function () { one.show = !one.show; redraw(); }); }); }, 'l'),
         button('حذف', function () { sure('بخش «' + one.name + '» حذف شود؟ آهنگ‌هایش در پنل می‌مانند.', 'حذف', function () { return ask('/music/section/drop', {id: one.id}).then(reload); }); }, 'r'))));
   });
   add(body, [h('div.imu-line', {}, button('+ بخش تازه', function () { editSection(null); }, 'g'), h('small', {}, 'ترتیب این فهرست همان ترتیب برنامه است.')), list,
@@ -120517,10 +120529,15 @@ function settings() {
   var limit = h('input', {type: 'number', min: '0', max: '1000', value: String(now.daily_limit), style: 'max-width:140px'});
   var active = toggle('دانلود فقط با اشتراک فعال', now.active_only, null, 'پخش آنلاین همیشه برای همه آزاد است.');
   var hosts = h('textarea', {rows: '3', placeholder: 'https://dl.example.com', style: 'direction:ltr'}, now.hosts.join('\n'));
-  add(body, [h('div.imu-form', {}, on, field('سقف دانلود هر کاربر در روز', limit, 'صفر یعنی دانلود خاموش است. روز، نیمه‌شب به وقت ایران عوض می‌شود.'), active,
+  function save() {
+    form.classList.remove('typed');
+    return ask('/music/settings', {enabled: on.input.checked, daily_limit: limit.value, active_only: active.input.checked, hosts: hosts.value})
+      .then(function () { say('ذخیره شد'); return reload(); }, function (error) { form.classList.add('typed'); throw error; });
+  }
+  var form = h('div.imu-form', {oninput: function () { form.classList.add('typed'); }}, on, field('سقف دانلود هر کاربر در روز', limit, 'صفر یعنی دانلود خاموش است. روز، نیمه‌شب به وقت ایران عوض می‌شود.'), active,
     field('نشانی‌های دیگر فایل‌ها (اختیاری)', hosts, 'هر خط یک نشانی https که همین فایل‌ها را زیر /music/ می‌دهد. برنامه اول این‌ها را امتحان می‌کند. سرور ایران نیازی به نوشتن ندارد.'),
-    button('ذخیره', function (e) { busy(e, function () { return ask('/music/settings', {enabled: on.input.checked, daily_limit: limit.value, active_only: active.input.checked, hosts: hosts.value}).then(function () { say('ذخیره شد'); return reload(); }); }); }, 'g')),
-    h('p.imu-note', {}, 'فضای آهنگ‌ها: ' + size(data.storage.used) + (data.storage.room === null ? '' : ' · جای خالی برای آهنگ تازه: ' + size(data.storage.room)))]);
+    button('ذخیره', function (e) { busy(e, save); }, 'g'));
+  add(body, [form, h('p.imu-note', {}, 'فضای آهنگ‌ها: ' + size(data.storage.used) + (data.storage.room === null ? '' : ' · جای خالی برای آهنگ تازه: ' + size(data.storage.room)))]);
 }
 
 // ── The agents ────────────────────────────────────────────────────────────
@@ -120668,7 +120685,7 @@ function agent(kind, box) {
   // What became of everything else.
   function paintOthers() {
     var counts = all.counts, of = function (keys) { return keys.reduce(function (sum, key) { return sum + (counts[key] || 0); }, 0); };
-    var groups = [['done', 'اضافه‌شده', of(['added'])], ['trouble', 'مشکل‌دار', of(['failed', 'missing', 'duplicate'])], ['left', 'کنار گذاشته', of(['old', 'rejected'])]];
+    var groups = [['done', 'اضافه‌شده', of(['added'])], ['trouble', 'مشکل‌دار', of(['failed', 'missing'])], ['left', 'کنار گذاشته', of(['duplicate', 'old', 'rejected'])]];
     if (!groups.some(function (one) { return one[2]; })) return fill(others);
     if (!groups.some(function (one) { return one[0] === group && one[2]; })) group = groups.filter(function (one) { return one[2]; })[0][0];
     var list = h('div.imu-list.quiet', {}, h('div.imu-empty', {}, 'در حال بارگذاری…')), foot = h('div.imu-more');

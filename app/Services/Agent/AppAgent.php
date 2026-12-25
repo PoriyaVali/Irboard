@@ -225,18 +225,23 @@ final class AppAgent
     {
         $now = $data['app'] ?? null;
         $doubt = null;
+        $back = false;
         if ($now) {
             if (!self::sameId($now, $app)) $doubt = 'فایل تازهٔ این صفحه برنامهٔ دیگری است' . ($app['id'] === null ? '' : ": {$app['id']}");
             elseif ($now['signer'] !== null && $app['signer'] !== $now['signer']) $doubt = 'امضای این نسخه با نسخهٔ قبلی فرق دارد؛ شاید دست‌کاری شده باشد';
         } else {
-            [$twin, $entry] = empty($data['anyway']) ? self::twins($item, $data['platform'], $app) : [null, null];
+            [$twin, $entry, $there] = empty($data['anyway']) ? self::twins($item, $data['platform'], $app) : [null, null, null];
             if ($twin) {
                 Agent::change($item, ['state' => Agent::SAME, 'done_at' => time(), 'name' => $app['name'], 'data' => $data, 'note' => "این برنامه از منبع دیگری هم می‌آید: $twin->name"]);
                 return;
             }
-            $data['takes'] = $entry[0] ?? null;
-            if ($entry) $doubt = "«{$entry[1]}» در فروشگاه هست؛ با تأیید شما لینک و نسخهٔ آن عوض می‌شود";
-            elseif ($data['platform'] === 'windows' && $app['signer'] === null && !$source->auto) $doubt = 'این برنامه امضای دیجیتال ندارد';
+            $data['takes'] = $entry ? $data['platform'] . '/' . $entry['id'] : null;
+            // The very file the store has, whose source was taken away and is here again: nothing changes for anybody.
+            $back = $there && $there['hash'] === $app['hash'];
+            if ($entry && !$back) {
+                $doubt = "«{$entry['name']}» در فروشگاه هست؛ با تأیید شما لینک و نسخهٔ آن عوض می‌شود";
+                if ($there && $there['signer'] !== null && $app['signer'] !== $there['signer']) $doubt .= '. امضای این نسخه با نسخهٔ قبلی فرق دارد؛ شاید دست‌کاری شده باشد';
+            } elseif (!$back && $data['platform'] === 'windows' && $app['signer'] === null && !$source->auto) $doubt = 'این برنامه امضای دیجیتال ندارد';
         }
 
         self::drop($data['next'] ?? null);
@@ -245,7 +250,7 @@ final class AppAgent
         $app['builds'] = $data['platform'] === 'android' ? self::builds($item, $app, $data, $file) : [];
         $data['next'] = $app;
         Agent::change($item, ['state' => Agent::WAITS, 'name' => $app['name'], 'note' => $doubt, 'data' => $data, 'done_at' => time(), 'next_at' => 0, 'tries' => 0]);
-        if ($doubt !== null || !($source->auto || ($now ? $data['platform'] === 'android' : !empty($data['chosen'])))) return;
+        if ($doubt !== null || !($back || $source->auto || ($now ? $data['platform'] === 'android' : !empty($data['chosen'])))) return;
         self::publish($item, null);
         Agent::change($item, ['state' => Agent::ADDED]);
     }
@@ -258,9 +263,18 @@ final class AppAgent
         return $plain($a) === $plain($b);
     }
 
+    /** Whether both say which app they are, and it is one app. */
+    private static function isOne(?array $a, array $b): bool
+    {
+        return $a && (($a['hash'] ?? null) === $b['hash'] || $a['id'] !== null && $b['id'] !== null && self::sameId($a, $b));
+    }
+
     /**
-     * The item that brings the same app from elsewhere, or else the entry an
-     * admin made for it by hand: ["android/telegram", "Telegram"].
+     * The item that brings the same app from elsewhere, or else the store's
+     * entry for it that no item keeps up to date: one an admin made by hand,
+     * or one whose source is gone. Of the latter also what its file is.
+     *
+     * @return array{0: ?object, 1: ?array, 2: ?array}
      */
     private static function twins(object $item, string $platform, array $app): array
     {
@@ -268,14 +282,22 @@ final class AppAgent
         foreach (DB::table('v2_agent_item')->where('kind', Agent::APPS)->whereIn('state', [Agent::ADDED, Agent::WAITS])->where('id', '<>', $item->id)->orderBy('id')->get() as $other) {
             $data = Agent::unpack($other->data);
             if (($data['platform'] ?? null) !== $platform) continue;
-            if ($app['id'] !== null && self::sameId($data['next'] ?? $data['app'] ?? ['id' => null, 'type' => 'apk'], $app)) return [$other, null];
+            if (self::isOne($data['next'] ?? $data['app'] ?? null, $app)) return [$other, null, null];
             if ($other->app_id !== null) $taken[$other->app_id] = true;
         }
+        $free = [];
         foreach (StoreCatalog::apps(StoreCatalog::load()) as [$category, $entry]) {
-            $id = $category . '/' . ($entry['id'] ?? '');
-            if ($category === $platform && !isset($taken[$id]) && SongNames::key((string)($entry['name'] ?? '')) === SongNames::key($app['name'])) return [null, [$id, $entry['name']]];
+            if ($category === $platform && isset($entry['id'], $entry['name']) && !isset($taken["$category/{$entry['id']}"])) $free[] = $entry;
         }
-        return [null, null];
+        // The file tells which app it is, whatever an admin calls it.
+        foreach ($free as $entry) {
+            $file = StoreFiles::named($entry['downloadUrl'] ?? null);
+            $path = StoreFiles::root() . "/$file";
+            $there = $file === null ? null : AppPackage::read($path);
+            if ($there && self::isOne($there += ['hash' => hash_file('sha256', $path)], $app)) return [null, $entry, $there];
+        }
+        foreach ($free as $entry) if (SongNames::key((string)$entry['name']) === SongNames::key($app['name'])) return [null, $entry, null];
+        return [null, null, null];
     }
 
     /** The app's name in the letters of file names and ids, from wherever it has one. */

@@ -65,7 +65,8 @@ at first; with the option `old` the older pages follow little by little.
 - The section is chosen from the admin's own by what page and file say, or by
   where the singer's other songs are. `sections` fixes it.
 - A picture that comes with many singers is the site's and is not used.
-- Wanted names are searched for on every site the panel has as a source.
+- Wanted names are searched for on every site the panel has as a source. One
+  whose song came another way, from a site's own list or an admin, is found.
 
 ## Apps
 
@@ -87,7 +88,9 @@ the file itself.
 - What an admin wrote about an app (name, description, order, category) stays
   when a new version comes. An app deleted from the store is not brought back.
   An entry made by hand under the same name is taken over only after an
-  admin's word.
+  admin's word, and so is one whose source was dropped: that one is known by
+  its file, whatever it is called now. Only when it is still the very same
+  file is there nothing to ask.
 - Smaller builds for single processors are kept beside the general one
   (`urls`), and the app downloads the one for its phone.
 

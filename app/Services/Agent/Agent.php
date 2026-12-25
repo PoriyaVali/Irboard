@@ -187,7 +187,10 @@ final class Agent
     /** The source is looked at in the next minute. */
     public static function runSource(int $id): void
     {
-        if (!DB::table('v2_agent_source')->where('id', $id)->update(['next_at' => 0, 'enabled' => 1, 'updated_at' => time()])) abort(404, 'این منبع یافت نشد');
+        $source = DB::table('v2_agent_source')->where('id', $id);
+        // Asked first: a second press in the same second changes no row.
+        if (!$source->exists()) abort(404, 'این منبع یافت نشد');
+        $source->update(['next_at' => 0, 'enabled' => 1, 'updated_at' => time()]);
     }
 
     // ── Items ──────────────────────────────────────────────────────────────
@@ -257,6 +260,7 @@ final class Agent
         $until = microtime(true) + $seconds;
         $did = ['looked' => 0, 'done' => 0];
         AppFinder::forget();
+        MusicAgent::forget();
         while (microtime(true) < $until) {
             $source = DB::table('v2_agent_source')->where('enabled', 1)->where('next_at', '<=', time())->orderBy('next_at')->orderBy('id')->first();
             if (!$source) break;
@@ -486,15 +490,15 @@ final class Agent
         ];
     }
 
-    /** One page of items: `state` is waiting, done, trouble or all. */
+    /** One page of items: `state` is waiting, done, trouble, left or all. */
     public static function items(string $kind, array $input): array
     {
         if ($kind === self::MUSIC) MusicAgent::settle();
         $groups = [
             'waiting' => [self::WAITS, self::OFFERED],
             'done' => [self::ADDED],
-            'trouble' => [self::FAILED, self::MISSING, self::SAME],
-            'left' => [self::OLD, self::REFUSED],
+            'trouble' => [self::FAILED, self::MISSING],
+            'left' => [self::SAME, self::OLD, self::REFUSED],
             'all' => array_values(array_diff(self::STATES, [self::OPENED])),
         ];
         $query = DB::table('v2_agent_item')->where('kind', $kind)->whereIn('state', $groups[$input['state'] ?? 'all'] ?? $groups['all']);

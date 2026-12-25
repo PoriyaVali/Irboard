@@ -32,7 +32,7 @@ What is here
   `v2_agent_*` tables. Old versions of the app ask for none of this.
 
 Checked here
-- Panel suite: 871 tests in three parts, 0 failures, 214 skipped (they need
+- Panel suite: 874 tests in three parts, 0 failures, 214 skipped (they need
   services this machine has not). The new tests fetch from a real little web
   server (`tests/fixtures/little-site.php`) with real APK and EXE files made
   for this, signed with throwaway keys (`tests/fixtures/agent`).
@@ -44,8 +44,19 @@ Checked here
 
 - The web admin's page against a real copy of the panel in Chromium (desktop,
   phone width, dark): uploads, listening, editing, sorting, both agents with
-  `agent:run` in between. `tests/AdminMusicBrowserTest.cjs` (6 tests, also in
+  `agent:run` in between. `tests/AdminMusicBrowserTest.cjs` (7 tests, also in
   `ci.yml`) covers it with a made-up panel.
+- 2026-12-25: the app's own code (its management pages and uploads, `drmobile`
+  branch of the same name) against a copy of the panel with MariaDB and nginx,
+  and `MusicTest`, `MusicAgentTest`, `AppAgentTest`, `ProductStoreTest` and
+  `StoreCatalogTest` on MariaDB instead of SQLite. Repaired after that:
+  "look now" pressed twice in a second said that the source was not there
+  (MySQL only counts rows that change); an app whose source was dropped and
+  added again came into the store a second time once an admin had renamed it
+  (it is known by its file now); a wanted name whose song came another way was
+  searched for every day; in the web admin a late answer took away what was
+  just being typed into the settings. Duplicates are listed among what was left
+  out, no longer among the trouble.
 
 Not done, or not checked
 - Store links lead to the server in Iran only after `drmobjay` (branch of the

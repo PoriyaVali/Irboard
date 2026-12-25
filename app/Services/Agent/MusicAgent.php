@@ -130,6 +130,12 @@ final class MusicAgent
         $data = Agent::unpack($item->data);
         $wanted = $data['wanted'] ?? null;
         if ($item->url === null) {
+            // Perhaps it came another way: from a site's own list, or from an admin.
+            $song = empty($data['anyway']) ? self::called((string)$wanted, self::library()) : null;
+            if ($song) {
+                self::same($item, $song, 'این آهنگ در موزیک هست');
+                return;
+            }
             $page = Agent::search(Agent::MUSIC, (string)$wanted)[0] ?? null;
             if (!$page) {
                 $given = $item->tries >= self::PATIENCE;
@@ -243,11 +249,38 @@ final class MusicAgent
             'note' => $doubt,
             'data' => array_filter(['from' => $data['from'] ?? $item->url, 'title' => $data['title'] ?? null, 'wanted' => $wanted, 'file' => array_filter(['title' => $tags['title'], 'artist' => $tags['artist']])]),
         ]);
+        // Nobody has to look for it any more.
+        foreach (DB::table('v2_agent_item')->where('kind', Agent::MUSIC)->where('state', Agent::MISSING)->get()->all() as $missing) {
+            if (self::called((string)(Agent::unpack($missing->data)['wanted'] ?? ''), [$track])) self::same($missing, $track, 'این آهنگ در موزیک هست');
+        }
+    }
+
+    /** The one of [songs] whose singer and title are what [wanted] says, a line of an admin's list. */
+    private static function called(string $wanted, array $songs): ?object
+    {
+        $titles = [];
+        foreach ($songs as $song) {
+            $singer = (string)$song->artist;
+            if ($wanted === '' || $singer === '') continue;
+            if (!isset($titles[$singer])) {
+                $named = SongNames::fromTitle($wanted, [$singer]);
+                // Of all the others not a single song has to be compared.
+                $titles[$singer] = $named['sure'] && SongNames::same($named['artist'], '-x-', 0, $singer, '-x-', 0) ? (string)$named['title'] : '';
+            }
+            if ($titles[$singer] !== '' && SongNames::same($singer, $titles[$singer], 0, $singer, $song->title, 0)) return $song;
+        }
+        return null;
     }
 
     private static function same(object $item, object $song, string $why): void
     {
         Agent::change($item, ['state' => Agent::SAME, 'track_id' => $song->id, 'done_at' => time(), 'note' => $why . ': ' . trim("$song->artist - $song->title", ' -')]);
+    }
+
+    /** Every run reads the library anew. */
+    public static function forget(): void
+    {
+        self::$library = null;
     }
 
     /** The library's songs, to compare names with. */
