@@ -192,7 +192,14 @@ test('the store page has the agent for apps, and pages follow each other', async
     // To the music page through the menu, away, and back.
     await page.click('#sidebar >> text=موزیک');
     await page.wait(`location.hash==='#/music'&&document.querySelectorAll('#irboard-music .imu-row').length===3`);
+    // The header has the name of the page that is there, also on the page whose place this one takes.
+    const heading = (name) => page.wait(`document.querySelector('.v2board-container-title').textContent===${JSON.stringify(name)}`);
+    await heading('موزیک');
     await page.evaluate(`location.hash='#/coupon'`); await page.wait(`!document.getElementById('irboard-music')`);
+    await heading('مدیریت کوپن‌ها');
     await page.evaluate(`location.hash='#/music'`); await page.wait(`document.querySelectorAll('#irboard-music .imu-row').length===3`);
+    await heading('موزیک');
+    await page.evaluate(`location.hash='#/order'`); await page.wait(`!document.getElementById('irboard-music')`);
+    await heading('مدیریت سفارش‌ها');
     await page.close();
 });

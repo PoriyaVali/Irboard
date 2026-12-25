@@ -1,15 +1,16 @@
 # AI work log and handoff
 
-## Active handoff - 2026-12-24 - Claude - music page of the app, and agents that fetch songs and apps
+## Active handoff - 2026-12-25 - Claude - music page of the app, and agents that fetch songs and apps
 
 Owner asked for an online music player in the app (sections the admin makes,
 online playing without limit, 10 downloads a day per user) and for two agents
 on the server: one that brings new songs from lists and sites the admin names,
 one that does the same for the store's apps. Branch
-`claude/nice-ramanujan-g8xq7n`, on `main` `cbed669`. **Not merged, not
-deployed**: the owner said this is for the release after 2.4.7 and nothing is
-published before they say so. The app and the relay have branches of the same
-name.
+`claude/nice-ramanujan-g8xq7n`, on `main` `cbed669`. **Merged into `main` on
+2026-12-25**: the owner asked for that, to update the server themselves with
+`update.sh`. Whether the server has it is for them to say; nobody else has
+deployed it. The relay (`drmobjay`) and the app have branches of the same name,
+**not merged**: users see the music only with an app that has its page.
 
 What is here
 - Music: `docs/music.md` has the files, the tables and the whole API.
@@ -83,6 +84,20 @@ Checked here
     it. Without it all is as before.
   - Tests: `PanelLogTest`, and new ones in `MusicTest` and `MusicAgentTest`;
     each fails without its repair. The three classes pass on MariaDB as well.
+- 2026-12-25, before the merge, with PHP 8.1.2, which `install.sh` expects on a
+  server (the runs above were on 8.3): the same 882 tests, 0 failures.
+  Then `update.sh` itself, on a copy of the panel at `cbed669` with the data of
+  one in use, MariaDB 10.11, Redis, webman as root behind nginx with
+  `_server_configs/backend_rewrite.conf`, and php-fpm as the web user:
+  - it went through in 9 seconds, and once more with nothing left to do;
+  - 125 requests of the app, the site, the web admin and subscriptions were
+    answered as before the update, but for the time of day in them;
+  - afterwards a song of 60 MB came through nginx and php-fpm in 121 pieces,
+    a user got it, and `agent:run` worked as root from the scheduler, before and
+    after the web user had written there.
+  Repaired after a look at the page there: its header said "مدیریت سفارش‌ها",
+  the page whose place it takes (`admin_music.js`, tested). The older pages in
+  that place (store, devices, smart bot, group tariffs) still say so.
 
 Not done, or not checked
 - Store links lead to the server in Iran only after `drmobjay` (branch of the
@@ -92,6 +107,11 @@ Not done, or not checked
 - No agent has read a real site yet. This machine has no free access to the
   internet; page shapes in the tests are imitations.
 - `public/music` and `public/app-files` are not in the panel's backups.
+- No server of the owner's has been touched or looked at.
+- Seen, older, left as it is: `ThemeService::init()` waits in `while (true)` for
+  `config("theme.<name>")`, which a running webman never gets to see. The first
+  look at a theme without `config/theme/<name>.php` (a new install) hangs until
+  webman reloads. A panel in use has the file.
 
 ## Active handoff - 2026-12-17 - Antigravity - deep audit, bug fixes & performance optimization
 

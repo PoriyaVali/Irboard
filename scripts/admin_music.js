@@ -914,9 +914,17 @@ var CSS = [
 
 // ── The address ───────────────────────────────────────────────────────────
 
-var shown = null;
+var shown = null, HEADING = 'موزیک', heading = null;
+/** The admin's header names the page whose place this one takes: the orders. */
+function nameHeader(ours) {
+  var box = document.querySelector('.v2board-container-title'), text = box && box.firstChild;
+  if (!text || (text.nodeValue === HEADING) === ours) return;
+  if (ours) { heading = text.nodeValue; text.nodeValue = HEADING; }
+  else if (heading !== null) text.nodeValue = heading;
+}
 function here() {
   var area = /^#\/music(\b|$)/.test(location.hash || '') ? document.getElementById('main-container') : null;
+  nameHeader(!!area);
   if (!area) {
     if (shown) { shown = null; body = null; uploads.box = null; stop(); }
     return;
