@@ -39,8 +39,17 @@ final class StoreFiles
     {
         $hash = substr($hash, 0, 40);
         $name = trim(preg_replace('/[^A-Za-z0-9._-]+/', '-', $name), '-._');
-        $dir = MusicFiles::ready(self::root() . "/f/$hash");
+        $dir = self::root() . "/f/$hash";
         $to = "$dir/$name";
+        // The hash says what is in it: a file that is here already stays, also
+        // where root made its folder and nothing could be written into it now.
+        clearstatcache(true, $from);
+        if (is_file($to) && filesize($to) === @filesize($from)) {
+            @touch($to);
+            @unlink($from);
+            return "f/$hash/$name";
+        }
+        MusicFiles::ready($dir);
         // storage/ and public/ can be on two disks: it gets its name once it is whole.
         if (!@rename($from, "$to.part") || !@rename("$to.part", $to)) {
             @unlink("$to.part");

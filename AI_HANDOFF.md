@@ -62,8 +62,12 @@ Checked here
   - `AgentRun.php`: folders that webman made as root for an admin's upload
     could not be written by the agent, which works as the owner of `storage/`;
     it stopped at once and no admin saw why. The command now gives those
-    folders (only ours, only root's) to that owner first. Its lock is
+    folders (only ours, only root's) to that owner first, with `lchown`:
+    aaPanel has `chown` among its switched-off functions. Its lock is
     `storage/agent.lock`. Memory ends at 512 MB.
+  - `StoreFiles.php`: an installer that is here already (its folder is named by
+    its hash) is not written again. Before, an app found once more failed when
+    somebody else had made that folder.
   - Two older files, not mine: `RequestLog.php` wrote every 512 KB piece of an
     uploaded song into the panel's log, and `MysqlLoggerHandler.php` failed on
     anything over 64 KB, which put the whole statement into

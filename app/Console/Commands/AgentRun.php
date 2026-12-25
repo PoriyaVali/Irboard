@@ -61,10 +61,12 @@ class AgentRun extends Command
      * folder it made for an admin's upload is root's then. update.sh gives the
      * whole panel to the web server's user; this does so in between for the
      * folders the agents write to, and for those of them that are above others.
+     * lchown never follows a link, and is there where aaPanel's list of
+     * switched-off functions has taken chown away.
      */
     private function handOver(int $owner, int $group): void
     {
-        if (!function_exists('chown')) return;
+        if (!function_exists('lchown') || !function_exists('lchgrp')) return;
         $ours = [storage_path() . '/', MusicFiles::root(), StoreFiles::root()];
         $store = dirname(StoreCatalog::file());
         $places = ["$store/.lock"];
@@ -76,7 +78,7 @@ class AgentRun extends Command
             for (; array_filter($ours, fn ($top) => strpos($folder, $top) === 0); $folder = dirname($folder)) $places[] = $folder;
         }
         foreach (array_unique($places) as $place) {
-            if (!is_link($place) && @fileowner($place) === 0 && @chown($place, $owner)) @chgrp($place, $group);
+            if (!is_link($place) && @fileowner($place) === 0 && @lchown($place, $owner)) @lchgrp($place, $group);
         }
     }
 }

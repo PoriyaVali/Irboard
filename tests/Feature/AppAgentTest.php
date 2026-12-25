@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Services\Agent\Agent;
 use App\Services\Agent\AppAgent;
+use App\Services\MusicFiles;
 use App\Services\StoreCatalog;
 use App\Services\StoreFiles;
 use Illuminate\Support\Facades\Cache;
@@ -357,8 +358,14 @@ class AppAgentTest extends TestCase
         Agent::accept([1], ['name' => 'زمان من', 'description' => 'توضیح من']);
         Agent::dropSource((int)$first->id);
         // The same file: it only is looked after again, without a question.
+        // The one in the store stays as it is, its folder may be somebody else's.
+        $there = fn () => fileinode(StoreFiles::root() . '/' . array_key_first(StoreFiles::used()));
+        $before = $there();
         $second = $this->source($input);
         Agent::work(60);
+        clearstatcache();
+        $this->assertSame($before, $there());
+        $this->assertSame([], glob(MusicFiles::incoming() . '/*') ?: [], 'nothing is left of the download');
         $this->assertSame([['زمان من', 'added', null, 'android/clock-android']], $this->items('name', 'state', 'note', 'app_id'));
         $this->assertSame([['android', 'زمان من', '1.2.0']], $this->store());
         $this->assertSame('توضیح من', StoreCatalog::apps(StoreCatalog::load())[0][1]['description']);
