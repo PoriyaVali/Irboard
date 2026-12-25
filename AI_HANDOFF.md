@@ -11,9 +11,10 @@ one that does the same for the store's apps. Branch
 owner ran `update.sh` there. Seen from outside, without a login: the music's
 address answers 403 (log in) where an unknown one answers 404, and the web
 admin's bundle is the one of `main`, byte for byte. The relay's part is in the
-`main` of `drmobjay` since that day (`787d0b8`); the owner runs its `deploy.sh`
-themselves. The app has a branch of the same name, **not merged**: users see
-the music only with an app that has its page.
+`main` of `drmobjay` since that day (`787d0b8`), and by the owner's word on the
+server in Iran, too; that server does not answer from abroad, so nothing of it
+was seen from here. The app has a branch of the same name, **not merged**:
+users see the music only with an app that has its page.
 
 What is here
 - Music: `docs/music.md` has the files, the tables and the whole API.
