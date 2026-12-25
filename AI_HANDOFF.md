@@ -10,9 +10,10 @@ one that does the same for the store's apps. Branch
 2026-12-25** (`3ae94f2`), and **on the panel's server since the same day**: the
 owner ran `update.sh` there. Seen from outside, without a login: the music's
 address answers 403 (log in) where an unknown one answers 404, and the web
-admin's bundle is the one of `main`, byte for byte. The relay (`drmobjay`) and
-the app have branches of the same name, **not merged**: users see the music
-only with an app that has its page.
+admin's bundle is the one of `main`, byte for byte. The relay's part is in the
+`main` of `drmobjay` since that day (`787d0b8`); the owner runs its `deploy.sh`
+themselves. The app has a branch of the same name, **not merged**: users see
+the music only with an app that has its page.
 
 What is here
 - Music: `docs/music.md` has the files, the tables and the whole API.
@@ -102,10 +103,14 @@ Checked here
   that place (store, devices, smart bot, group tariffs) still say so.
 
 Not done, or not checked
-- Store links lead to the server in Iran only after `drmobjay` (branch of the
-  same name) is deployed with its new `rewrite-fragment.conf`; until then to
-  `app_url`. Both servers were run side by side here with real nginx: copying,
-  the change of the links to Iran and back, and an outdated web server rule.
+- Store links lead to the server in Iran only after `drmobjay` is deployed there
+  with its new `rewrite-fragment.conf` (its `deploy.sh` installs it); until then
+  to `app_url`. Both servers were run side by side here with real nginx:
+  copying, the change of the links to Iran and back, and an outdated web server
+  rule. On 2026-12-25 `deploy.sh` itself was run on a copy of the relay with the
+  folders of an aaPanel server, from the version before to the merged one: 49 of
+  55 addresses answered as before; the others are the new ones under `/music/`
+  and `/app-files/`, the release number and a page with a changing id.
 - No agent has read a real site yet. This machine has no free access to the
   internet; page shapes in the tests are imitations.
 - `public/music` and `public/app-files` are not in the panel's backups.
