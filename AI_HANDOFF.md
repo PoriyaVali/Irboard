@@ -1,6 +1,44 @@
 # AI work log and handoff
 
-## Active handoff - 2026-12-17 - Antigravity - deep audit, bug fixes & performance optimization
+## Active handoff - 2026-12-25 - Claude - performance and compatibility audit with V2bX (`claude/pensive-cori-tvo6v4`)
+
+Owner asked for a deep debug of Irboard and V2bX together: fix bugs, several
+times the speed on less hardware, and full compatibility of the two. Both may be
+edited. The owner has stopped the work here to save quota. Everything is pushed
+to `claude/pensive-cori-tvo6v4`, in this repository and in V2bX. There is no PR,
+and nothing is merged or released.
+
+**START HERE: the panel's own fixes are done (12 commits, `6a3d171` to
+`880fe9c`; each message has the reasons and the numbers). What is left is in
+V2bX, listed in its `AI_HANDOFF.md` under "What is left", and the final check
+below.**
+
+Done:
+- php-fpm starts from compiled config and routes that cannot go stale. The node
+  API answers unchanged pulls without Laravel and sends user lists as changes
+  (`X-User-Delta: 1` with `X-Response-Format: msgpack` and `If-None-Match`;
+  replies are 304, a full list, or `{base,set,del,hash}`). Nodes that do not ask
+  for changes get what they got.
+- A traffic report is one atomic Redis step, written to the database once a
+  minute, exactly once.
+- Subscriptions prepare the node list once per node edit. Settings files are
+  replaced as a whole.
+- The scheduler survives a run that was killed. Horizon has three pools of
+  workers instead of seven. No request can end a webman worker.
+- Links, Clash profiles and node configs name the same TrustTunnel endpoint; a
+  node's user list names a UUID once; Stash and Loon get VLESS encryption nodes.
+
+Final check, still to do:
+1. A real panel with real V2bX nodes of the same branch: change lists, reports,
+   20,000 users, a user removed and added again.
+2. A fresh install and an update on a scratch database (`database/update.sql`
+   can run twice), with Horizon restarted by the update.
+3. The whole PHP suite once more, with `--fail-on-warning --fail-on-risky`.
+4. Only then a PR to `main`, if the owner wants it. Panel and nodes are meant to
+   work with the old version of the other, whichever is updated first; try both
+   in the first step.
+
+## Handoff - 2026-12-17 - Antigravity - deep audit, bug fixes & performance optimization
 
 Owner asked for a deep review, debugging, bug-fixing, and performance optimization pass
 across Irboard, then asked to apply the changes on GitHub. Branch `fix/deep-audit-stability-perf`
