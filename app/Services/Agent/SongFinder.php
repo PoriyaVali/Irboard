@@ -426,18 +426,27 @@ final class SongFinder
     private static function songLinks(WebPage $page, ?string $shape): ?array
     {
         $groups = SitePages::groups($page);
-        $songs = fn (array $links) => array_slice(array_map(fn ($l) => self::song($l['url'], $l['text'], null, [], $l['image'] ?? null, $page->url), array_values(array_filter($links, fn ($l) => $l['text'] !== '' || $l['picture']))), 0, self::MOST);
+        $clean = fn (array $links) => array_values(array_filter($links, fn ($l) => !$l['frame'])) ?: $links;
+        $songs = fn (array $links) => array_slice(array_map(fn ($l) => self::song($l['url'], $l['text'], null, [], $l['image'] ?? null, $page->url), array_values(array_filter($clean($links), fn ($l) => $l['text'] !== '' || $l['picture']))), 0, self::MOST);
         if ($shape !== null && isset($groups[$shape])) return ['songs' => $songs($groups[$shape]), 'shape' => $shape];
 
+        $budget = 8;
         foreach (array_slice(SitePages::likely($groups, '/آهنگ|موزیک|ترانه|مداحی|پادکست|song|music|mp3|track|album|audio/iu'), 0, self::PROBES) as $key) {
-            $first = array_values(array_filter($groups[$key], fn ($l) => !$l['frame'])) ?: $groups[$key];
-            try {
-                $inside = WebReader::page($first[0]['url'], true, 30, $page->url);
-                if (WebPage::isText($inside->type) ? (bool)self::onPage($inside, 128, true) : self::isSound($inside->type, $inside->name)) {
-                    return ['songs' => $songs($groups[$key]), 'shape' => $key];
+            if ($budget <= 0) break;
+            $body = $clean($groups[$key]);
+            $picked = array_values(array_filter($body, fn ($l) => $l['picture'])) ?: $body;
+            $indices = array_values(array_unique([0, min(1, count($picked) - 1), intdiv(count($picked), 2)]));
+            foreach (array_slice($indices, 0, 3) as $idx) {
+                if ($budget <= 0) break;
+                $budget--;
+                try {
+                    $inside = WebReader::page($picked[$idx]['url'], true, 30, $page->url);
+                    if (WebPage::isText($inside->type) ? (bool)self::onPage($inside, 128, true) : self::isSound($inside->type, $inside->name)) {
+                        return ['songs' => $songs($groups[$key]), 'shape' => $key];
+                    }
+                } catch (WebTrouble $e) {
+                    continue;
                 }
-            } catch (WebTrouble $e) {
-                continue;
             }
         }
         return null;

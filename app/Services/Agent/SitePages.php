@@ -51,9 +51,11 @@ final class SitePages
 
         $cards = array_values(array_filter($page->cardLinks(), fn ($l) => !preg_match(self::ELSEWHERE, $l['url']) && !preg_match('/\b(?:tag|category|prev|next)\b/', $l['rel'])));
         if (count($cards) >= 2) {
-            $cardShapes = array_unique(array_map(fn ($l) => self::shape($l['url']), $cards));
-            // Only add @cards when cards span multiple URL shapes (otherwise their shared shape already covers them).
-            if (count($cardShapes) >= 2) $groups['@cards'] = $cards;
+            $cardShapes = array_values(array_unique(array_map(fn ($l) => self::shape($l['url']), $cards)));
+            // Keep @cards whenever cards span multiple URL shapes OR strip tabs/banners/chrome out of a shared shape (e.g. root /{s} sites like Farsroid).
+            if (count($cardShapes) >= 2 || count($cards) < count($groups[$cardShapes[0]] ?? [])) {
+                $groups['@cards'] = $cards;
+            }
         }
         return $groups;
     }
@@ -104,7 +106,7 @@ final class SitePages
             $links = $body ?: $links;
             $named = count(array_filter($links, fn ($l) => $l['picture'] || count(SongNames::words($l['text'], false)) >= 2));
             if ($named) {
-                $boost = $shape === '@cards' ? 1.5 : 1.0;
+                $boost = $shape === '@cards' ? 2.5 : 1.0;
                 $likely[$shape] = $named * ($body ? 3 : 1) * (preg_match($telling, implode(' ', array_column($links, 'text')) . $shape) ? 2 : 1) * $boost;
             }
         }

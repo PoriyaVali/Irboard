@@ -1,5 +1,68 @@
 # AI work log and handoff
 
+## Active handoff - 2026-12-26 - Antigravity - Farsroid / ranked chart pages & Base64/AJAX download-box compatibility
+
+Owner asked to make the agent compatible with pages like
+`https://www.farsroid.com/most-downloaded-apps-of-month/` (`Irboard`, `main`
+based on `b289f24`).
+
+What changed
+- `app/Services/Agent/WebPage.php`:
+  - Expanded `FRAME` to exclude `sidebar-*`, `related-*`, `similar-*`,
+    period/nav/filter/sort tabs, and WordPress mega/mobile/sub menus.
+  - Fixed `inFrame()` so `<article>`/`<main>` clears `<header>` chrome while
+    continuing ancestor traversal (so `<aside class="sidebar-single"><article>`
+    and `<section class="related-posts"><article>` are properly treated as frame).
+  - Upgraded `cardLinks()` to support body heading links outside `<article>`/`<main>`,
+    `<a>` wrapping `<h1>`-`<h4>`, titled links (`.post-title`/`.app-title`/etc.),
+    and headingless compact ranked charts (`<li>`/`<tr>`/repeated card divs with
+    `<img>` + `<a>`), plus better lazy-image placeholder skipping.
+  - Added `encodedFiles()` inside `files()` to decode chunked Base64 JSON
+    download boxes (Farsroid's `#secure-json [data-j]`), single Base64 data
+    attributes (`data-b64`/`data-json`/`data-links`), and inline JS `atob(...)`
+    (including concatenated strings), preserving item labels/titles for mod & ABI
+    filtering.
+  - Added `downloadBoxUrls()` to detect WordPress AJAX download boxes
+    (`data-post-id` / `data-post-version` -> `/api/download-box/?post_id=...`
+    and `data-download-api` / `data-ajax-url`).
+- `app/Services/Agent/SitePages.php`:
+  - Preserved `@cards` whenever cards span 2+ shapes OR strip non-card clutter
+    (tabs/banners/chrome) from a shared root `/{s}` shape, and boosted `@cards`
+    priority in `likely()`.
+- `app/Services/Agent/AppFinder.php` & `app/Services/Agent/SongFinder.php`:
+  - Added `AppFinder::isBlocked()` so explicit `"بدون مود"` / `"غیر مود"` /
+    `"unmodded"` originals are not falsely blocked by `NEVER`.
+  - Added AJAX download-box fetching (`fromDownloadBox()`) in `AppFinder::behind()`.
+  - Added multi-sample probing (up to 3 links per group, capped at 8 opens total)
+    and non-frame list filtering in both `AppFinder::links()` / `look()` and
+    `SongFinder::songLinks()` so a Mod-only/XAPK-only/dead #1 item never breaks
+    discovery of the rest of the chart.
+  - Upgraded `AppFinder::named()` for leading chart rank prefixes (`1. `, `2- `,
+    `#2 `, `۱- ` without breaking `7-Zip`/`1Password`), Farsroid's ` -<Persian>`
+    and Persian semicolon `؛` separators, `مخصوص اندروید`, and trailing `+ مود`.
+- Tests & Docs:
+  - Added unit tests in `tests/Unit/AgentReadingTest.php` and end-to-end
+    Farsroid ranked-chart + `#secure-json` + AJAX download-box + compact grid
+    tests in `tests/Feature/AppAgentTest.php`.
+  - Updated `docs/agents.md`.
+
+Validation performed
+- `php -l` passed on all modified PHP files.
+- PHPUnit 9.6.35 (offline against `LittleSite`):
+  - `AgentReadingTest`: 18/18 passed (269 assertions)
+  - `MusicAgentTest`: 20/20 passed, 1 root-only skipped (113 assertions)
+  - `AppAgentTest`: 19/19 passed (115 assertions)
+  - `AudioTagsTest`: 21/21 passed (2093 assertions)
+  - `MusicTest`: 20/20 passed (440 assertions)
+  - `StoreCatalogTest`: 7/7 passed (35 assertions)
+
+Unresolved risks / not checked
+- `farsroid.com` itself was unreachable from this sandbox (connection timed out),
+  so real DOM/download-box patterns (`#secure-json [data-j]`, `data-post-id`,
+  `.post-item-wide`, `.sidebar-single`, `most-downloaded-apps-of-*` tabs) were
+  reconstructed from public open-source Farsroid parsers (`ImranR98/Obtainium`,
+  `IHosseini083/froidapi`) and verified end-to-end against `LittleSite` fixtures.
+
 ## Active handoff - 2026-12-26 - Antigravity - Smart compatibility upgrade for Music & App agents (Iranian & foreign sites)
 
 Owner asked to make the music and app agents smart and compatible with most

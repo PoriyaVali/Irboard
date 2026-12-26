@@ -311,6 +311,79 @@ HTML;
         $this->assertSame('واتساپ', AppFinder::named('سافت۹۸ | دانلود برنامه واتساپ ۲.۲۴.۲۵ برای اندروید'));
         $this->assertSame('تلگرام', AppFinder::named('دانلود تلگرام برای اندروید'));
         $this->assertSame('2.24.25', AppFinder::version('WhatsApp-۲.۲۴.۲۵.apk'));
+
+        foreach ([
+            'To-Do List -لیست وظایف+ردیاب جلوگیری از فراموشی' => 'To-Do List',
+            'HTML Viewer -برنامه نمایش سورس و کد اچ تی ام ال' => 'HTML Viewer',
+            'دانلود HTML to APK Builder؛ ابزار ساخت اپلیکیشن اندروید' => 'HTML to APK Builder',
+            '1. دانلود تلگرام ۱۱.۲.۰ – پیام رسان' => 'تلگرام',
+            '#2 WhatsApp Messenger + نسخه مود شده' => 'WhatsApp Messenger',
+            'Phases of the Moon Pro 7.2.1 – اپلیکیشن فاز های ماه مخصوص اندروید' => 'Phases of the Moon Pro',
+            '7-Zip 24.08' => '7-Zip',
+            '1Password 8.10' => '1Password',
+        ] as $title => $expected) {
+            $this->assertSame($expected, AppFinder::named($title), $title);
+        }
+    }
+
+    public function testChunkedSecureJsonAtobDownloadBoxesAndRankedChartCardsAreParsed()
+    {
+        $payload = json_encode([
+            ['url' => 'https://www.dl.farsroid.com/ap/Telegram-11.2.0(www.Farsroid.com).apk', 'title' => 'دانلود فایل نصبی اصلی (بدون مود)'],
+            ['url' => 'https://www.dl.farsroid.com/ap/Telegram-11.2.0-Mod(www.Farsroid.com).apk', 'title' => 'دانلود نسخه مود شده'],
+        ], JSON_UNESCAPED_UNICODE);
+        $b64 = base64_encode($payload);
+        $parts = str_split($b64, 30);
+        $spans = implode('', array_map(fn ($p) => '<span data-j="' . $p . '"></span>', $parts));
+        $atobUrl = base64_encode('https://cdn.example/files/tool-2.0.exe');
+        $atobParts = str_split($atobUrl, 12);
+
+        $appHtml = '<!doctype html><html><body><main>'
+            . '<div id="secure-json">' . $spans . '</div>'
+            . '<ul class="download-links" data-post-id="4455" data-post-version="11.2.0"></ul>'
+            . '<script>var u = atob("' . implode('" + "', $atobParts) . '");</script>'
+            . '</main></body></html>';
+        $appPage = new WebPage('https://www.farsroid.com/telegram-messenger/', 'text/html; charset=utf-8', $appHtml);
+
+        $files = $appPage->files(['apk', 'exe']);
+        $byUrl = [];
+        foreach ($files as $f) $byUrl[$f['url']] = $f;
+        $this->assertArrayHasKey('https://www.dl.farsroid.com/ap/Telegram-11.2.0(www.Farsroid.com).apk', $byUrl);
+        $this->assertStringContainsString('بدون مود', $byUrl['https://www.dl.farsroid.com/ap/Telegram-11.2.0(www.Farsroid.com).apk']['text']);
+        $this->assertArrayHasKey('https://cdn.example/files/tool-2.0.exe', $byUrl);
+        $this->assertSame(['https://www.farsroid.com/api/download-box/?post_id=4455&post_version=11.2.0'], $appPage->downloadBoxUrls());
+
+        // Compact ranked chart (no <h2>/<h3>) with period-switcher tabs, sidebar <article>, and related-posts <article>.
+        $chartHtml = <<<'HTML'
+<!doctype html><html><body>
+<main>
+  <div class="period-tabs">
+    <a href="/most-downloaded-apps-of-day/">برنامه پردانلود امروز</a>
+    <a href="/most-downloaded-apps-of-week/">برنامه پردانلود هفته</a>
+    <a href="/most-downloaded-apps-of-year/">برنامه پردانلود سال</a>
+  </div>
+  <ul class="most-downloaded">
+    <li><span class="rank">1</span><a href="/telegram-messenger/"><img data-src="/wp-content/uploads/tg.webp" src="data:image/gif;base64,R0lGOD" alt="Telegram"><span>۱- دانلود تلگرام ۱۱.۲.۰</span></a></li>
+    <li><span class="rank">2</span><a href="/rubika/"><img data-src="/wp-content/uploads/rubika.webp" alt="Rubika"><span>۲- دانلود روبیکا</span></a></li>
+  </ul>
+  <section class="related-posts">
+    <article><h2><a href="/related-game/">بازی مرتبط</a></h2></article>
+  </section>
+</main>
+<aside class="sidebar-single">
+  <article><h2><a href="/sidebar-promo/">بازی تبلیغاتی</a></h2></article>
+</aside>
+</body></html>
+HTML;
+        $chart = new WebPage('https://www.farsroid.com/most-downloaded-apps-of-month/', 'text/html; charset=utf-8', $chartHtml);
+        $groups = SitePages::groups($chart);
+        $this->assertArrayHasKey('@cards', $groups);
+        $this->assertSame([
+            'https://www.farsroid.com/telegram-messenger/',
+            'https://www.farsroid.com/rubika/',
+        ], array_column($groups['@cards'], 'url'), 'only ranked app cards are kept; tabs, sidebar, and related posts are excluded');
+        $this->assertSame('@cards', SitePages::likely($groups, '/دانلود|برنامه|app/iu')[0]);
     }
 }
+
 

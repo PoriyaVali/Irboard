@@ -609,5 +609,85 @@ class AppAgentTest extends TestCase
         $feedCheck = $this->appTest($feedUrl);
         $this->assertSame([2, 'feed', ['تلگرام', 'وین رر']], [$feedCheck['found'], $feedCheck['how'], $feedCheck['names']]);
     }
+
+    public function testFarsroidStyleMostDownloadedChartWithSecureJsonAndAjaxDownloadBoxWorks()
+    {
+        // #1 on chart: Mod-only app (no clean APK) -> multi-probe must NOT abort the chart!
+        $this->offer('/ap/ModOnly-1.0-Mod(www.Farsroid.com).apk', 'clock-1.3.0-other-signer.apk');
+        $this->serve('/mod-only-game/', $this->html('دانلود ModOnly 1.0 – بازی مود شده', '<article><a href="/ap/ModOnly-1.0-Mod(www.Farsroid.com).apk">دانلود نسخه مود شده</a></article>'));
+
+        // #2 on chart: Farsroid 2026 chunked Base64 #secure-json [data-j] with Mod + Universal ("بدون مود") + arm64 + older version.
+        $modUrl = $this->offer('/ap/Clock-1.3.0-Mod(www.Farsroid.com).apk', 'clock-1.3.0-other-signer.apk');
+        $uniUrl = $this->offer('/ap/Clock-1.3.0-Universal(www.Farsroid.com).apk', 'clock-1.3.0-universal.apk');
+        $arm64Url = $this->offer('/ap/Clock-1.3.0-arm64-v8a(www.Farsroid.com).apk', 'clock-1.3.0-arm64-v8a.apk');
+        $oldUrl = $this->offer('/ap/Clock-1.2.0(www.Farsroid.com).apk', 'clock-1.2.0.apk');
+        $securePayload = base64_encode(json_encode([
+            ['url' => $modUrl, 'title' => 'دانلود فایل نصبی نسخه مود شده'],
+            ['url' => $uniUrl, 'title' => 'دانلود فایل نصبی اصلی (بدون مود) نسخه Universal'],
+            ['url' => $arm64Url, 'title' => 'دانلود فایل نصبی اصلی (بدون مود) نسخه Arm64-v8a'],
+            ['url' => $oldUrl, 'title' => 'دانلود نسخه قدیمی 1.2.0'],
+        ], JSON_UNESCAPED_UNICODE));
+        $chunks = implode('', array_map(fn ($p) => '<span data-j="' . $p . '"></span>', str_split($securePayload, 45)));
+        $this->serve('/clock-app/', $this->html(
+            'Clock 1.3.0 -برنامه ساعت همراه مخصوص اندروید',
+            '<article><h1>ساعت همراه</h1><section class="downloadbox"><div id="secure-json">' . $chunks . '</div></section></article>'
+        ));
+
+        // #3 on chart: single-word root slug using WordPress AJAX download box (/api/download-box/?post_id=...).
+        $exeUrl = $this->offer('/win/Messenger-5.8.3(www.Farsroid.com).exe', 'messenger-5.8.3.exe');
+        $this->serve('/api/download-box/', [
+            'type' => 'application/json',
+            'body' => json_encode(['data' => ['content' => '<ul class="download-links"><li><a class="download-btn" href="' . $exeUrl . '">دانلود نسخه اصلی ویندوز</a></li></ul>']]),
+        ]);
+        $this->serve('/messenger/', $this->html(
+            'دانلود Test Messenger 5.8.3؛ پیام‌رسان سریع',
+            '<article><h1>Test Messenger</h1><ul class="download-links" data-post-id="7788" data-post-version="5.8.3"></ul></article>'
+        ));
+
+        // Period tabs share root /{s} shape and appear BEFORE the ranked cards; sidebar & related <article> also share /{s}.
+        $this->serve('/most-downloaded-apps-of-day/', $this->html('برنامه پردانلود امروز', '<p>لیست روزانه</p>'));
+        $this->serve('/most-downloaded-apps-of-week/', $this->html('برنامه پردانلود هفته', '<p>لیست هفتگی</p>'));
+        $chartUrl = $this->serve('/most-downloaded-apps-of-month/', $this->html(
+            'برنامه‌های پردانلود ماه - فارسروید',
+            '<div class="period-tabs">
+                <a href="/most-downloaded-apps-of-day/">برنامه پردانلود امروز</a>
+                <a href="/most-downloaded-apps-of-week/">برنامه پردانلود هفته</a>
+             </div>
+             <div class="posts-list">
+                <div class="post-item-wide"><img data-src="/img/1.webp" alt="ModOnly"><h2><a href="/mod-only-game/">1. دانلود ModOnly 1.0 – بازی</a></h2></div>
+                <div class="post-item-wide"><img data-src="/img/2.webp" alt="Clock"><h2><a href="/clock-app/">2. Clock 1.3.0 -برنامه ساعت همراه</a></h2></div>
+                <div class="post-item-wide"><img data-src="/img/3.webp" alt="Messenger"><h2><a href="/messenger/">3. دانلود Test Messenger 5.8.3؛ پیام‌رسان</a></h2></div>
+             </div>
+             <section class="related-posts"><article><h2><a href="/related-ad/">برنامه مرتبط تبلیغاتی</a></h2></article></section>
+             <aside class="sidebar-single"><article><h2><a href="/sidebar-promo/">بازی پیشنهادی سایدبار</a></h2></article></aside>'
+        ));
+
+        $check = $this->appTest($chartUrl);
+        $this->assertSame([3, 'links', ['ModOnly', 'Clock', 'Test Messenger']], [$check['found'], $check['how'], $check['names']]);
+
+        $this->source(['address' => $chartUrl]);
+        Agent::work(60);
+        $this->assertSame([['ModOnly', 'offered'], ['Clock', 'offered'], ['Test Messenger', 'offered']], $this->items());
+
+        // Accept #2 (#secure-json) and #3 (AJAX download-box): clean Universal + arm64 build and Windows EXE enter the store.
+        Agent::accept([2, 3]);
+        Agent::work(60);
+        $this->assertSame([['android', 'ساعت همراه', '1.3.0'], ['windows', 'Test Messenger', '5.8.3']], $this->store());
+        $androidEntry = StoreCatalog::forApp()['apps'][0];
+        $this->assertArrayHasKey('arm64-v8a', $androidEntry['urls'], 'arm64-v8a ABI build decoded from #secure-json is kept alongside Universal');
+
+        // Compact ranked chart without <h2>/<h3> tags (only <li> with <img> + <a>) + period tabs sharing /{s}.
+        $compact = $this->serve('/top-apps-compact/', $this->html(
+            'پربازدیدترین برنامه‌ها',
+            '<div class="nav-tabs"><a href="/most-downloaded-apps-of-day/">امروز</a><a href="/most-downloaded-apps-of-week/">هفته</a></div>
+             <ul class="top-apps">
+               <li><span class="num">1</span><a href="/clock-app/"><img data-src="/img/2.webp" alt="Clock"><span>۱- ساعت همراه</span></a></li>
+               <li><span class="num">2</span><a href="/messenger/"><img data-src="/img/3.webp" alt="Messenger"><span>۲- Test Messenger</span></a></li>
+             </ul>'
+        ));
+        $compactCheck = $this->appTest($compact);
+        $this->assertSame([2, 'links', ['ساعت همراه', 'Test Messenger']], [$compactCheck['found'], $compactCheck['how'], $compactCheck['names']]);
+    }
 }
+
 

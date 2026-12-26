@@ -87,7 +87,9 @@ follow little by little (using `rel="next"`, pager links, `/page/N/`, or
 ## Apps
 
 The address may be the page of one app, a single- or multi-category list of
-apps (including mixed-category homepages grouped via semantic post cards), an
+apps, a ranked/most-downloaded chart page (such as Farsroid's
+`most-downloaded-apps-of-month` with period tabs, headingless grids, or mixed
+root slugs, grouped via semantic `@cards` with multi-sample probing), an
 RSS/Atom feed, a project on GitHub (API with optional `GITHUB_TOKEN` and
 automatic HTML `/releases/latest` + `expanded_assets` fallback on 403 rate
 limit), GitLab, Codeberg, F-Droid, SourceForge, or the file itself. Official
@@ -97,11 +99,15 @@ app landing pages linking out to those release hosts are followed too.
   picture, processors and signer come from the APK, EXE or MSI. A web page
   under the name of an installer, or a package for another platform, is left
   out. At most 400 MB.
-- Download gateways using `data-url`/`data-href`/`onclick`/GET forms,
-  `<meta http-equiv="refresh">`, HTTP `Refresh:` headers, Schema.org
-  `SoftwareApplication` metadata, and in-memory redirect cookies are followed.
-  Cracked/modded/keygen builds (Persian and English) as well as OBB/data packs
-  and non-target OS buttons (`iOS`/`macOS`/`Linux`) are skipped.
+- Download gateways using chunked/single Base64 JSON boxes (e.g.
+  `#secure-json [data-j]`, `data-b64`, inline `atob(...)`), WordPress AJAX
+  download-box endpoints (`data-post-id` / `data-download-api`),
+  `data-url`/`data-href`/`onclick`/GET forms, `<meta http-equiv="refresh">`,
+  HTTP `Refresh:` headers, Schema.org `SoftwareApplication` metadata, and
+  in-memory redirect cookies are followed. Cracked/modded/keygen builds
+  (Persian and English, while still allowing explicit `بدون مود` / `unmodded`
+  originals) as well as OBB/data packs and non-target OS buttons
+  (`iOS`/`macOS`/`Linux`) are skipped.
 - One app means one item for Android and one for Windows; a list gives offers,
   and an accepted offer goes into the store as soon as it is fetched and in
   order.

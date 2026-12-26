@@ -96,7 +96,9 @@ final class AppFinder
             }
         }
         if (($state['mode'] ?? '') === 'links' && !empty($state['shape'])) {
-            $listed = self::listed(SitePages::groups(WebReader::page($address, $robots))[$state['shape']] ?? []);
+            $raw = SitePages::groups(WebReader::page($address, $robots))[$state['shape']] ?? [];
+            $clean = array_values(array_filter($raw, fn ($l) => !$l['frame'])) ?: $raw;
+            $listed = self::listed($clean);
             if ($listed) return ['apps' => $listed, 'offers' => true, 'state' => $state];
         }
         $opened = self::read($address, $robots);
@@ -238,27 +240,43 @@ final class AppFinder
         ];
     }
 
+    /** Whether a file name or button label advertises a cracked/modded build (allowing explicit "بدون مود" / "unmodded"). */
+    private static function isBlocked(string $text): bool
+    {
+        $clean = preg_replace('/(?:بدون|غیر)[\x{200C}\s]*(?:مود|کرک|دستکاری)|(?<![a-z])(?:no|non|un)[ -]?(?:mod(?:ded)?|crack(?:ed)?)(?![a-z])/iu', ' ', $text) ?? $text;
+        return (bool)preg_match(self::NEVER, $clean);
+    }
+
     private static function onPage(WebPage $page): array
     {
         $found = [];
         foreach ($page->files(array_keys(self::ENDINGS)) as $file) {
             $name = basename(rawurldecode((string)parse_url($file['url'], PHP_URL_PATH)));
-            if (preg_match(self::NEVER, $name . ' ' . $file['text'])) continue;
+            if (self::isBlocked($name . ' ' . $file['text'])) continue;
             $found[] = self::file($file['url'], $name, self::platform('', $name), $page->url, $file['text'], $file['frame']);
         }
         return $found;
     }
 
-    /** Files behind buttons, data-url actions, meta-refresh, Schema.org downloadUrl, or official release links. */
+    /** Files behind AJAX download boxes, buttons, data-url actions, meta-refresh, Schema.org, or official release links. */
     private static function behind(WebPage $page, bool $robots, bool $deeper = true): array
     {
+        foreach ($page->downloadBoxUrls() as $boxUrl) {
+            try {
+                $res = WebReader::page($boxUrl, $robots, 20, $page->url, ['X-Requested-With: XMLHttpRequest']);
+            } catch (WebTrouble $e) {
+                continue;
+            }
+            $boxFiles = self::fromDownloadBox($res, $page->url);
+            if ($boxFiles) return $boxFiles;
+        }
         $found = [];
         $pages = [];
         $candidates = [];
         $add = function (string $url, string $text) use (&$candidates, $page) {
             if ($url === $page->url || isset($candidates[$url])) return;
             $check = $text . ' ' . rawurldecode((string)parse_url($url, PHP_URL_PATH));
-            if (preg_match(self::NEVER, $check) || preg_match(self::SKIP_BUTTON, $check)) return;
+            if (self::isBlocked($check) || preg_match(self::SKIP_BUTTON, $check)) return;
             $candidates[$url] = ['url' => $url, 'text' => $text];
         };
         if (($refresh = $page->metaRefresh()) !== null) $add($refresh, 'download');
@@ -287,7 +305,7 @@ final class AppFinder
                 continue;
             }
             $platform = self::platform($about['type'], $about['name']);
-            if ($platform !== null && !preg_match(self::NEVER, $about['name'] . ' ' . $link['text'])) {
+            if ($platform !== null && !self::isBlocked($about['name'] . ' ' . $link['text'])) {
                 $found[] = self::file($link['url'], $about['name'], $platform, $page->url, $link['text']);
             }
         }
@@ -312,6 +330,44 @@ final class AppFinder
         return [];
     }
 
+    /** Extracts installer files from an AJAX download-box JSON or HTML response. */
+    private static function fromDownloadBox(WebPage $res, string $from): array
+    {
+        $body = trim($res->body);
+        if ($body === '') return [];
+        if ($body[0] === '{' || $body[0] === '[') {
+            $json = json_decode($body, true);
+            if (is_array($json)) {
+                $html = null;
+                foreach ([$json['data']['content'] ?? null, $json['data']['html'] ?? null, $json['content'] ?? null, $json['html'] ?? null] as $part) {
+                    if (is_string($part) && trim($part) !== '') {
+                        $html = $part;
+                        break;
+                    }
+                }
+                if ($html !== null) return self::onPage(new WebPage($from, 'text/html; charset=utf-8', $html));
+                $found = [];
+                $walk = function ($node) use (&$walk, &$found, $from) {
+                    if (!is_array($node)) return;
+                    $url = is_string($node['url'] ?? null) ? $node['url'] : (is_string($node['href'] ?? null) ? $node['href'] : null);
+                    if ($url !== null) {
+                        $joined = WebReader::join($from, $url);
+                        $name = $joined !== null ? basename(rawurldecode((string)parse_url($joined, PHP_URL_PATH))) : '';
+                        $platform = $name !== '' ? self::platform('', $name) : null;
+                        $label = WebPage::line((string)($node['title'] ?? $node['label'] ?? $node['name'] ?? ''));
+                        if ($joined !== null && $platform !== null && !self::isBlocked($name . ' ' . $label)) {
+                            $found[] = self::file($joined, $name, $platform, $from, $label);
+                        }
+                    }
+                    foreach ($node as $child) if (is_array($child)) $walk($child);
+                };
+                $walk($json);
+                return $found;
+            }
+        }
+        return self::onPage(new WebPage($from, 'text/html; charset=utf-8', $body));
+    }
+
     /**
      * Links that say "download" and nothing the page is not about. On a list
      * every link says it too, but with the name of another app.
@@ -325,7 +381,7 @@ final class AppFinder
         foreach ($page->links() as $link) {
             if ($link['frame'] || $link['url'] === $page->url) continue;
             $check = $link['text'] . ' ' . rawurldecode((string)parse_url($link['url'], PHP_URL_PATH));
-            if (preg_match(self::NEVER, $check) || preg_match(self::SKIP_BUTTON, $check)) continue;
+            if (self::isBlocked($check) || preg_match(self::SKIP_BUTTON, $check)) continue;
             $path = SongNames::plain(rawurldecode((string)parse_url($link['url'], PHP_URL_PATH)));
             $plainText = SongNames::plain($link['text']);
             if (!preg_match(self::DOWNLOAD, $plainText . ' ' . $path) && !self::isReleaseHost($link['url'])) continue;
@@ -439,12 +495,16 @@ final class AppFinder
                 }
             }
         }
-        $bare = preg_replace('/^(?:دانلود|دریافت|download)\s+/iu', '', SongNames::digits($text));
+        $bare = SongNames::digits($text);
+        // Strip leading chart rank numbers ("1. Telegram", "#1 Telegram", "2- Telegram", "۱- تلگرام") without breaking "7-Zip" or "1Password".
+        $bare = preg_replace('/^\s*(?:#\s*\d{1,3}\s+|\d{1,3}\s*[.)]\s+|\d{1,3}\s*[-–—:]\s+|\d{1,3}\s*[-–—]\s*(?=\p{Arabic}))/u', '', $bare);
+        $bare = preg_replace('/^(?:دانلود|دریافت|download)\s+/iu', '', $bare);
         $bare = preg_replace('/^(?:(?:رایگان|آخرین|جدیدترین|نسخه(?:‌?ی| ی)?|برنامه(?:‌?ی| ی)?|نرم[\x{200C} ]?افزار|اپلیکیشن|بازی)\s+)+(?=\S)/u', '', $bare);
         $bare = preg_replace('/\s+(?:v\.?\s?|نسخه(?:‌?ی| ی)?\s+|ورژن\s+)?\d+(?:\.\d+)+.*$/iu', '', $bare);
-        $bare = preg_replace('/\s*(?:[–—|»•:]|\s-)\s.*$/u', '', $bare);
-        $bare = preg_replace('/\s+(?:برای\s+(?:اندروید|ویندوز|کامپیوتر|گوشی)|(?:apk|exe)\s+download|free\s+download|for\s+(?:android|windows)).*$/iu', '', $bare);
-        $bare = preg_replace('/^[\s\-–—|:،]+|[\s\-–—|:،]+$/u', '', $bare);
+        $bare = preg_replace('/\s*(?:[–—|»•:؛]|\s-(?=\s|\p{Arabic})).*$/u', '', $bare);
+        $bare = preg_replace('/\s*\+\s*(?:نسخه|مود|دیتا|دانلود|mod|full|data|apk).*$/iu', '', $bare);
+        $bare = preg_replace('/\s+(?:(?:برای|مخصوص)\s+(?:اندروید|ویندوز|کامپیوتر|گوشی)|(?:apk|exe)\s+download|free\s+download|for\s+(?:android|windows)).*$/iu', '', $bare);
+        $bare = preg_replace('/^[\s\-–—|:،؛]+|[\s\-–—|:،؛]+$/u', '', $bare);
         return mb_substr($bare !== '' ? $bare : $text, 0, 80);
     }
 
@@ -457,19 +517,29 @@ final class AppFinder
 
     // ── Lists & Feeds ──────────────────────────────────────────────────────
 
-    /** The links of [page] that lead to apps, found out by opening one of each likely kind. */
+    /** The links of [page] that lead to apps, found out by opening up to 3 samples of each likely kind. */
     private static function links(WebPage $page): ?array
     {
         $groups = SitePages::groups($page);
+        $budget = 8;
         foreach (array_slice(SitePages::likely($groups, '/دانلود|برنامه|نرم|بازی|اندروید|ویندوز|android|windows|download|apps?\b|software|apk|packages/iu'), 0, self::PROBES) as $shape) {
+            if ($budget <= 0) break;
             $links = array_values(array_filter($groups[$shape], fn ($link) => !$link['frame'])) ?: $groups[$shape];
             // One link is no list.
             if (count($links) < 2) continue;
-            try {
-                $first = self::open($links[0]['url']);
-                if ($first['files'] && !$first['framed']) return ['apps' => self::listed($groups[$shape]), 'shape' => $shape];
-            } catch (WebTrouble $e) {
-                continue;
+            $picked = array_values(array_filter($links, fn ($l) => $l['picture'])) ?: $links;
+            $indices = array_values(array_unique([0, min(1, count($picked) - 1), intdiv(count($picked), 2)]));
+            foreach (array_slice($indices, 0, 3) as $idx) {
+                if ($budget <= 0) break;
+                $budget--;
+                try {
+                    $opened = self::open($picked[$idx]['url']);
+                    if ($opened['files'] && !$opened['framed']) {
+                        return ['apps' => self::listed($links), 'shape' => $shape];
+                    }
+                } catch (WebTrouble $e) {
+                    continue;
+                }
             }
         }
         return null;
@@ -708,7 +778,7 @@ final class AppFinder
                 $url = is_string($rel['url'] ?? null) ? $rel['url'] : null;
                 $fname = is_string($rel['filename'] ?? null) ? basename($rel['filename']) : '';
                 $platform = self::platform('', $fname);
-                if ($url !== null && $platform !== null && !preg_match(self::NEVER, $fname)) {
+                if ($url !== null && $platform !== null && !self::isBlocked($fname)) {
                     $files[] = self::file($url, $fname, $platform, "$web/projects/$slug/");
                 }
             }
@@ -721,7 +791,7 @@ final class AppFinder
                     $path = preg_replace('#/download$#i', '', rawurldecode((string)parse_url($url, PHP_URL_PATH)));
                     $fname = basename($path);
                     $platform = self::platform('', $fname);
-                    if ($platform === null || preg_match(self::NEVER, $fname)) continue;
+                    if ($platform === null || self::isBlocked($fname)) continue;
                     $files[] = self::file($url, $fname, $platform, "$web/projects/$slug/");
                     if (count($files) >= 12) break;
                 }

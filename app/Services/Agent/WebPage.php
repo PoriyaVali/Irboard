@@ -27,7 +27,7 @@ final class WebPage
     private ?array $ld = null;
 
     /** Parts of a page that are the same on every page of the site (without falsely catching Elementor or article cards). */
-    private const FRAME = '/(?:^|\s)(?:(?:site|main|top|global)[_-](?:header|nav|navbar|menu|footer)|nav|navbar|navigation|main[_-]menu|top[_-]menu|footer[_-]menu|site[_-]footer|footer|sidebar|side-bar|aside|breadcrumbs?|social(?:[_-]share)?|share[_-]box|related(?:[_-]posts?)?|pagination|comments?|comment[_-]list|tagcloud|topbar|top-bar|widget[_-]area|sidebar[_-]widget|footer[_-]widget|sticky[_-]player|fixed[_-]player|global[_-]player)(?:$|\s)/i';
+    private const FRAME = '/(?:^|\s)(?:(?:site|main|top|global)[_-](?:header|nav|navbar|menu|footer)|nav|navbar|navigation|(?:main|top|footer|header|mobile|mega|sub|dropdown|drawer)[_-]menu|header[_-]nav|off[_-]canvas|site[_-]footer|footer|sidebar(?:[_-][a-z0-9-]+)?|side-bar|aside|breadcrumbs?|social(?:[_-]share)?|share[_-]box|(?:related|similar)(?:[_-](?:posts?|apps?|games?|songs?|tracks?|items?|box|section|list))?|pagination|comments?|comment[_-]list|tagcloud|topbar|top-bar|widget[_-]area|footer[_-]widget|(?:nav|period|rank|sort|filter)[_-]tabs?|tabs?[_-]nav|(?:filter|sort)[_-]bar|sticky[_-]player|fixed[_-]player|global[_-]player)(?:$|\s)/i';
 
     private const PLAYLIST_TYPES = [
         'audio/mpegurl', 'audio/x-mpegurl', 'application/vnd.apple.mpegurl', 'application/x-mpegurl', 'audio/x-scpls', 'application/pls+xml',
@@ -498,7 +498,7 @@ final class WebPage
         return $this->linked = array_values($found);
     }
 
-    /** Semantic post/item card links from headings inside <article>/<main> or JSON-LD ItemList. */
+    /** Semantic post/item card links from JSON-LD ItemList, headings, titled links, or compact image cards. */
     public function cardLinks(): array
     {
         $site = WebReader::site($this->url);
@@ -506,22 +506,73 @@ final class WebPage
         foreach ($this->itemListLinks() as $link) {
             if (WebReader::site($link['url']) === $site && $link['url'] !== $this->url) $found[$link['url']] = $link;
         }
-        foreach ($this->dom()->query('//article//h1//a[@href] | //article//h2//a[@href] | //article//h3//a[@href] | //main//h2//a[@href] | //main//h3//a[@href]') as $tag) {
+        $query = "//h1//a[@href] | //h2//a[@href] | //h3//a[@href] | //h4//a[@href]"
+            . " | //a[@href][.//h1 or .//h2 or .//h3 or .//h4]"
+            . " | //a[@href][contains(@class,'post-title') or contains(@class,'entry-title') or contains(@class,'app-title') or contains(@class,'item-title') or contains(@class,'card-title') or contains(@class,'song-title') or contains(@class,'track-title')]";
+        foreach ($this->dom()->query($query) as $tag) {
             if (!$tag instanceof DOMElement || $this->inFrame($tag)) continue;
             $url = WebReader::join($this->url, $tag->getAttribute('href'));
             if ($url === null || $url === $this->url || WebReader::site($url) !== $site || isset($found[$url])) continue;
-            $text = self::line($tag->textContent) ?: self::line($tag->getAttribute('title'));
-            $image = null;
-            for ($parent = $tag->parentNode, $i = 0; $i < 5 && $parent instanceof DOMElement; $i++, $parent = $parent->parentNode) {
-                $img = $this->dom()->query('.//img', $parent)->item(0);
-                if ($img instanceof DOMElement) {
-                    $image = $this->source($img);
-                    break;
+            $rel = strtolower($tag->getAttribute('rel'));
+            if (preg_match('/\b(?:tag|category|prev|next)\b/', $rel)) continue;
+            $heading = $this->dom()->query('.//h1 | .//h2 | .//h3 | .//h4', $tag)->item(0);
+            $text = self::line($heading ? $heading->textContent : $tag->textContent) ?: self::line($tag->getAttribute('title') ?: $tag->getAttribute('aria-label'));
+            $image = $this->cardImage($tag);
+            if ($text === '' && $image === null) continue;
+            $found[$url] = ['url' => $url, 'text' => mb_substr($text, 0, 200), 'frame' => false, 'picture' => $image !== null, 'image' => $image, 'rel' => $rel];
+        }
+        // Fallback for compact ranked charts / grids (e.g. "Most Downloaded" lists without <h2>/<h3> tags).
+        if (count($found) < 2) {
+            $boxQuery = "//article[.//img and .//a[@href]] | //li[.//img and .//a[@href]] | //tr[.//img and .//a[@href]]"
+                . " | //div[(contains(@class,'item') or contains(@class,'card') or contains(@class,'post') or contains(@class,'app') or contains(@class,'game') or contains(@class,'entry') or contains(@class,'song') or contains(@class,'track') or contains(@class,'row')) and .//img and .//a[@href]]";
+            foreach ($this->dom()->query($boxQuery) as $box) {
+                if (!$box instanceof DOMElement || $this->inFrame($box)) continue;
+                $boxName = strtolower($box->nodeName);
+                if ($boxName === 'div' && $this->dom()->query('.//article | .//li', $box)->length > 0) continue;
+                $anchors = $this->dom()->query('.//a[@href]', $box);
+                $uniqueUrls = [];
+                $best = null;
+                foreach ($anchors as $a) {
+                    if (!$a instanceof DOMElement) continue;
+                    $u = WebReader::join($this->url, $a->getAttribute('href'));
+                    if ($u === null || $u === $this->url || WebReader::site($u) !== $site) continue;
+                    $uniqueUrls[$u] = true;
+                    if (count($uniqueUrls) > 4) {
+                        $best = null;
+                        break;
+                    }
+                    $rel = strtolower($a->getAttribute('rel'));
+                    if (preg_match('/\b(?:tag|category|prev|next)\b/', $rel)) continue;
+                    if (preg_match('#/(?:cat|category|categories|tag|tags|author|page|comments?)(?:/|$|\?)#i', $u)) continue;
+                    $img = $this->dom()->query('.//img', $a)->item(0);
+                    $txt = self::line($a->textContent) ?: self::line($a->getAttribute('title') ?: $a->getAttribute('aria-label') ?: ($img instanceof DOMElement ? $img->getAttribute('alt') : ''));
+                    if ($best === null || mb_strlen($txt) > mb_strlen($best['text'])) {
+                        $best = ['url' => $u, 'text' => $txt, 'rel' => $rel];
+                    }
                 }
+                if ($best === null || $best['text'] === '' || isset($found[$best['url']])) continue;
+                $img = $this->dom()->query('.//img', $box)->item(0);
+                $image = $img instanceof DOMElement ? $this->source($img) : null;
+                if ($image === null) continue;
+                $found[$best['url']] = ['url' => $best['url'], 'text' => mb_substr($best['text'], 0, 200), 'frame' => false, 'picture' => true, 'image' => $image, 'rel' => $best['rel']];
             }
-            $found[$url] = ['url' => $url, 'text' => mb_substr($text, 0, 200), 'frame' => false, 'picture' => $image !== null, 'image' => $image, 'rel' => strtolower($tag->getAttribute('rel'))];
         }
         return array_values($found);
+    }
+
+    /** Finds the thumbnail image belonging to one card link without crossing into sibling cards. */
+    private function cardImage(DOMElement $tag): ?string
+    {
+        $own = $this->dom()->query('.//img', $tag)->item(0);
+        if ($own instanceof DOMElement && ($src = $this->source($own)) !== null) return $src;
+        for ($parent = $tag->parentNode, $i = 0; $i < 4 && $parent instanceof DOMElement; $i++, $parent = $parent->parentNode) {
+            $name = strtolower($parent->nodeName);
+            if (in_array($name, ['body', 'html', 'main', 'ul', 'ol', 'table', 'section'], true)) break;
+            $img = $this->dom()->query('.//img', $parent)->item(0);
+            if ($img instanceof DOMElement && ($src = $this->source($img)) !== null) return $src;
+            if (in_array($name, ['article', 'li', 'tr'], true)) break;
+        }
+        return null;
     }
 
     /**
@@ -582,9 +633,11 @@ final class WebPage
     {
         foreach (['data-src', 'data-lazy-src', 'data-original', 'data-lazy', 'data-echo', 'src'] as $name) {
             $value = trim($image->getAttribute($name));
-            if ($value !== '' && strncmp($value, 'data:', 5) !== 0) return WebReader::join($this->url, $value);
+            if ($value !== '' && strncmp($value, 'data:', 5) !== 0 && !preg_match('/(?:placeholder|spacer|blank|transparent|1x1)\.(?:gif|png|svg|jpg)/i', $value)) {
+                return WebReader::join($this->url, $value);
+            }
         }
-        foreach (['data-srcset', 'srcset'] as $name) {
+        foreach (['data-lazy-srcset', 'data-srcset', 'srcset'] as $name) {
             $value = trim($image->getAttribute($name));
             if ($value === '') continue;
             $best = null;
@@ -608,15 +661,18 @@ final class WebPage
             $name = strtolower($node->nodeName);
             $role = strtolower($node->getAttribute('role'));
             if (in_array($name, ['nav', 'footer', 'aside'], true) || in_array($role, ['navigation', 'banner', 'contentinfo', 'complementary'], true)) return true;
-            // An article's or main container's own header holds its title, not site chrome.
-            if ($name === 'article' || $name === 'main' || $role === 'main') return false;
+            $attrs = $node->getAttribute('class') . ' ' . $node->getAttribute('id');
+            if ($attrs !== ' ' && preg_match(self::FRAME, $attrs)) return true;
+            // A <header> inside <article>/<main> is the card's own title, not site chrome; keep checking ancestors above it.
+            if ($name === 'article' || $name === 'main' || $role === 'main') {
+                $sawHeader = false;
+                continue;
+            }
             if ($name === 'header') {
                 $sawHeader = true;
                 continue;
             }
             if (in_array($name, ['body', 'html'], true)) return $sawHeader;
-            $attrs = $node->getAttribute('class') . ' ' . $node->getAttribute('id');
-            if ($attrs !== ' ' && preg_match(self::FRAME, $attrs)) return true;
         }
         return $sawHeader;
     }
@@ -684,8 +740,42 @@ final class WebPage
     // ── Files it offers ────────────────────────────────────────────────────
 
     /**
+     * AJAX download-box endpoints embedded in download containers (e.g. WordPress
+     * themes using data-post-id / data-post-version or data-download-api).
+     *
+     * @return string[]
+     */
+    public function downloadBoxUrls(): array
+    {
+        $urls = [];
+        $root = WebReader::root($this->url);
+        foreach ($this->dom()->query('//*[@data-download-api or @data-ajax-url or @data-api-url]') as $tag) {
+            if (!$tag instanceof DOMElement || $this->inFrame($tag)) continue;
+            $ctx = strtolower($tag->getAttribute('class') . ' ' . $tag->getAttribute('id'));
+            if ($ctx !== ' ' && !preg_match('/download|dl|box|link|file|release|app/i', $ctx) && !$tag->hasAttribute('data-download-api')) continue;
+            foreach (['data-download-api', 'data-ajax-url', 'data-api-url'] as $attr) {
+                $val = trim($tag->getAttribute($attr));
+                if ($val === '') continue;
+                $u = WebReader::join($this->url, $val);
+                if ($u !== null) $urls[$u] = true;
+            }
+        }
+        foreach ($this->dom()->query('//*[@data-post-id]') as $tag) {
+            if (!$tag instanceof DOMElement || $this->inFrame($tag)) continue;
+            $ctx = strtolower($tag->getAttribute('class') . ' ' . $tag->getAttribute('id'));
+            if (!preg_match('/download|dl-?box|dl-?link/i', $ctx)) continue;
+            $postId = trim($tag->getAttribute('data-post-id'));
+            if (!ctype_digit($postId)) continue;
+            $ver = trim($tag->getAttribute('data-post-version'));
+            $u = "$root/api/download-box/?post_id=$postId" . ($ver !== '' ? '&post_version=' . rawurlencode($ver) : '');
+            $urls[$u] = true;
+        }
+        return array_slice(array_keys($urls), 0, 4);
+    }
+
+    /**
      * Files whose name ends in one of [endings], wherever the page mentions
-     * them: links, players, structured data, and the settings of players in scripts.
+     * them: links, players, structured data, Base64-obfuscated boxes, and scripts.
      *
      * @return array<int, array{url: string, text: string, frame: bool}>
      */
@@ -719,6 +809,9 @@ final class WebPage
         foreach ($this->structuredApp()['files'] as $u) $add($u, '', false);
         if (($refresh = $this->metaRefresh()) !== null) $add($refresh, '', false);
 
+        // Obfuscated download boxes (e.g. Farsroid #secure-json [data-j], data-b64, atob(...)).
+        $this->encodedFiles($endings, $ending, $add);
+
         // Players and download widgets are often configured in scripts; keep query tokens and allow spaces inside quotes.
         if (preg_match_all('~(["\'])((?:https?:(?:\\\\?/){2}|//|/)[^"\'<>\r\n]+?\.' . $ending . '(?:\?[^"\'<>\r\n]*)?)\1~iu', $this->body, $quoted)) {
             foreach ($quoted[2] as $raw) {
@@ -733,6 +826,114 @@ final class WebPage
             }
         }
         return array_values($found);
+    }
+
+    /** Decodes chunked or single Base64 JSON/HTML/URL payloads hidden in DOM attributes or inline atob(). */
+    private function encodedFiles(array $endings, string $ending, callable $add): void
+    {
+        $seen = [];
+        $decode = function (string $b64, bool $frame, string $fallbackText = '') use ($endings, $ending, $add, &$seen) {
+            $b64 = preg_replace('/\s+/', '', $b64) ?? '';
+            $len = strlen($b64);
+            if ($len < 16 || $len > 250000 || isset($seen[$b64]) || !preg_match('/^[A-Za-z0-9+\/_=-]+$/', $b64)) return;
+            $seen[$b64] = true;
+            $norm = strtr($b64, '-_', '+/');
+            if (($rem = $len % 4) > 0) $norm .= str_repeat('=', 4 - $rem);
+            $raw = base64_decode($norm, true);
+            if ($raw === false || $raw === '' || !mb_check_encoding($raw, 'UTF-8')) return;
+            $this->extractPayload($raw, $endings, $ending, $frame, $fallbackText, $add);
+        };
+
+        // 1. Chunked Base64 containers (e.g. #secure-json [data-j], or sibling [data-j]/[data-chunk]/[data-b64-part]).
+        foreach ($this->dom()->query("//*[@id='secure-json'] | //*[count(./*[@data-j]) >= 1] | //*[count(./*[@data-chunk]) >= 2] | //*[count(./*[@data-b64-part]) >= 2]") as $box) {
+            if (!$box instanceof DOMElement) continue;
+            $inFrame = $this->inFrame($box);
+            foreach (['data-j', 'data-chunk', 'data-b64-part'] as $attr) {
+                $parts = [];
+                foreach ($this->dom()->query(".//*[@$attr]", $box) as $chunk) {
+                    if ($chunk instanceof DOMElement) $parts[] = $chunk->getAttribute($attr);
+                }
+                if ($parts) $decode(implode('', $parts), $inFrame);
+            }
+        }
+
+        // 2. Single Base64 attributes on download elements.
+        foreach ($this->dom()->query('//*[@data-b64 or @data-base64 or @data-json or @data-links or @data-files or @data-download or @data-url or @data-link or @data-j]') as $tag) {
+            if (!$tag instanceof DOMElement) continue;
+            $inFrame = null;
+            foreach (['data-b64', 'data-base64', 'data-json', 'data-links', 'data-files', 'data-download', 'data-url', 'data-link', 'data-j'] as $attr) {
+                if (!$tag->hasAttribute($attr)) continue;
+                $val = trim($tag->getAttribute($attr));
+                if ($val === '' || $val[0] === '/' || stripos($val, 'http') === 0) continue;
+                $inFrame = $inFrame ?? $this->inFrame($tag);
+                if ($val[0] === '{' || $val[0] === '[') {
+                    $this->extractPayload($val, $endings, $ending, $inFrame, $this->around($tag), $add);
+                } else {
+                    $decode($val, $inFrame, $this->around($tag));
+                }
+            }
+        }
+
+        // 3. Inline JS atob('...') or atob('part1' + 'part2').
+        if (preg_match_all('/\batob\s*\(\s*((?:["\'][A-Za-z0-9+\/_=\s-]+["\']\s*\+?\s*)+)\)/', $this->body, $matches)) {
+            foreach (array_slice($matches[1], 0, 20) as $expr) {
+                if (preg_match_all('/["\']([A-Za-z0-9+\/_=\s-]+)["\']/', $expr, $chunks)) {
+                    $decode(implode('', $chunks[1]), false);
+                }
+            }
+        }
+    }
+
+    /** Extracts matching file URLs (with titles when JSON/HTML carries them) from a decoded payload string. */
+    private function extractPayload(string $raw, array $endings, string $ending, bool $frame, string $fallbackText, callable $add): void
+    {
+        $trimmed = trim($raw);
+        if ($trimmed === '') return;
+        if ($trimmed[0] === '{' || $trimmed[0] === '[') {
+            $json = json_decode($trimmed, true);
+            if (is_array($json)) {
+                $walk = function ($node) use (&$walk, $ending, $frame, $fallbackText, $add) {
+                    if (is_string($node)) {
+                        if (preg_match("/\.$ending(?:\?|$)/i", $node)) $add(WebReader::join($this->url, $node), $fallbackText, $frame);
+                        return;
+                    }
+                    if (!is_array($node)) return;
+                    $url = null;
+                    foreach (['url', 'href', 'link', 'file', 'download_url', 'downloadUrl', 'src'] as $k) {
+                        if (is_string($node[$k] ?? null) && $node[$k] !== '') {
+                            $url = $node[$k];
+                            break;
+                        }
+                    }
+                    if ($url !== null) {
+                        $label = '';
+                        foreach (['title', 'label', 'name', 'text', 'description', 'version'] as $k) {
+                            if (is_string($node[$k] ?? null) && trim($node[$k]) !== '') {
+                                $label = trim($label . ' ' . self::line($node[$k]));
+                            }
+                        }
+                        $add(WebReader::join($this->url, $url), $label !== '' ? $label : $fallbackText, $frame);
+                    }
+                    foreach ($node as $child) {
+                        if (is_array($child) || is_string($child)) $walk($child);
+                    }
+                };
+                $walk($json);
+                return;
+            }
+        }
+        if (strpos($trimmed, '<') !== false && preg_match('/<a\b/i', $trimmed)) {
+            $sub = new self($this->url, 'text/html; charset=utf-8', $trimmed);
+            foreach ($sub->files($endings) as $f) {
+                $add($f['url'], $f['text'] !== '' ? $f['text'] : $fallbackText, $frame || $f['frame']);
+            }
+            return;
+        }
+        if (preg_match_all('~https?://[^\s"\'<>]+?\.' . $ending . '(?:\?[^\s"\'<>]*)?~iu', $trimmed, $m)) {
+            foreach ($m[0] as $u) $add(WebReader::join($this->url, $u), $fallbackText, $frame);
+        } elseif (preg_match("/\.$ending(?:\?|$)/i", $trimmed)) {
+            $add(WebReader::join($this->url, $trimmed), $fallbackText, $frame);
+        }
     }
 
     /** The words at a file's link, or right beside it when the link has none. */
