@@ -11,6 +11,7 @@ Only songs and programs the operator may distribute should be fetched.
 | Code (`app/Services/Agent`) | |
 |---|---|
 | `Agent` | sources, items and their states, one run, messages to the admins |
+| `AgentBrain` | lightweight local AI: Naive Bayes preference learner, 0–100 scoring, custom section prediction, adaptive intervals, search source ranking, keyword filters |
 | `MusicAgent`, `SongFinder`, `SongNames`, `SongPlaces` | songs: finding, naming, the section |
 | `AppAgent`, `AppFinder`, `AppPackage` | apps: finding, checking, versions |
 | `SitePages`, `WebPage`, `WebReader`, `WebTrouble` | reading sites |
@@ -146,30 +147,61 @@ A file is never run on the server. That an installer is what it says it is
 does not make it harmless: the hash is shown so that an admin can look it up
 before saying yes.
 
+## Lightweight local AI (`AgentBrain`)
+
+Both agents include a zero-dependency, offline preference and scoring engine
+persisted in `v2_agent_setting` (`brain_music`, `brain_app`, auto-pruned to stay
+compact with no schema migration):
+
+- **Online taste learning:** Every human admin approval, refusal, or section
+  assignment updates a smoothed log-likelihood-ratio Naive Bayes model (auto-publishes
+  never train the model, avoiding confirmation-bias loops).
+- **0–100 scoring & auto-publish gate:** Every fetched song, installer, and app
+  chart offer receives a `0–100` score and concise Persian reasons (`brain.score`,
+  `brain.reasons`). Even on `auto = true` sources, items scoring below `ai_min_score`
+  (default `65`, overridable per source via `options.min_score`) wait for admin review.
+  Security checks (robots.txt, SSRF/DNS pinning, APK signer verification, mod/crack
+  filtering) are never relaxed by AI scores.
+- **Custom section prediction:** For songs, `AgentBrain::predictSections()` learns
+  artist and keyword → section mappings from admin choices, automatically filling
+  custom section names unknown to `SongPlaces::KINDS`.
+- **Smart chart ordering, adaptive polling & search ranking:** On `auto = true` app
+  charts, offers are prioritized by AI score (manual lists keep natural chart order
+  with AI badges). Quiet sources with 3+ consecutive empty checks back off up to 4×
+  and immediately reset on new items, and wanted-name searches query historically
+  highest hit-rate sources first.
+
 ## Admin API (secure path, `/agent`)
 
 `kind` is `music` or `app`.
 
 | Method | Path | |
 |---|---|---|
-| GET | `/fetch?kind=` | settings, sources with their counts, what waits, when the agent last ran |
+| GET | `/fetch?kind=` | settings (`notify`, `ai`, `ai_learn`, `ai_min_score`), AI `brain` summary, sources with counts and `health`, waiting items, `last_run` |
 | GET | `/items?kind=&state=&source_id=&page=&size=` | `state`: `waiting`, `done`, `trouble`, `left` or `all` |
-| POST | `/settings` | `notify` |
+| POST | `/settings` | `notify`, `ai`, `ai_learn`, `ai_min_score` (`0..95`), `reset_brain` (`music`, `app`, or `all`) |
 | POST | `/source/save` | `id` to change; `kind`, `name`, `address`, `wanted`, `enabled`, `auto`, `every`, `per_day`, `options` |
 | POST | `/source/drop` | `id`; what it brought stays |
 | POST | `/source/run` | `id`: look now (and switch it on) |
-| POST | `/source/test` | `kind`, `address`, `options` → what this address would give |
+| POST | `/source/test` | `kind`, `address`, `options` → what this address would give (applying source filters) |
 | POST | `/item/accept` | `ids`; for songs `sections`, for one app `name` and `description` |
 | POST | `/item/refuse` | `ids` |
 | POST | `/item/again` | `ids`: try once more, also what was refused or taken for a duplicate |
 
-`options` for songs: `sections`, `quality`, `old`, `search`; for apps:
-`platforms` (`android`, `windows`), `search`.
+`options` for songs: `sections`, `quality` (`0` = auto-best, `128`, `320`), `old`,
+`search`, `include`, `exclude` (comma-separated, Persian↔Latin cross-script),
+`min_duration` (`15..600`, default `45`s), `max_duration` (`0..7200`, `0` = unlimited),
+`min_bitrate` (`0..320`), `lang` (`any`, `fa`, `foreign`), `skip_remix`, `min_score` (`0..95`).
+
+`options` for apps: `platforms` (`android`, `windows`), `search`, `include`, `exclude`,
+`max_mb` (`5..1024`, default `400`), `require_signed`, `allow_beta`, `keep_builds`
+(default `true`), `min_score` (`0..95`).
 
 In the web admin the agent for songs is a tab of the music page and the one
 for apps a tab of the store page; both are `agent()` in
-`scripts/admin_music.js`. A waiting song that is shown or deleted on the music
-page itself has its answer, too.
+`scripts/admin_music.js` (patched into `public/assets/admin/umi.js` and `umi-fa.js`
+via `scripts/patch_admin_music.py`). A waiting song that is shown or deleted on the
+music page itself has its answer and feeds the AI learner, too.
 
 ## The copy in Iran
 

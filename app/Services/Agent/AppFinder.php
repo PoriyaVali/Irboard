@@ -47,7 +47,7 @@ final class AppFinder
     private const VERSION = '/(?<![a-z0-9])v?(\d+(?:[._]\d+)+|(?<=v)\d+(?![a-z0-9]))/i';
 
     /** Not for everybody yet. */
-    private const EARLY = '/(?<![a-z])(?:alpha|beta|rc\d*|dev|debug|nightly|canary|preview|test)(?![a-z])/i';
+    private const EARLY = '/(?<![a-z])(?:alpha|beta|rc|dev|debug|nightly|canary|preview|test)\d*(?![a-z])/i';
 
     private const ARM64 = 'arm64(?:-?v8a)?|aarch64|arm-?v8a?';
     private const ARM32 = 'armeabi(?:-?v7a)?|arm-?v7a?(?:hf)?|arm(?:32)?';
@@ -84,7 +84,7 @@ final class AppFinder
      *
      * @return array{apps: array, offers: bool, state: array}
      */
-    public static function look(string $address, array $platforms, array $state = [], bool $robots = true): array
+    public static function look(string $address, array $platforms, array $state = [], bool $robots = true, bool $allowBeta = false): array
     {
         if (($state['mode'] ?? '') === 'feed' && !empty($state['feed'])) {
             try {
@@ -106,7 +106,7 @@ final class AppFinder
         if ($opened['how'] === 'feed') {
             return ['apps' => $opened['offers'], 'offers' => true, 'state' => ['mode' => 'feed', 'feed' => $address, 'title' => $opened['title']]];
         }
-        $apps = self::apps($opened, $platforms);
+        $apps = self::apps($opened, $platforms, $allowBeta);
         // What stands in the frame of every page is the site's own app; a list counts for more.
         $list = $opened['page'] && (!$apps || $opened['framed']) ? self::links($opened['page']) : null;
         if ($list) return ['apps' => $list['apps'], 'offers' => true, 'state' => ['mode' => 'links', 'shape' => $list['shape'], 'title' => $opened['title']]];
@@ -122,10 +122,10 @@ final class AppFinder
     }
 
     /** The app at [address], once for each platform; none when it is a page of several apps. */
-    public static function at(string $address, array $platforms, bool $robots = true): array
+    public static function at(string $address, array $platforms, bool $robots = true, bool $allowBeta = false): array
     {
         $opened = self::open($address, $robots);
-        $apps = self::apps($opened, $platforms);
+        $apps = self::apps($opened, $platforms, $allowBeta);
         if (count($apps) > count(array_unique(array_column($apps, 'platform')))) return [];
         if (!$apps) throw new WebTrouble('در این صفحه فایل نصبی برنامه پیدا نشد');
         return array_map(fn ($app) => self::item($address, $app, $opened, false), $apps);
@@ -156,15 +156,15 @@ final class AppFinder
      *
      * @return array{url: string, name: string, version: ?string, from: ?string, builds: array, title: ?string, about: ?string, pictures: string[]}
      */
-    public static function newest(string $address, string $platform, string $key, bool $robots = true): array
+    public static function newest(string $address, string $platform, string $key, bool $robots = true, bool $allowBeta = false): array
     {
         $opened = self::open($address, $robots);
         $files = array_values(array_filter($opened['files'], fn ($file) => $file['platform'] === $platform));
         $same = array_values(array_filter($files, fn ($file) => $file['key'] === $key));
         // The files got another name: the page's own app then, as at the first look.
-        if (!$same) $same = self::apps(['files' => $files] + $opened, [$platform]);
+        if (!$same) $same = self::apps(['files' => $files] + $opened, [$platform], $allowBeta);
         if (!$same) throw new WebTrouble('فایل نصبی این برنامه دیگر در این صفحه نیست');
-        $file = self::pick($same);
+        $file = self::pick($same, $allowBeta);
         $builds = [];
         foreach ($same as $one) {
             if ($one['runs'] !== null && $one['url'] !== $file['url'] && $one['key'] === $file['key'] && $one['version'] === $file['version'] && $one['plain'] === $file['plain']) $builds[$one['runs']] = $builds[$one['runs']] ?? $one['url'];
@@ -403,7 +403,7 @@ final class AppFinder
     }
 
     /** One file for each app and platform; an app's page also names others, whose names are not in its title. */
-    private static function apps(array $opened, array $platforms): array
+    private static function apps(array $opened, array $platforms, bool $allowBeta = false): array
     {
         $groups = [];
         foreach ($opened['files'] as $file) if (in_array($file['platform'], $platforms, true)) $groups[$file['platform']][$file['key']][] = $file;
@@ -420,15 +420,15 @@ final class AppFinder
                 uasort($keys, fn ($a, $b) => count($b) <=> count($a));
                 $keys = array_slice($keys, 0, 1, true);
             }
-            foreach ($keys as $files) $apps[] = self::pick($files);
+            foreach ($keys as $files) $apps[] = self::pick($files, $allowBeta);
         }
         return array_slice($apps, 0, self::MOST);
     }
 
-    /** The file most people can use: no early version, the newest, for the most devices. */
-    private static function pick(array $files): array
+    /** The file most people can use: no early version (unless allowed), the newest, for the most devices. */
+    private static function pick(array $files, bool $allowBeta = false): array
     {
-        usort($files, fn ($a, $b) => ($b['plain'] <=> $a['plain']) ?: version_compare($b['version'] ?? '0', $a['version'] ?? '0') ?: ($a['rank'] <=> $b['rank']));
+        usort($files, fn ($a, $b) => ($allowBeta ? 0 : ($b['plain'] <=> $a['plain'])) ?: version_compare($b['version'] ?? '0', $a['version'] ?? '0') ?: ($b['plain'] <=> $a['plain']) ?: ($a['rank'] <=> $b['rank']));
         return $files[0];
     }
 

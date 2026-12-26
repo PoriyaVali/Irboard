@@ -29,14 +29,14 @@ final class SongFinder
      *
      * @return array{songs: array<int, array{url: string, name: string, sound: ?string, words: string[], picture: ?string}>, state: array}
      */
-    public static function look(string $address, array $state): array
+    public static function look(string $address, array $state, int $quality = 128): array
     {
         if (preg_match('~^https?://(?:www\.)?archive\.org/(?:details|metadata)/([A-Za-z0-9._-]+)~i', $address, $m)) {
-            return self::archive($m[1]);
+            return self::archive($m[1], $quality);
         }
         if (($state['mode'] ?? '') === 'feed' && !empty($state['feed'])) {
             try {
-                $songs = self::fromFeed(WebReader::page($state['feed']));
+                $songs = self::fromFeed(WebReader::page($state['feed']), $quality);
                 if ($songs) return ['songs' => $songs, 'state' => $state];
             } catch (WebTrouble $e) {
                 if ($e->passing) throw $e;
@@ -44,7 +44,7 @@ final class SongFinder
         }
         if (($state['mode'] ?? '') === 'wp_api' && !empty($state['api'])) {
             try {
-                $songs = self::fromWpApi(WebReader::page($state['api']));
+                $songs = self::fromWpApi(WebReader::page($state['api']), $quality);
                 if ($songs) return ['songs' => $songs, 'state' => $state];
             } catch (WebTrouble $e) {
                 if ($e->passing) throw $e;
@@ -55,7 +55,7 @@ final class SongFinder
             if (!self::isSound($page->type, $page->name)) throw new WebTrouble('این نشانی نه صفحه است و نه آهنگ');
             return ['songs' => [self::song($page->url, $page->name, $page->url)], 'state' => ['mode' => 'file']];
         }
-        if ($page->isFeed()) return ['songs' => self::fromFeed($page), 'state' => ['mode' => 'feed', 'feed' => $page->url]];
+        if ($page->isFeed()) return ['songs' => self::fromFeed($page, $quality), 'state' => ['mode' => 'feed', 'feed' => $page->url]];
         if ($page->isPlaylist()) {
             $songs = self::fromPlaylist($page);
             if ($songs) return ['songs' => $songs, 'state' => ['mode' => 'playlist', 'title' => $page->name ?: basename((string)parse_url($page->url, PHP_URL_PATH))]];
@@ -69,8 +69,8 @@ final class SongFinder
             ];
         }
 
-        [$here, $onlyFrame] = self::onPageDetailed($page, 128, false);
-        $feed = self::feedOf($page);
+        [$here, $onlyFrame] = self::onPageDetailed($page, $quality, false);
+        $feed = self::feedOf($page, $quality);
         if ($feed && count($feed['songs']) >= max(2, $onlyFrame ? 0 : count($here))) {
             return ['songs' => $feed['songs'], 'state' => ['mode' => 'feed', 'feed' => $feed['url'], 'title' => $page->title()]];
         }
@@ -96,7 +96,7 @@ final class SongFinder
             ];
         }
         // Single song page whose download button hides the .mp3 URL behind a redirect or interstitial.
-        $behind = self::behind($page, 128, true);
+        $behind = self::behind($page, $quality, true);
         if ($behind) {
             $alone = count($behind) === 1;
             return [
@@ -112,7 +112,7 @@ final class SongFinder
             ];
         }
         if ($feed && $feed['songs']) return ['songs' => $feed['songs'], 'state' => ['mode' => 'feed', 'feed' => $feed['url'], 'title' => $page->title()]];
-        $wpApi = self::wpApiOf($page);
+        $wpApi = self::wpApiOf($page, $quality);
         if ($wpApi) return ['songs' => $wpApi['songs'], 'state' => ['mode' => 'wp_api', 'api' => $wpApi['url'], 'title' => $page->title()]];
         throw new WebTrouble('در این صفحه آهنگی پیدا نشد');
     }
@@ -121,16 +121,16 @@ final class SongFinder
      * The page before the ones read so far, for a source that should give its
      * older songs too; no songs means there is none.
      */
-    public static function older(string $address, array &$state, int $number): array
+    public static function older(string $address, array &$state, int $number, int $quality = 128): array
     {
         $mode = $state['mode'] ?? '';
         if ($mode === 'feed') {
             $feed = (string)$state['feed'];
-            return self::fromFeed(WebReader::page($feed . (strpos($feed, '?') === false ? '?' : '&') . "paged=$number"));
+            return self::fromFeed(WebReader::page($feed . (strpos($feed, '?') === false ? '?' : '&') . "paged=$number"), $quality);
         }
         if ($mode === 'wp_api' && !empty($state['api'])) {
             $api = (string)$state['api'];
-            return self::fromWpApi(WebReader::page($api . (strpos($api, '?') === false ? '?' : '&') . "page=$number"));
+            return self::fromWpApi(WebReader::page($api . (strpos($api, '?') === false ? '?' : '&') . "page=$number"), $quality);
         }
         if ($mode !== 'links' && $mode !== 'files') return [];
         $candidates = [];
@@ -149,7 +149,7 @@ final class SongFinder
         }
         if ($page === null) return [];
         $state['next'] = $page->nextPage($number + 1);
-        if ($mode === 'files') return array_map(fn ($s) => self::song($s['url'], $s['name'], $s['url'], $page->words(), $page->picture(), $page->url), self::onPage($page));
+        if ($mode === 'files') return array_map(fn ($s) => self::song($s['url'], $s['name'], $s['url'], $page->words(), $page->picture(), $page->url), self::onPage($page, $quality));
         return self::songLinks($page, $state['shape'] ?? null)['songs'] ?? [];
     }
 
@@ -294,6 +294,7 @@ final class SongFinder
 
     private static function distance(int $rate, int $wanted): int
     {
+        if ($wanted === 0) return $rate > 0 ? -$rate : 0;
         if ($rate === 0) return 100;
         // Rather better than asked for than worse.
         return $rate >= $wanted ? intdiv($rate - $wanted, 4) : $wanted - $rate + 20;
@@ -312,7 +313,7 @@ final class SongFinder
     }
 
     /** Internet Archive item metadata API (archive.org/details/<id>). */
-    public static function archive(string $identifier): array
+    public static function archive(string $identifier, int $quality = 128): array
     {
         $base = rtrim((string)config('agent.archive_api', 'https://archive.org'), '/');
         $data = json_decode(WebReader::page("$base/metadata/" . rawurlencode($identifier), false)->body, true);
@@ -338,27 +339,27 @@ final class SongFinder
             $label = trim(($tArtist ? "$tArtist - " : '') . $tTitle, ' -');
             $rawFiles[] = ['url' => $url, 'text' => (string)($f['bitrate'] ?? ''), 'name' => $label, 'frame' => false];
         }
-        $grouped = self::groupFiles($rawFiles, 128);
+        $grouped = self::groupFiles($rawFiles, $quality);
         if (!$grouped) throw new WebTrouble('در این صفحهٔ آرشیو فایل MP3 یا M4A پیدا نشد');
         $from = "$base/details/" . rawurlencode($identifier);
         $songs = array_map(fn ($s) => self::song($s['url'], $s['name'], $s['url'], $words, $picture, $from), $grouped);
         return ['songs' => $songs, 'state' => ['mode' => 'archive', 'title' => $title]];
     }
 
-    private static function wpApiOf(WebPage $page): ?array
+    private static function wpApiOf(WebPage $page, int $quality = 128): ?array
     {
         if (!preg_match('#/wp-(?:content|includes)/#', $page->body)) return null;
         $api = WebReader::root($page->url) . '/wp-json/wp/v2/posts?per_page=20';
         try {
             $res = WebReader::page($api);
-            $songs = self::fromWpApi($res);
+            $songs = self::fromWpApi($res, $quality);
             return $songs ? ['url' => $api, 'songs' => $songs] : null;
         } catch (WebTrouble $e) {
             return null;
         }
     }
 
-    private static function fromWpApi(WebPage $page): array
+    private static function fromWpApi(WebPage $page, int $quality = 128): array
     {
         $posts = json_decode($page->body, true);
         if (!is_array($posts) || !array_is_list($posts)) return [];
@@ -369,7 +370,7 @@ final class SongFinder
             if ($url === null) continue;
             $title = WebPage::line((string)($post['title']['rendered'] ?? ''));
             $html = (string)($post['content']['rendered'] ?? '');
-            $inside = $html !== '' ? self::onPage(new WebPage($url, 'text/html', $html)) : [];
+            $inside = $html !== '' ? self::onPage(new WebPage($url, 'text/html', $html), $quality) : [];
             $sound = count($inside) === 1 ? $inside[0]['url'] : null;
             $songs[] = self::song($url, $title, $sound, [], null, $url);
             if (count($songs) >= self::MOST) break;
@@ -377,13 +378,13 @@ final class SongFinder
         return $songs;
     }
 
-    private static function fromFeed(WebPage $feed): array
+    private static function fromFeed(WebPage $feed, int $quality = 128): array
     {
         $songs = [];
         foreach ($feed->entries() as $entry) {
             $sound = null;
             foreach ($entry['files'] as $file) if (self::isSound($file['type'], (string)parse_url($file['url'], PHP_URL_PATH))) $sound = $sound ?? $file['url'];
-            $inside = $sound !== null || $entry['body'] === '' ? [] : self::onPage(new WebPage($entry['url'] ?: $feed->url, 'text/html', $entry['body']));
+            $inside = $sound !== null || $entry['body'] === '' ? [] : self::onPage(new WebPage($entry['url'] ?: $feed->url, 'text/html', $entry['body']), $quality);
             // Several songs in one entry: its page tells them apart.
             if (count($inside) === 1) $sound = $inside[0]['url'];
             if ($entry['url'] === '' && $sound === null) continue;
@@ -394,7 +395,7 @@ final class SongFinder
     }
 
     /** The feed that lists what this very page lists, not the whole site's. */
-    private static function feedOf(WebPage $page): ?array
+    private static function feedOf(WebPage $page, int $quality = 128): ?array
     {
         $own = rtrim(preg_replace('#[?\#].*$#', '', $page->url), '/');
         $root = (parse_url($page->url, PHP_URL_PATH) ?: '/') === '/';
@@ -405,7 +406,7 @@ final class SongFinder
         foreach (array_slice(array_values($try), 0, 2) as $url) {
             try {
                 $feed = WebReader::page($url);
-                $songs = $feed->isFeed() ? self::fromFeed($feed) : [];
+                $songs = $feed->isFeed() ? self::fromFeed($feed, $quality) : [];
                 if ($songs) return ['url' => $feed->url, 'songs' => $songs];
             } catch (WebTrouble $e) {
                 continue;

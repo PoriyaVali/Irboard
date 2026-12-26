@@ -1,5 +1,81 @@
 # AI work log and handoff
 
+## Active handoff - 2026-12-26 - Antigravity - Lightweight local AI (`AgentBrain`) & improved Music/App agent parameters
+
+Owner asked to improve agent parameters and build a lightweight, simple local AI
+for both the App Agent and Music Agent (`Irboard`, `main` based on `96066c5`).
+
+What changed
+- `app/Services/Agent/AgentBrain.php` (new):
+  - Zero-dependency local AI engine persisted in `v2_agent_setting` (`brain_music`,
+    `brain_app`, auto-pruned to `MAX_FEATURES = 260`, `MAX_SECTIONS = 140`, no DB
+    schema migration needed).
+  - Smoothed log-likelihood-ratio (LLR) Naive Bayes online learner trained strictly
+    from human admin decisions (`Agent::accept`, `Agent::refuse`, `MusicAgent::settle`),
+    never from auto-publishes.
+  - Calibrated `0..100` scoring with Persian explanations for songs (`scoreMusic`),
+    fetched installers (`scoreApp`), and pre-download chart offers (`scoreOffer`).
+  - Custom music section prediction (`predictSections`) from learned artist/keyword
+    weights even for custom section names unknown to `SongPlaces::KINDS`.
+  - Cross-script keyword filtering (`allowedByKeywords`, `isPersian`, `isRemixOrLive`),
+    adaptive polling backoff (`nextInterval`, up to 4× on quiet sources with `>= 3`
+    empty runs, instant reset on new items), and search source ranking (`rankSources`
+    + `recordSearch`).
+- `app/Http/Controllers/V1/Admin/AgentController.php` & `app/Services/Agent/Agent.php`:
+  - Expanded global settings: `ai` (default `1`), `ai_learn` (default `1`),
+    `ai_min_score` (default `65`, `0..95`), `reset_brain` (`music`/`app`/`all`).
+  - Expanded Music `options`: `quality` (`0` = auto-best, `128`, `320`), `include`,
+    `exclude`, `min_duration` (`15..600`, default `45`), `max_duration` (`0..7200`),
+    `min_bitrate` (`0..320`), `lang` (`any`/`fa`/`foreign`), `skip_remix`, `min_score`.
+  - Expanded App `options`: `include`, `exclude`, `max_mb` (`5..1024`, default `400`),
+    `require_signed`, `allow_beta`, `keep_builds` (default `true`), `min_score`.
+  - Restored `saveSource()` URL limit to `1000` (matching `v2_agent_source.address
+    varchar(1000)` in `database/install.sql` for strict MariaDB).
+  - Exposed `brain` summary and per-source `health` in `Agent::forAdmin()`.
+- `app/Services/Agent/SongFinder.php` & `app/Services/Agent/MusicAgent.php`:
+  - Added `quality = 0` (auto-best) support in `SongFinder::distance()` and fixed
+    quality propagation through `SongFinder::look()`, `older()`, `archive()`,
+    `fromFeed()`, `fromWpApi()`, `MusicAgent::look()`, and `MusicAgent::test()`.
+  - Enforced `min_duration`, `max_duration`, `min_bitrate`, `include`/`exclude`,
+    `skip_remix`, and `lang` on automatic discovery (plus preview in `test()`);
+    integrated AI scoring gate (`score < min_score` holds in `waiting`), custom
+    section prediction, and human feedback hooks.
+- `app/Services/Agent/AppFinder.php` & `app/Services/Agent/AppAgent.php`:
+  - Fixed `AppFinder::EARLY` regex (`\d*`) for numbered prereleases (`beta1`, `alpha2`),
+    added `allowBeta` forwarding through `look()`/`at()`/`apps()`/`newest()`/`pick()`.
+  - Wired `include`/`exclude`, `max_mb`, `require_signed`, `allow_beta`, `keep_builds`,
+    `scoreOffer()` + AI priority sorting on `auto = true` charts (natural order kept
+    on manual lists), `scoreApp()` auto-publish gate, and `feedback()`.
+- Admin UI (`scripts/admin_music.js`, patched into `public/assets/admin/umi.js` and
+  `public/assets/admin/umi-fa.js` via `scripts/patch_admin_music.py`):
+  - Added `🧠 هوش مصنوعی` settings & memory dialog (`editBrain`), AI score badges
+    (`🧠 ۸۸٪`) and reason lines on waiting/offered/history items, `بازهٔ هوشمند` pill
+    on quiet sources, and collapsible `⚙️ فیلترهای هوشمند و پارامترهای پیشرفته` panel
+    in `editSource()` while staying backwards-compatible with default payloads.
+- Tests & Docs:
+  - Added `tests/Feature/AgentBrainTest.php` (7 end-to-end tests) and expanded
+    `tests/AdminMusicBrowserTest.cjs` (8 Chromium tests).
+  - Updated `docs/agents.md`.
+
+Validation performed
+- `php -l` passed on all PHP files in `app/Services/Agent/`, `AgentController.php`,
+  and `tests/Feature/AgentBrainTest.php`.
+- `python3 scripts/patch_admin_music.py --check` passed (`changed: false`).
+- PHPUnit 9.6.35 (offline against `LittleSite`):
+  - `AgentBrainTest`: 7/7 passed (61 assertions)
+  - `AgentReadingTest`: 18/18 passed (269 assertions)
+  - `MusicAgentTest`: 20/20 passed, 1 root-only skipped (113 assertions)
+  - `AppAgentTest`: 19/19 passed (115 assertions)
+  - `AudioTagsTest`: 21/21 passed (2093 assertions)
+  - `MusicTest`: 20/20 passed (440 assertions)
+  - `StoreCatalogTest`: 7/7 passed (35 assertions)
+- Chromium browser suite (`node --test tests/AdminMusicBrowserTest.cjs`): 8/8 passed.
+
+Unresolved risks / not checked
+- Live production MariaDB/MySQL panel run was not executed from this sandbox; all
+  schema constraints (`TEXT` / `VARCHAR(1000)`) and API/UI flows were verified
+  against SQLite fixtures and headless Chromium.
+
 ## Active handoff - 2026-12-26 - Antigravity - Farsroid / ranked chart pages & Base64/AJAX download-box compatibility
 
 Owner asked to make the agent compatible with pages like

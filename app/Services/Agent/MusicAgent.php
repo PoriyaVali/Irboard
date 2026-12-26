@@ -46,7 +46,7 @@ final class MusicAgent
         if ($source->address === null) return [$new, $state];
 
         $first = empty($state['mode']);
-        $found = SongFinder::look($source->address, $state);
+        $found = SongFinder::look($source->address, $state, (int)$options['quality']);
         $state = $found['state'] + $state;
         // The oldest first: among songs added together the newest should end up on top.
         $new += Agent::note($source, array_reverse(array_map([self::class, 'asItem'], $found['songs'])));
@@ -58,7 +58,7 @@ final class MusicAgent
             $number = $state['page'] ?? 2;
             while ($number < 500 && self::open($source) < $keep) {
                 try {
-                    $older = SongFinder::older($source->address, $state, $number);
+                    $older = SongFinder::older($source->address, $state, $number, (int)$options['quality']);
                 } catch (WebTrouble $e) {
                     if ($e->passing) break;
                     $older = [];
@@ -220,6 +220,9 @@ final class MusicAgent
 
     private static function fetch(object $item, object $source, array $data, array $options, array $files, string $path): void
     {
+        $minDuration = max(15, (int)($options['min_duration'] ?? 45)) * 1000;
+        $maxDuration = (int)($options['max_duration'] ?? 0) * 1000;
+        $minBitrate = (int)($options['min_bitrate'] ?? 0);
         $tags = null;
         $trouble = null;
         $got = [];
@@ -234,8 +237,17 @@ final class MusicAgent
                 continue;
             }
             $tags = AudioTags::read($path);
-            if ($tags && $tags['duration'] >= self::SHORTEST) break;
-            $trouble = new WebTrouble($tags ? 'فایل فقط نمونهٔ کوتاهی از آهنگ است' : 'فایل این نشانی آهنگ نیست');
+            if ($tags && $tags['duration'] >= $minDuration) {
+                if ($maxDuration > 0 && $tags['duration'] > $maxDuration) {
+                    $trouble = new WebTrouble('مدت این آهنگ بیشتر از حد مجاز منبع است');
+                } elseif ($minBitrate > 0 && ($tags['bitrate'] ?? 0) > 0 && $tags['bitrate'] < $minBitrate) {
+                    $trouble = new WebTrouble("کیفیت این فایل ({$tags['bitrate']} kbps) کمتر از حد مجاز منبع است");
+                } else {
+                    break;
+                }
+            } else {
+                $trouble = new WebTrouble($tags ? 'فایل فقط نمونهٔ کوتاهی از آهنگ است' : 'فایل این نشانی آهنگ نیست');
+            }
             $tags = null;
             WebReader::forget($path);
         }
@@ -259,12 +271,59 @@ final class MusicAgent
         }
         $wanted = $data['wanted'] ?? null;
         $called = trim(($known['artist'] ?? '') . ' - ' . ($known['title'] ?? ''), ' -');
+
+        // Apply smart source filters only to automatic site discovery (never block explicit admin requests).
+        if ($wanted === null && empty($item->asked) && empty($data['anyway'])) {
+            $filterText = trim($called . ' ' . ($data['title'] ?? '') . ' ' . implode(' ', $data['words'] ?? []));
+            if (!AgentBrain::allowedByKeywords($filterText, $options)) {
+                Agent::change($item, ['state' => Agent::OLD, 'name' => $called !== '' ? $called : $item->name, 'done_at' => time(), 'note' => 'با فیلتر کلمات منبع مطابقت نداشت']);
+                return;
+            }
+            if (!empty($options['skip_remix']) && AgentBrain::isRemixOrLive($filterText)) {
+                Agent::change($item, ['state' => Agent::OLD, 'name' => $called !== '' ? $called : $item->name, 'done_at' => time(), 'note' => 'ریمیکس یا اجرای زنده بود و طبق تنظیم منبع کنار گذاشته شد']);
+                return;
+            }
+            $lang = (string)($options['lang'] ?? 'any');
+            $sampleName = trim(($known['artist'] ?? '') . ' ' . ($known['title'] ?? '') . ' ' . ($data['title'] ?? ''));
+            if ($lang === 'fa' && !AgentBrain::isPersian($sampleName)) {
+                Agent::change($item, ['state' => Agent::OLD, 'name' => $called !== '' ? $called : $item->name, 'done_at' => time(), 'note' => 'زبان این آهنگ فارسی نیست (طبق تنظیم منبع)']);
+                return;
+            }
+            if ($lang === 'foreign' && AgentBrain::isPersian($called !== '' ? $called : $sampleName)) {
+                Agent::change($item, ['state' => Agent::OLD, 'name' => $called !== '' ? $called : $item->name, 'done_at' => time(), 'note' => 'این آهنگ فارسی است و منبع روی آهنگ خارجی تنظیم شده']);
+                return;
+            }
+        }
+
         if ($wanted !== null && SongNames::answers($wanted, $called . ' ' . ($data['title'] ?? '')) < 0.6) $doubt = 'نام فایل با چیزی که خواستید یکی نیست';
 
         $picture = self::picture($tags, $data);
         if ($picture !== null) $known['picture'] = $picture;
-        $sections = self::sections($options, $tags, $data, $known['artist'] ?? null, Agent::unpack($source->state)['title'] ?? null);
+        $allSections = MusicSection::orderBy('sort')->pluck('name', 'id')->all();
+        $sections = self::sections($options, $tags, $data, $known['artist'] ?? null, Agent::unpack($source->state)['title'] ?? null, $allSections, $known['title'] ?? null);
+        $minScore = AgentBrain::minScore($options);
+        $brain = AgentBrain::enabled() ? AgentBrain::scoreMusic([
+            'title' => $known['title'] ?? null,
+            'artist' => $known['artist'] ?? null,
+            'album' => $known['album'] ?? null,
+            'duration' => (int)($tags['duration'] ?? 0),
+            'bitrate' => (int)($tags['bitrate'] ?? 0),
+            'quality' => (int)($options['quality'] ?? 128),
+            'has_cover' => $picture !== null || $tags['picture'] !== null,
+            'sections' => $sections,
+            'has_sections' => !empty($allSections),
+            'words' => array_merge($data['words'] ?? [], array_filter([$tags['genre'] ?? null])),
+            'source_id' => (int)$source->id,
+            'host' => $source->address ? WebReader::site($source->address) : null,
+            'doubt' => $doubt,
+            'wanted' => $wanted,
+            'min_score' => $minScore,
+        ]) : null;
         $show = $source->auto && $doubt === null;
+        if ($show && $brain !== null && $brain['score'] < $minScore) {
+            $show = false;
+            $doubt = "امتیاز هوش مصنوعی ({$brain['score']}٪) کمتر از حد مجاز ({$minScore}٪) است";
+        }
         $track = MusicLibrary::addTrack($path, $hash, $got['name'], $sections, (bool)$show, array_filter($known));
         self::$library = null;
         Agent::change($item, [
@@ -273,7 +332,14 @@ final class MusicAgent
             'track_id' => $track->id,
             'done_at' => time(),
             'note' => $doubt,
-            'data' => array_filter(['from' => $data['from'] ?? $item->url, 'title' => $data['title'] ?? null, 'wanted' => $wanted, 'file' => array_filter(['title' => $tags['title'], 'artist' => $tags['artist']])]),
+            'data' => array_filter([
+                'from' => $data['from'] ?? $item->url,
+                'title' => $data['title'] ?? null,
+                'wanted' => $wanted,
+                'words' => array_slice($data['words'] ?? [], 0, 12),
+                'file' => array_filter(['title' => $tags['title'], 'artist' => $tags['artist']]),
+                'brain' => $brain,
+            ]),
         ]);
         // Nobody has to look for it any more.
         foreach (DB::table('v2_agent_item')->where('kind', Agent::MUSIC)->where('state', Agent::MISSING)->get()->all() as $missing) {
@@ -372,10 +438,10 @@ final class MusicAgent
         }
     }
 
-    private static function sections(array $options, array $tags, array $data, ?string $artist, ?string $about): array
+    private static function sections(array $options, array $tags, array $data, ?string $artist, ?string $about, ?array $sections = null, ?string $title = null): array
     {
         if ($options['sections']) return $options['sections'];
-        $sections = MusicSection::orderBy('sort')->pluck('name', 'id')->all();
+        $sections = $sections ?? MusicSection::orderBy('sort')->pluck('name', 'id')->all();
         if (!$sections) return [];
         $singers = [];
         $songs = 0;
@@ -386,10 +452,34 @@ final class MusicAgent
                 foreach (DB::table('v2_music_section_track')->whereIn('track_id', $some)->groupBy('section_id')->selectRaw('section_id, count(*) as n')->pluck('n', 'section_id') as $id => $n) $singers[$id] = ($singers[$id] ?? 0) + $n;
             }
         }
-        return SongPlaces::choose($sections, array_merge($data['words'] ?? [], array_filter([$tags['genre'], $about])), $singers, $songs);
+        $words = array_merge($data['words'] ?? [], array_filter([$tags['genre'], $about]));
+        $picked = SongPlaces::choose($sections, $words, $singers, $songs);
+        return $picked ?: AgentBrain::predictSections($sections, $artist, array_merge($words, array_filter([$title])));
     }
 
     // ── What Agent asks of a worker ────────────────────────────────────────
+
+    /** Trains the lightweight AI brain from an admin's approval, refusal, or section edit. */
+    public static function feedback(object $item, bool $positive, ?array $sections = null): void
+    {
+        if (!AgentBrain::learning()) return;
+        $data = Agent::unpack($item->data);
+        $track = $item->track_id !== null ? MusicTrack::find($item->track_id) : null;
+        $artist = $track ? $track->artist : null;
+        $title = $track ? $track->title : (string)$item->name;
+        if ($artist === null && $item->name) {
+            $parsed = SongNames::fromTitle((string)$item->name);
+            $artist = $parsed['artist'];
+            $title = $parsed['title'] ?? $title;
+        }
+        $secIds = $sections;
+        if ($secIds === null && $track) {
+            $secIds = DB::table('v2_music_section_track')->where('track_id', $track->id)->pluck('section_id')->map(fn ($id) => (int)$id)->all();
+        }
+        $host = ($data['from'] ?? $item->url) ? WebReader::site((string)($data['from'] ?? $item->url)) : null;
+        $features = AgentBrain::musicFeatures($artist, $title, (array)($data['words'] ?? []), (int)$item->source_id, $host, $track ? (int)$track->bitrate : null);
+        AgentBrain::learn(Agent::MUSIC, $features, $positive, $secIds ?? []);
+    }
 
     /** An admin said yes, perhaps to other sections or names than the agent's. */
     public static function publish(object $item, ?array $options): void
@@ -397,7 +487,8 @@ final class MusicAgent
         if ($item->track_id === null) return;
         // Deleted meanwhile on the music page: then there is nothing left to publish.
         if (!MusicTrack::where('id', $item->track_id)->exists()) return;
-        if (isset($options['sections'])) MusicLibrary::saveTrack(['id' => $item->track_id, 'sections' => (array)$options['sections']]);
+        $chosenSections = isset($options['sections']) ? MusicLibrary::ids((array)$options['sections']) : null;
+        if ($chosenSections !== null) MusicLibrary::saveTrack(['id' => $item->track_id, 'sections' => $chosenSections]);
         MusicLibrary::publish([$item->track_id]);
     }
 
@@ -417,8 +508,13 @@ final class MusicAgent
         if (!$waiting) return;
         $show = MusicTrack::whereIn('id', array_map(fn ($i) => $i->track_id, $waiting))->pluck('show', 'id')->all();
         foreach ($waiting as $item) {
-            if (!array_key_exists($item->track_id, $show)) Agent::change($item, ['state' => Agent::REFUSED, 'note' => null]);
-            elseif ($show[$item->track_id]) Agent::change($item, ['state' => Agent::ADDED, 'note' => null]);
+            if (!array_key_exists($item->track_id, $show)) {
+                self::feedback($item, false);
+                Agent::change($item, ['state' => Agent::REFUSED, 'note' => null]);
+            } elseif ($show[$item->track_id]) {
+                self::feedback($item, true);
+                Agent::change($item, ['state' => Agent::ADDED, 'note' => null]);
+            }
         }
     }
 
@@ -438,6 +534,7 @@ final class MusicAgent
                 'note' => $item->note,
                 'url' => $data['from'] ?? $item->url,
                 'at' => (int)($item->done_at ?? $item->created_at),
+                'brain' => is_array($data['brain'] ?? null) ? $data['brain'] : null,
                 'track' => $track ? MusicLibrary::trackForAdmin($track, $inside[$track->id] ?? []) : null,
             ];
         }, $items);
@@ -445,12 +542,25 @@ final class MusicAgent
 
     public static function test(string $address, array $input): array
     {
-        $found = SongFinder::look(WebReader::encoded($address), []);
+        $options = Agent::options(Agent::MUSIC, $input);
+        $found = SongFinder::look(WebReader::encoded($address), [], (int)$options['quality']);
+        $songs = $found['songs'];
+        if ($options['include'] !== '' || $options['exclude'] !== '' || $options['skip_remix'] || $options['lang'] !== 'any') {
+            $songs = array_values(array_filter($songs, function ($s) use ($options) {
+                $text = trim((string)($s['name'] ?? '') . ' ' . implode(' ', $s['words'] ?? []));
+                if ($text === '') return $options['include'] === '' && $options['lang'] === 'any';
+                if (!AgentBrain::allowedByKeywords($text, $options)) return false;
+                if ($options['skip_remix'] && AgentBrain::isRemixOrLive($text)) return false;
+                if ($options['lang'] === 'fa' && !AgentBrain::isPersian($text)) return false;
+                if ($options['lang'] === 'foreign' && AgentBrain::isPersian($text)) return false;
+                return true;
+            }));
+        }
         return [
             'title' => $found['state']['title'] ?? null,
-            'found' => count($found['songs']),
+            'found' => count($songs),
             'how' => $found['state']['mode'],
-            'names' => array_slice(array_values(array_filter(array_map(fn ($s) => $s['name'], $found['songs']))), 0, 8),
+            'names' => array_slice(array_values(array_filter(array_map(fn ($s) => $s['name'], $songs))), 0, 8),
         ];
     }
 }

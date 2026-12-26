@@ -203,3 +203,46 @@ test('the store page has the agent for apps, and pages follow each other', async
     await heading('مدیریت سفارش‌ها');
     await page.close();
 });
+
+test('lightweight AI modal, score pills and advanced source filters work safely', async () => {
+    panel.waiting[1].brain = { score: 88, action: 'publish', reasons: ['کیفیت صوتی عالی', EVIL] };
+    panel.source.health = { quiet: 4, checks: 6 };
+    const orig = panel;
+    const page = await admin.open('/music');
+    await page.click('[data-tab=agent]');
+    await page.find('[data-item="72"] .imu-ai.hi');
+    assert.ok((await page.text('[data-item="72"]')).includes('۸۸٪'));
+    assert.ok((await page.text('[data-source="5"]')).includes('بازهٔ هوشمند'));
+    assert.equal(await page.evaluate('window.pwned'), undefined, 'AI reason text never becomes markup');
+    assert.equal(await page.evaluate(`document.querySelectorAll('#irboard-music img').length`), 0);
+
+    // Open lightweight AI settings dialog and save new threshold.
+    await page.click('text=🧠 هوش مصنوعی');
+    await page.find('.imu-box .imu-brain-box');
+    await page.type('.imu-box input[type=number]', '75');
+    await page.click('.imu-box >> text=ذخیره');
+    await page.wait(`!document.querySelector('.imu-box')`);
+    assert.deepEqual(admin.sent('agent/settings'), [{ ai: true, ai_learn: true, ai_min_score: 75 }]);
+
+    // Open new source dialog, expand advanced smart filters, and save.
+    await page.click('text=+ منبع تازه');
+    await page.type('.imu-box input', 'https://songs.example/new');
+    await page.click('.imu-box .imu-adv > summary');
+    await page.evaluate(`(function(){
+        var box = document.querySelector('.imu-box');
+        var inputs = box.querySelectorAll('.imu-adv input[type="text"], .imu-adv input:not([type])');
+        inputs[0].value = 'محسن چاوشی';
+        inputs[1].value = 'مداحی';
+        var skip = Array.from(box.querySelectorAll('.imu-adv label.imu-toggle')).find(function(l){ return l.textContent.includes('ریمیکس'); });
+        if (skip) skip.querySelector('input').click();
+    })()`);
+    await page.click('.imu-box >> text=ذخیره');
+    await page.wait(`!document.querySelector('.imu-box')`);
+    const saved = admin.sent('agent/source/save')[0];
+    assert.equal(saved.options.include, 'محسن چاوشی');
+    assert.equal(saved.options.exclude, 'مداحی');
+    assert.equal(saved.options.skip_remix, true);
+    void orig;
+    await page.close();
+});
+

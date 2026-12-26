@@ -39,7 +39,7 @@ class AgentController extends Controller
     public function settings(Request $request)
     {
         $this->ready();
-        Agent::saveSettings($request->only(['notify']));
+        Agent::saveSettings($request->only(['notify', 'ai', 'ai_learn', 'ai_min_score', 'reset_brain', 'kind']));
         return $this->json(true);
     }
 

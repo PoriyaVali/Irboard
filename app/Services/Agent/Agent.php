@@ -59,6 +59,10 @@ final class Agent
     public const DEFAULTS = [
         // Admins hear on Telegram about what came in.
         'notify' => 1,
+        // Lightweight local AI brain: scoring, taste learning, smart sections & adaptive intervals.
+        'ai' => 1,
+        'ai_learn' => 1,
+        'ai_min_score' => AgentBrain::DEFAULT_MIN_SCORE,
     ];
 
     /** When a failed item is tried again, in seconds; after the last it stays failed. */
@@ -98,12 +102,29 @@ final class Agent
 
     public static function settings(): array
     {
-        return ['notify' => self::setting('notify') === '1'];
+        return [
+            'notify' => self::setting('notify') === '1',
+            'ai' => AgentBrain::enabled(),
+            'ai_learn' => AgentBrain::learning(),
+            'ai_min_score' => AgentBrain::minScore(),
+        ];
     }
 
     public static function saveSettings(array $input): void
     {
         if (array_key_exists('notify', $input)) self::keep('notify', filter_var($input['notify'], FILTER_VALIDATE_BOOLEAN) ? 1 : 0);
+        if (array_key_exists('ai', $input)) self::keep('ai', filter_var($input['ai'], FILTER_VALIDATE_BOOLEAN) ? 1 : 0);
+        if (array_key_exists('ai_learn', $input)) self::keep('ai_learn', filter_var($input['ai_learn'], FILTER_VALIDATE_BOOLEAN) ? 1 : 0);
+        if (array_key_exists('ai_min_score', $input) && is_numeric($input['ai_min_score'])) {
+            self::keep('ai_min_score', min(95, max(0, (int)$input['ai_min_score'])));
+        }
+        if (!empty($input['reset_brain'])) {
+            $target = is_string($input['reset_brain']) && in_array($input['reset_brain'], [self::MUSIC, self::APPS], true)
+                ? $input['reset_brain']
+                : (in_array($input['kind'] ?? null, [self::MUSIC, self::APPS], true) ? (string)$input['kind'] : null);
+            AgentBrain::reset($target);
+        }
+        AgentBrain::forget();
     }
 
     // ── Sources ────────────────────────────────────────────────────────────
@@ -113,18 +134,46 @@ final class Agent
     {
         $sections = MusicLibrary::ids($input['sections'] ?? []);
         $yes = fn ($key, $default) => filter_var($input[$key] ?? $default, FILTER_VALIDATE_BOOLEAN);
+        $text = fn ($key) => mb_substr(trim((string)($input[$key] ?? '')), 0, 500);
+        $int = fn ($key, $min, $max, $default) => is_numeric($input[$key] ?? null) ? min($max, max($min, (int)$input[$key])) : $default;
         if ($kind === self::APPS) {
             $platforms = array_values(array_intersect(AppFinder::PLATFORMS, (array)($input['platforms'] ?? [])));
-            return ['platforms' => $platforms ?: AppFinder::PLATFORMS, 'search' => $yes('search', true)];
+            return [
+                'platforms' => $platforms ?: AppFinder::PLATFORMS,
+                'search' => $yes('search', true),
+                'include' => $text('include'),
+                'exclude' => $text('exclude'),
+                'max_mb' => $int('max_mb', 5, 1024, 400),
+                'require_signed' => $yes('require_signed', false),
+                'allow_beta' => $yes('allow_beta', false),
+                'keep_builds' => $yes('keep_builds', true),
+                'min_score' => $int('min_score', 0, 95, 0),
+            ];
         }
+        $rawQuality = $input['quality'] ?? 128;
+        $quality = is_numeric($rawQuality) && in_array((int)$rawQuality, [0, 128, 320], true) ? (int)$rawQuality : 128;
+        $rawLang = (string)($input['lang'] ?? 'any');
+        $lang = in_array($rawLang, ['any', 'fa', 'foreign'], true) ? $rawLang : 'any';
+        $minDuration = $int('min_duration', 15, 600, 45);
+        $maxDuration = $int('max_duration', 0, 7200, 0);
+        if ($maxDuration > 0 && $maxDuration < $minDuration) $maxDuration = $minDuration;
         return [
-            // Fixed sections; none lets the agent choose among the admin's.
+            // Fixed sections; none lets the agent and AI brain choose among the admin's.
             'sections' => $sections ? MusicSection::whereIn('id', $sections)->pluck('id')->map(fn ($id) => (int)$id)->all() : [],
-            'quality' => (int)($input['quality'] ?? 128) === 320 ? 320 : 128,
+            // 0 = highest available quality, 128, or 320.
+            'quality' => $quality,
             // The songs that were there before, too, little by little.
             'old' => $yes('old', false),
             // Wanted names are looked for on this site.
             'search' => $yes('search', true),
+            'include' => $text('include'),
+            'exclude' => $text('exclude'),
+            'min_duration' => $minDuration,
+            'max_duration' => $maxDuration,
+            'min_bitrate' => $int('min_bitrate', 0, 320, 0),
+            'lang' => $lang,
+            'skip_remix' => $yes('skip_remix', false),
+            'min_score' => $int('min_score', 0, 95, 0),
         ];
     }
 
@@ -139,7 +188,7 @@ final class Agent
         if ($address !== '') {
             if (!preg_match('#^https?://#i', $address)) $address = 'https://' . ltrim($address, '/');
             $address = WebReader::encoded($address);
-            if (!filter_var($address, FILTER_VALIDATE_URL) || strlen($address) > 2048) abort(422, 'این نشانی معتبر نیست');
+            if (!filter_var($address, FILTER_VALIDATE_URL) || strlen($address) > 1000) abort(422, 'این نشانی معتبر نیست');
         } elseif ($wanted === '') {
             abort(422, $kind === self::APPS ? 'نشانی صفحهٔ برنامه را وارد کنید' : 'نشانی سایت یا فهرست آهنگ‌ها را وارد کنید');
         }
@@ -261,6 +310,7 @@ final class Agent
         $did = ['looked' => 0, 'done' => 0];
         AppFinder::forget();
         MusicAgent::forget();
+        AgentBrain::forget();
         while (microtime(true) < $until) {
             $source = DB::table('v2_agent_source')->where('enabled', 1)->where('next_at', '<=', time())->orderBy('next_at')->orderBy('id')->first();
             if (!$source) break;
@@ -322,9 +372,11 @@ final class Agent
             // A site that is down for a moment is asked again soon, but not for ever.
             if ($e instanceof WebTrouble && $e->passing && $state['misses'] <= 3) $again = time() + 600 * $state['misses'];
         }
+        $interval = AgentBrain::nextInterval((int)$source->every, $state, $last['new'], $last['trouble'] !== null);
         $state['last'] = $last;
         $values = ['state' => json_encode($state, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)];
-        if ($again && $again < time() + $source->every * 60) $values['next_at'] = $again;
+        if ($again && $again < time() + $interval) $values['next_at'] = $again;
+        elseif ($interval !== (int)$source->every * 60) $values['next_at'] = time() + $interval;
         DB::table('v2_agent_source')->where('id', $source->id)->update($values);
     }
 
@@ -404,17 +456,20 @@ final class Agent
         $pages = [];
         $trouble = null;
         $asked = [];
-        foreach (self::searchable($kind) as $source) {
+        foreach (AgentBrain::rankSources(self::searchable($kind)) as $source) {
             $site = WebReader::site($source->address);
             if (isset($asked[$site])) continue;
             $asked[$site] = true;
             $state = self::unpack($source->state);
             $before = $state;
+            $found = [];
             try {
-                $pages = array_merge($pages, SitePages::search($source->address, $wanted, $state));
+                $found = SitePages::search($source->address, $wanted, $state);
+                $pages = array_merge($pages, $found);
             } catch (WebTrouble $e) {
                 $trouble = $e;
             }
+            AgentBrain::recordSearch($state, !empty($found));
             if ($state !== $before) DB::table('v2_agent_source')->where('id', $source->id)->update(['state' => json_encode($state, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)]);
             if (array_filter($pages, fn ($page) => $page['score'] >= 1)) break;
         }
@@ -437,9 +492,11 @@ final class Agent
         $count = 0;
         foreach (self::chosen($ids, [self::WAITS, self::OFFERED]) as $item) {
             if ($item->state === self::OFFERED) {
+                self::worker($item->kind)::feedback($item, true);
                 self::change($item, ['state' => self::FRESH, 'tries' => 0, 'next_at' => 1, 'data' => ['chosen' => true] + self::unpack($item->data)]);
             } else {
                 self::worker($item->kind)::publish($item, $options);
+                self::worker($item->kind)::feedback($item, true, isset($options['sections']) ? MusicLibrary::ids((array)$options['sections']) : null);
                 self::change($item, ['state' => self::ADDED]);
             }
             $count++;
@@ -450,7 +507,10 @@ final class Agent
     public static function refuse(array $ids): int
     {
         $items = self::chosen($ids, [self::WAITS, self::OFFERED, self::FRESH, self::MISSING, self::FAILED]);
-        foreach ($items as $item) self::change($item, ['state' => self::REFUSED]);
+        foreach ($items as $item) {
+            if (in_array($item->state, [self::WAITS, self::OFFERED], true)) self::worker($item->kind)::feedback($item, false);
+            self::change($item, ['state' => self::REFUSED]);
+        }
         foreach ([self::MUSIC, self::APPS] as $kind) self::worker($kind)::discard(array_filter($items, fn ($i) => $i->kind === $kind));
         return count($items);
     }
@@ -490,6 +550,7 @@ final class Agent
                 'per_day' => (int)$source->per_day,
                 'options' => self::options($source->kind, self::unpack($source->options)),
                 'last' => $state['last'] ?? null,
+                'health' => is_array($state['brain'] ?? null) ? $state['brain'] : null,
                 'next_at' => (int)$source->next_at,
                 'counts' => (object)($counts[$source->id] ?? []),
             ];
@@ -498,6 +559,7 @@ final class Agent
         foreach ($counts as $some) foreach ($some as $state => $n) $total[$state] = ($total[$state] ?? 0) + $n;
         return [
             'settings' => self::settings(),
+            'brain' => AgentBrain::summary($kind),
             'sources' => $sources,
             'counts' => (object)$total,
             'waiting' => self::items($kind, ['state' => 'waiting'])['items'],

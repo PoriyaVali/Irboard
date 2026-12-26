@@ -47,15 +47,30 @@ final class AppAgent
         DB::table('v2_agent_item')->where('source_id', $source->id)->whereIn('state', [Agent::ADDED, Agent::WAITS])->update(['next_at' => time(), 'tries' => 0]);
         $new = $source->wanted === null ? 0 : self::noteWanted($source);
         if ($source->address === null) return [$new, $state];
-        $found = AppFinder::look($source->address, self::platforms($source), $state);
+        $options = Agent::options(Agent::APPS, Agent::unpack($source->options));
+        $found = AppFinder::look($source->address, $options['platforms'], $state, true, !empty($options['allow_beta']));
         $state = $found['state'] + $state;
+        $apps = $found['apps'];
+        if ($found['offers']) {
+            $apps = array_values(array_filter($apps, fn ($app) => AgentBrain::allowedByKeywords($app['name'] . ' ' . ($app['data']['title'] ?? ''), $options)));
+            if (AgentBrain::enabled()) {
+                $host = WebReader::site($source->address);
+                $minScore = AgentBrain::minScore($options);
+                foreach ($apps as $rank => $app) {
+                    $apps[$rank]['data']['brain'] = AgentBrain::scoreOffer($app, (int)$source->id, $host, $rank, $minScore);
+                }
+                if ($source->auto) {
+                    usort($apps, fn ($a, $b) => ($b['data']['brain']['score'] ?? 0) <=> ($a['data']['brain']['score'] ?? 0));
+                }
+            }
+        }
         // The whole of a list goes to the admin, to choose from, and is fetched only by a source that publishes by itself.
-        $take = $found['offers'] ? ($source->auto ? ($source->per_day ?: self::AT_ONCE) : 0) : count($found['apps']);
-        $new += Agent::note($source, array_slice($found['apps'], 0, $take));
-        $new += Agent::note($source, array_slice($found['apps'], $take), Agent::OFFERED);
+        $take = $found['offers'] ? ($source->auto ? ($source->per_day ?: self::AT_ONCE) : 0) : count($apps);
+        $new += Agent::note($source, array_slice($apps, 0, $take));
+        $new += Agent::note($source, array_slice($apps, $take), Agent::OFFERED);
         if ($found['offers']) {
             // What the list no longer has, and nobody chose for a month, is no offer any more.
-            $marks = array_map(fn ($app) => Agent::mark($app['url'], $app['part'] ?? ''), $found['apps']);
+            $marks = array_map(fn ($app) => Agent::mark($app['url'], $app['part'] ?? ''), $apps);
             DB::table('v2_agent_item')->where('source_id', $source->id)->where('state', Agent::OFFERED)->where('created_at', '<', time() - self::OFFERED_FOR)
                 ->whereNotIn('mark', $marks)->update(['state' => Agent::OLD, 'updated_at' => time()]);
         }
@@ -143,6 +158,8 @@ final class AppAgent
     /** Gets the newest installer of the app and decides what becomes of it. */
     private static function fetch(object $item, object $source, array $data): void
     {
+        $options = Agent::options(Agent::APPS, Agent::unpack($source->options));
+        $maxBytes = max(5, (int)$options['max_mb']) * 1048576;
         if ($item->state === Agent::FRESH) {
             // Left over from a run that did not get to its end.
             self::drop($data['next'] ?? null);
@@ -150,7 +167,7 @@ final class AppAgent
         }
         $now = $data['app'] ?? null;
         $known = $data['next'] ?? $now;
-        $file = AppFinder::newest($item->url, $data['platform'], $data['key'], empty($data['typed']));
+        $file = AppFinder::newest($item->url, $data['platform'], $data['key'], empty($data['typed']), !empty($options['allow_beta']));
         $about = WebReader::about($file['url'], false, $file['from']);
         $seen = $about['size'] === null && $about['mark'] === '' ? null : sha1(implode('|', [strtok($about['url'], '?'), $about['size'], $about['mark']]));
         $data = ['key' => $file['key'], 'title' => $file['title'], 'about' => $file['about'], 'from' => $file['from'] ?? $item->url] + $data;
@@ -158,21 +175,21 @@ final class AppAgent
             self::rest($item, $data);
             return;
         }
-        if ($about['size'] > self::MOST) throw new WebTrouble('حجم این فایل بیش از حد مجاز است (' . WebReader::mega($about['size']) . ')');
+        if ($about['size'] > $maxBytes) throw new WebTrouble('حجم این فایل بیش از حد مجاز است (' . WebReader::mega($about['size']) . ')');
         $room = MusicFiles::room();
         if ($room !== null && $room < 2 * ($about['size'] ?? 104857600)) throw new WebTrouble('فضای خالی سرور کافی نیست', true);
 
         $path = MusicFiles::ready(MusicFiles::incoming()) . '/agent-app-' . $item->id;
         try {
             // What arrived of a file that breaks off stays, and the next try goes on from there.
-            WebReader::file($file['url'], $path, self::MOST, false, $file['from']);
+            WebReader::file($file['url'], $path, $maxBytes, false, $file['from']);
             [$app, $picture] = self::opened($path, $data['platform'], $file);
             $data['seen'] = $seen;
             if ($known && ($app['hash'] === $known['hash'] || in_array($app['hash'], $data['refused'] ?? [], true) || !self::newer($app, $known))) {
                 self::rest($item, $data);
                 return;
             }
-            self::settle($item, $source, $data, $app, $picture, $path, $file);
+            self::settle($item, $source, $data, $app, $picture, $path, $file, $options, $maxBytes);
         } finally {
             @unlink($path);
         }
@@ -221,9 +238,19 @@ final class AppAgent
         return preg_match('/\d+(?:\.\d+)*/', $version, $m) ? preg_replace('/(?:\.0)+$/', '', $m[0]) : $version;
     }
 
-    private static function settle(object $item, object $source, array $data, array $app, ?string $picture, string $path, array $file): void
+    private static function settle(object $item, object $source, array $data, array $app, ?string $picture, string $path, array $file, array $options, int $maxBytes): void
     {
         $now = $data['app'] ?? null;
+        if ($now === null && empty($data['wanted']) && empty($data['chosen']) && empty($data['typed']) && empty($item->asked)) {
+            $filterText = trim($app['name'] . ' ' . ($data['title'] ?? '') . ' ' . ($data['about'] ?? ''));
+            if (!AgentBrain::allowedByKeywords($filterText, $options)) {
+                Agent::change($item, ['state' => Agent::OLD, 'name' => $app['name'], 'done_at' => time(), 'note' => 'با فیلتر کلمات منبع مطابقت نداشت']);
+                return;
+            }
+        }
+        if (!empty($options['require_signed']) && $app['signer'] === null) {
+            throw new WebTrouble('این فایل امضای دیجیتال ندارد و طبق تنظیم منبع رد شد');
+        }
         $doubt = null;
         $back = false;
         if ($now) {
@@ -247,8 +274,30 @@ final class AppAgent
         self::drop($data['next'] ?? null);
         $app['file'] = StoreFiles::keep($path, $app['hash'], self::fileName($app, $data));
         $app['icon'] = self::picture($picture, $file);
-        $app['builds'] = $data['platform'] === 'android' ? self::builds($item, $app, $data, $file) : [];
+        $app['builds'] = $data['platform'] === 'android' && !empty($options['keep_builds']) ? self::builds($item, $app, $data, $file, $maxBytes) : [];
         $data['next'] = $app;
+        $host = WebReader::site((string)($data['from'] ?? $item->url));
+        $minScore = AgentBrain::minScore($options);
+        $brain = AgentBrain::enabled() ? AgentBrain::scoreApp([
+            'name' => $app['name'],
+            'platform' => $data['platform'],
+            'package' => $app['id'],
+            'version' => $app['version'],
+            'signer' => $app['signer'],
+            'size' => $app['size'],
+            'has_icon' => $app['icon'] !== null,
+            'about' => $data['about'] ?? null,
+            'builds' => count($app['builds']),
+            'source_id' => (int)$source->id,
+            'host' => $host,
+            'doubt' => $doubt,
+            'official_host' => in_array($host, ['github.com', 'gitlab.com', 'codeberg.org', 'f-droid.org', 'sourceforge.net'], true),
+            'min_score' => $minScore,
+        ]) : null;
+        if ($brain !== null) $data['brain'] = $brain;
+        if ($now === null && !$back && empty($data['chosen']) && $source->auto && $doubt === null && $brain !== null && $brain['score'] < $minScore) {
+            $doubt = "امتیاز هوش مصنوعی ({$brain['score']}٪) کمتر از حد مجاز ({$minScore}٪) است";
+        }
         Agent::change($item, ['state' => Agent::WAITS, 'name' => $app['name'], 'note' => $doubt, 'data' => $data, 'done_at' => time(), 'next_at' => 0, 'tries' => 0]);
         if ($doubt !== null || !($back || $source->auto || ($now ? $data['platform'] === 'android' : !empty($data['chosen'])))) return;
         self::publish($item, null);
@@ -340,14 +389,14 @@ final class AppAgent
      *
      * @return array<string, array{file: string, size: int}>
      */
-    private static function builds(object $item, array $app, array $data, array $file): array
+    private static function builds(object $item, array $app, array $data, array $file, int $maxBytes = self::MOST): array
     {
         $kept = [];
         foreach (['arm64-v8a', 'armeabi-v7a'] as $build) {
             if (!isset($file['builds'][$build]) || $app['runs'] === [$build] || !$app['runs']) continue;
             $path = MusicFiles::incoming() . "/agent-app-$item->id-$build";
             try {
-                WebReader::file($file['builds'][$build], $path, self::MOST, false, $file['from']);
+                WebReader::file($file['builds'][$build], $path, $maxBytes, false, $file['from']);
                 [$one] = self::opened($path, 'android', $file);
                 if ($one['id'] !== $app['id'] || $one['signer'] !== $app['signer'] || $one['version'] !== $app['version'] || $one['runs'] !== [$build]) continue;
                 $kept[$build] = ['file' => StoreFiles::keep($path, $one['hash'], self::fileName($app, $data, $build)), 'size' => $one['size']];
@@ -435,6 +484,25 @@ final class AppAgent
 
     // ── What Agent asks of a worker ────────────────────────────────────────
 
+    /** Trains the lightweight AI brain from an admin's approval or refusal of an app/offer. */
+    public static function feedback(object $item, bool $positive, ?array $unused = null): void
+    {
+        if (!AgentBrain::learning()) return;
+        $data = Agent::unpack($item->data);
+        $app = $data['next'] ?? $data['app'] ?? null;
+        $host = ($data['from'] ?? $item->url) ? WebReader::site((string)($data['from'] ?? $item->url)) : null;
+        $features = AgentBrain::appFeatures(
+            (string)($app['name'] ?? $item->name ?? ''),
+            $data['platform'] ?? null,
+            $app['id'] ?? null,
+            (int)$item->source_id,
+            $host,
+            $app ? !empty($app['signer']) : null,
+            (string)($data['about'] ?? $data['title'] ?? '')
+        );
+        AgentBrain::learn(Agent::APPS, $features, $positive);
+    }
+
     /** What was fetched and not wanted goes; an app the store has stays there with the version it has. */
     public static function discard(array $items): void
     {
@@ -476,6 +544,7 @@ final class AppAgent
                 'platform' => $data['platform'] ?? null,
                 'about' => $data['about'] ?? null,
                 'picture' => isset($app['icon']) ? StoreFiles::address($app['icon']) : StoreCatalog::https($data['picture'] ?? null),
+                'brain' => is_array($data['brain'] ?? null) ? $data['brain'] : null,
                 'app' => $app ? [
                     'package' => $app['id'],
                     'version' => $app['version'],
@@ -496,13 +565,16 @@ final class AppAgent
 
     public static function test(string $address, array $input): array
     {
-        $platforms = Agent::options(Agent::APPS, (array)($input['options'] ?? []))['platforms'];
-        $found = AppFinder::look(WebReader::encoded($address), $platforms);
+        $options = Agent::options(Agent::APPS, (array)($input['options'] ?? []));
+        $found = AppFinder::look(WebReader::encoded($address), $options['platforms']);
+        $apps = $found['offers']
+            ? array_values(array_filter($found['apps'], fn ($app) => AgentBrain::allowedByKeywords($app['name'] . ' ' . ($app['data']['title'] ?? ''), $options)))
+            : $found['apps'];
         return [
             'title' => $found['state']['title'] ?? null,
-            'found' => count($found['apps']),
+            'found' => count($apps),
             'how' => $found['state']['mode'],
-            'names' => array_map(fn ($app) => $app['name'] . (isset($app['data']['platform']) ? ' (' . self::TITLES[$app['data']['platform']] . ')' : ''), array_slice($found['apps'], 0, 8)),
+            'names' => array_map(fn ($app) => $app['name'] . (isset($app['data']['platform']) ? ' (' . self::TITLES[$app['data']['platform']] . ')' : ''), array_slice($apps, 0, 8)),
         ];
     }
 }

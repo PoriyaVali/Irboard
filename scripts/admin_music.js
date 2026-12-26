@@ -743,14 +743,53 @@ function agent(kind, box) {
     return all.counts['new'] > 0 || all.sources.some(function (one) { return one.enabled && one.next_at <= now; });
   }
   function paint() {
-    var silent = Date.now() / 1000 - all.last_run > 600;
+    var silent = Date.now() / 1000 - all.last_run > 600, brain = all.brain || {};
+    var aiOn = all.settings.ai !== false;
+    var aiLabel = '🧠 هوش مصنوعی' + (aiOn ? (brain.samples ? ' (' + num(brain.samples) + ' نمونه)' : '') : ' (خاموش)');
     fill(state, h('span' + (silent ? '.imu-warn' : ''), {}, silent ? '⚠️ ایجنت ' + (all.last_run ? 'از ' + ago(all.last_run) + ' کار نکرده' : 'هنوز کار نکرده') + '؛ کرون پنل (schedule:run) را بررسی کنید.' : (working() ? '⏳ ایجنت مشغول کار است…' : '✓ ایجنت آماده است؛ آخرین بررسی ' + ago(all.last_run))),
+      button(aiLabel, function () { editBrain(); }, 'l'),
       toggle('خبر در تلگرام', all.settings.notify, function (on, input) { ask('/agent/settings', {notify: on}).catch(function (error) { input.checked = !on; trouble(error); }); }));
     paintWaiting();
     fill(sources, all.sources.map(sourceRow), !all.sources.length && h('div.imu-empty', {}, song
       ? 'نشانی یک سایت، یک صفحه از آهنگ‌های تازه یا فهرستی از نام آهنگ‌ها را بدهید؛ ایجنت بقیه‌اش را انجام می‌دهد.'
       : 'نشانی صفحهٔ یک برنامه، فهرستی از برنامه‌ها یا یک پروژهٔ گیت‌هاب را بدهید؛ ایجنت دانلود می‌کند و نسخه‌های تازه را خودش پیدا می‌کند.'));
     paintOthers();
+  }
+  function editBrain() {
+    var brain = all.brain || {}, s = all.settings || {};
+    var ai = toggle('هوش مصنوعی سبک روشن باشد', s.ai !== false, null, 'امتیازدهی هوشمند به هر مورد، یادگیری سلیقهٔ شما، پیش‌بینی بخش‌های سفارشی و تنظیم هوشمند بازهٔ بررسی منابع.');
+    var learn = toggle('یادگیری خودکار از تأیید و رد شما', s.ai_learn !== false, null, 'هر تأیید یا رد شما مدل محلی را دقیق‌تر می‌کند؛ بدون نیاز به سرویس خارجی.');
+    var minScore = h('input', {type: 'number', min: '0', max: '95', value: String(s.ai_min_score != null ? s.ai_min_score : 65)});
+    var favs = (brain.favorites || []), avoid = (brain.avoided || []);
+    var stats = h('div.imu-brain-box', {},
+      h('div', {}, 'تجربهٔ یادگرفته‌شده: ', h('b', {}, num(brain.samples || 0)), ' تصمیم (', num(brain.accepted || 0), ' تأیید · ', num(brain.refused || 0), ' رد)', song && brain.sections_learned ? ' · ' + num(brain.sections_learned) + ' الگوی بخش' : ''),
+      favs.length > 0 && h('div.imu-tags', {}, h('span', {}, 'علاقه‌مندی‌ها:'), favs.map(function (w) { return h('i.imu-ai.hi', {}, w); })),
+      avoid.length > 0 && h('div.imu-tags', {}, h('span', {}, 'کم‌اولویت‌ها:'), avoid.map(function (w) { return h('i.imu-ai.lo', {}, w); })));
+    dialog('🧠 هوش مصنوعی سبک (' + (song ? 'موزیک' : 'برنامه‌ها') + ')', h('div', {},
+      ai, learn,
+      field('حداقل امتیاز برای انتشار خودکار (۰ تا ۹۵)', minScore, 'در منابع با انتشار خودکار، موارد با امتیاز کمتر از این عدد منتظر تأیید شما می‌مانند.'),
+      stats), [
+      ['ذخیره', function (d) {
+        var score = minScore.value === '' ? 65 : Number(minScore.value);
+        if (isNaN(score)) score = 65;
+        return ask('/agent/settings', {ai: ai.input.checked, ai_learn: learn.input.checked, ai_min_score: Math.max(0, Math.min(95, Math.round(score)))}).then(function () { d.close(); say('تنظیمات هوش مصنوعی ذخیره شد'); return again(); });
+      }, 'g'],
+      brain.samples > 0 && ['بازنشانی حافظه', function (d) {
+        sure('حافظهٔ یادگیری هوش مصنوعی این بخش پاک شود؟ تنظیمات منابع تغییر نمی‌کند.', 'پاک کن', function () {
+          return ask('/agent/settings', {reset_brain: kind}).then(function () { d.close(); say('حافظهٔ هوش مصنوعی بازنشانی شد'); return again(); });
+        });
+      }, 'r']
+    ].filter(Boolean));
+  }
+  function brainPill(one) {
+    var b = one && one.brain;
+    if (!b || typeof b.score !== 'number') return null;
+    var cls = b.score >= 75 ? '.hi' : b.score >= 45 ? '.mid' : '.lo';
+    return h('i.imu-ai' + cls, {title: (b.reasons || []).join(' · ')}, '🧠 ' + num(b.score) + '٪');
+  }
+  function brainWhy(one) {
+    var b = one && one.brain;
+    return b && b.reasons && b.reasons.length ? h('span.imu-ai-why', {}, '🧠 ' + b.reasons.join(' · ')) : null;
   }
 
   // What waits for an answer.
@@ -785,21 +824,21 @@ function agent(kind, box) {
   }
   function songItem(one) {
     var track = one.track;
-    if (!track) return h('div.imu-row', {}, pick(one), h('div.imu-name', {}, h('b', {}, one.name)), answers(one));
+    if (!track) return h('div.imu-row', {}, pick(one), h('div.imu-name', {}, h('b', {}, one.name), brainWhy(one)), h('div.imu-tags', {}, brainPill(one)), answers(one));
     return h('div.imu-row', {'data-item': String(one.id)}, pick(one), cover(track),
-      h('div.imu-name', {}, h('b', {}, track.title), h('span', {}, bits([track.artist || 'خواننده نامشخص', length(track.duration), track.bitrate && num(track.bitrate) + ' kbps'])), one.note && h('em.imu-warn', {}, one.note)),
-      h('div.imu-tags', {}, track.sections.map(function (id) { var s = data && section(id); return s && h('i', {}, s.name); }), !track.sections.length && h('i.off', {}, 'بدون بخش'), link(one.url, 'صفحهٔ آهنگ')),
+      h('div.imu-name', {}, h('b', {}, track.title), h('span', {}, bits([track.artist || 'خواننده نامشخص', length(track.duration), track.bitrate && num(track.bitrate) + ' kbps'])), brainWhy(one), one.note && h('em.imu-warn', {}, one.note)),
+      h('div.imu-tags', {}, brainPill(one), track.sections.map(function (id) { var s = data && section(id); return s && h('i', {}, s.name); }), !track.sections.length && h('i.off', {}, 'بدون بخش'), link(one.url, 'صفحهٔ آهنگ')),
       answers(one, button('ویرایش', function () { editSong(track, function () { again(); }); }, 'l')));
   }
   function appItem(one) {
     var app = one.app, facts = [];
     if (app) facts = [app.version ? 'نسخهٔ ' + app.version : '', size(app.size), one.platform === 'android' && app.needs ? 'اندروید ' + (ANDROID[app.needs] || 'API ' + num(app.needs)) + ' به بالا' : '', app.runs.length ? app.runs.join('، ') : ''];
     return h('div.imu-row.app', {'data-item': String(one.id)}, pick(one), h('div.imu-tile', {}, one.picture ? h('img', {src: one.picture, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', onerror: function (event) { event.target.replaceWith('📦'); }}) : '📦'),
-      h('div.imu-name', {}, h('b', {}, one.name), h('span', {}, bits([PLATFORMS[one.platform]].concat(facts))),
+      h('div.imu-name', {}, h('b', {}, one.name), h('span', {}, bits([PLATFORMS[one.platform]].concat(facts))), brainWhy(one),
         one.replaces && h('span', {}, 'جای نسخهٔ ' + one.replaces + ' را می‌گیرد'), one.note && h('em.imu-warn', {}, one.note),
         app && h('details', {}, h('summary', {}, 'مشخصات فایل'), h('div.imu-facts', {}, app.package && h('div', {}, 'شناسه: ', h('code', {}, app.package)), h('div', {}, 'امضا: ', h('code', {}, app.signer ? app.signer.slice(0, 60) : 'ندارد')),
           h('div', {}, 'SHA-256: ', h('code', {}, app.hash)), h('div', {}, link(app.address, 'دانلود و آزمایش فایل'), ' · ', link('https://www.virustotal.com/gui/file/' + app.hash, 'جست‌وجو در VirusTotal'))))),
-      h('div.imu-tags', {}, link(one.url, 'صفحهٔ برنامه')),
+      h('div.imu-tags', {}, brainPill(one), link(one.url, 'صفحهٔ برنامه')),
       answers(one, app && button('ویرایش و تأیید', function () { editApp(one); }, 'l')));
   }
   function editApp(one) {
@@ -809,12 +848,12 @@ function agent(kind, box) {
 
   // Where it looks.
   function sourceRow(one) {
-    var last = one.last, counts = one.counts, seconds = one.next_at - Date.now() / 1000;
+    var last = one.last, counts = one.counts, seconds = one.next_at - Date.now() / 1000, health = one.health || {};
     var told = [one.auto ? 'انتشار خودکار' : 'با تأیید شما', (EVERY.filter(function (e) { return e[0] === one.every; })[0] || [0, 'هر ' + num(one.every) + ' دقیقه'])[1], one.per_day ? 'روزی ' + num(one.per_day) + ' مورد' : 'بی‌حد'];
     return h('div.imu-row' + (one.enabled ? '' : '.hidden'), {'data-source': String(one.id)}, h('div.imu-tile', {}, one.address ? '🌐' : '📝'),
       h('div.imu-name', {}, h('b', {}, one.name), one.address && h('span.ltr', {}, readable(one.address)), h('span', {}, bits(told)),
         last && last.trouble ? h('em.imu-warn', {}, last.trouble + ' (' + ago(last.at) + ')') : h('span', {}, !one.enabled ? 'خاموش' : seconds <= 0 ? 'همین حالا نوبت آن است' : last ? 'آخرین نگاه ' + ago(last.at) + '؛ ' + (last['new'] ? num(last['new']) + ' مورد تازه' : 'چیز تازه‌ای نبود') : '')),
-      h('div.imu-tags', {}, ['added', 'waiting', 'offered', 'new', 'failed', 'missing'].map(function (key) { return counts[key] ? h('i' + (key === 'failed' ? '.off' : ''), {}, num(counts[key]) + ' ' + STATES[key]) : null; })),
+      h('div.imu-tags', {}, health.quiet >= 3 && h('i.imu-ai.mid', {}, 'بازهٔ هوشمند'), ['added', 'waiting', 'offered', 'new', 'failed', 'missing'].map(function (key) { return counts[key] ? h('i' + (key === 'failed' ? '.off' : ''), {}, num(counts[key]) + ' ' + STATES[key]) : null; })),
       h('div.imu-acts', {}, one.enabled && button('اکنون نگاه کن', function (e) { busy(e, function () { return ask('/agent/source/run', {id: one.id}).then(function () { say('تا یک دقیقهٔ دیگر شروع می‌کند'); return again(); }); }); }, 'l'),
         button('ویرایش', function () { editSource(one); }, 'l'),
         button('حذف', function () { sure('منبع «' + one.name + '» حذف شود؟ آنچه اضافه شده می‌ماند و آنچه منتظر تأیید است می‌رود.' + (song ? '' : ' نسخه‌های تازهٔ برنامه‌هایش هم دیگر دنبال نمی‌شود.'), 'حذف', function () { return ask('/agent/source/drop', {id: one.id}).then(again); }); }, 'r')));
@@ -827,12 +866,65 @@ function agent(kind, box) {
     var name = h('input', {value: one ? one.name : '', placeholder: 'خودش نام سایت را می‌گذارد', maxlength: '120'});
     var every = select(EVERY.concat(one && !EVERY.some(function (e) { return e[0] === one.every; }) ? [[one.every, 'هر ' + num(one.every) + ' دقیقه']] : []), one ? one.every : song ? 360 : 1440);
     var most = h('input', {type: 'number', min: '0', max: '500', value: String(one ? one.per_day : 10)});
-    var auto = toggle('انتشار خودکار، بدون تأیید من', one && one.auto, null, song ? 'آهنگی که نام یا خواننده‌اش نامشخص باشد باز هم منتظر شما می‌ماند.' : 'اندروید: نسخهٔ تازه با امضای یکسان همیشه خودش جایگزین می‌شود؛ امضای متفاوت همیشه منتظر شما می‌ماند.');
+    var auto = toggle('انتشار خودکار، بدون تأیید من', one && one.auto, null, song ? 'آهنگی که نام یا خواننده‌اش نامشخص یا امتیازش پایین باشد باز هم منتظر شما می‌ماند.' : 'اندروید: نسخهٔ تازه با امضای یکسان همیشه خودش جایگزین می‌شود؛ امضای متفاوت همیشه منتظر شما می‌ماند.');
     var on = toggle('روشن', one ? one.enabled : true), search = toggle('نام‌های فهرست را در این سایت جست‌وجو کن', options.search !== false);
-    var inside = song && chips(sectionOptions(), options.sections), quality = song && select([[128, '۱۲۸ (کم‌حجم‌تر)'], [320, '۳۲۰ (باکیفیت‌تر)']], options.quality || 128);
+    var inside = song && chips(sectionOptions(), options.sections);
+    var quality = song && select([[128, '۱۲۸ (کم‌حجم‌تر)'], [320, '۳۲۰ (باکیفیت‌تر)'], [0, 'بهترین کیفیت موجود (خودکار)']], options.quality != null ? options.quality : 128);
     var old = song && toggle('آهنگ‌های قدیمی سایت را هم کم‌کم بیاور', options.old);
     var platforms = !song && chips(Object.keys(PLATFORMS).map(function (key) { return [key, PLATFORMS[key]]; }), options.platforms || Object.keys(PLATFORMS));
-    function chosen() { return song ? {sections: inside.value(), quality: Number(quality.value), old: old.input.checked, search: search.input.checked} : {platforms: platforms.value(), search: search.input.checked}; }
+
+    // Advanced smart filters & AI parameters
+    var inc = h('input', {value: options.include || '', placeholder: song ? 'مثلاً: محسن چاوشی، پاپ' : 'مثلاً: تلگرام، واتساپ، فیلترشکن', maxlength: '500'});
+    var exc = h('input', {value: options.exclude || '', placeholder: song ? 'مثلاً: مداحی، ریمیکس، دمو' : 'مثلاً: بازی، گیم، بتا', maxlength: '500'});
+    var minScore = h('input', {type: 'number', min: '0', max: '95', value: String(options.min_score || 0)});
+    var lang = song && select([['any', 'همه زبان‌ها'], ['fa', 'فقط فارسی'], ['foreign', 'فقط خارجی']], options.lang || 'any');
+    var minDur = song && h('input', {type: 'number', min: '15', max: '600', value: String(options.min_duration || 45)});
+    var maxDur = song && h('input', {type: 'number', min: '0', max: '7200', value: String(options.max_duration || 0)});
+    var minBitrate = song && select([[0, 'بدون محدودیت'], [96, '۹۶ kbps'], [128, '۱۲۸ kbps'], [192, '۱۹۲ kbps'], [256, '۲۵۶ kbps'], [320, '۳۲۰ kbps']], options.min_bitrate || 0);
+    var skipRemix = song && toggle('ریمیکس، کاور و اجرای زنده را رد کن', !!options.skip_remix);
+    var maxMb = !song && h('input', {type: 'number', min: '5', max: '1024', value: String(options.max_mb || 400)});
+    var reqSigned = !song && toggle('فقط فایل‌های دارای امضای دیجیتال را قبول کن', !!options.require_signed);
+    var allowBeta = !song && toggle('نسخه‌های آزمایشی (Beta / Pre-release) را هم بگیر', !!options.allow_beta);
+    var keepBuilds = !song && toggle('نسخهٔ جداگانهٔ پردازنده‌ها (arm64 / v7a) را هم نگه دار', options.keep_builds !== false);
+
+    var hasAdv = !!(options.include || options.exclude || options.min_score || (song
+      ? ((options.lang && options.lang !== 'any') || (options.min_duration && options.min_duration !== 45) || options.max_duration || options.min_bitrate || options.skip_remix)
+      : ((options.max_mb && options.max_mb !== 400) || options.require_signed || options.allow_beta || options.keep_builds === false)));
+    var adv = h('details.imu-adv', hasAdv ? {open: ''} : {},
+      h('summary', {}, '⚙️ فیلترهای هوشمند و پارامترهای پیشرفته'),
+      h('div.imu-grid', {}, field('کلمات اجباری (جداشده با ویرگول)', inc), field('کلمات ممنوعه', exc)),
+      song ? h('div', {},
+        h('div.imu-grid', {}, field('زبان آهنگ', lang), field('حداقل کیفیت (kbps)', minBitrate), field('حداقل مدت (ثانیه)', minDur), field('حداکثر مدت (ثانیه؛ ۰ نامحدود)', maxDur), field('حداقل امتیاز هوش مصنوعی (۰=پیش‌فرض)', minScore)),
+        skipRemix)
+      : h('div', {},
+        h('div.imu-grid', {}, field('حداکثر حجم فایل (مگابایت)', maxMb), field('حداقل امتیاز هوش مصنوعی (۰=پیش‌فرض)', minScore)),
+        reqSigned, allowBeta, keepBuilds));
+
+    function chosen() {
+      var intOf = function (el, fallback) { var n = el.value === '' ? fallback : Number(el.value); return isNaN(n) ? fallback : Math.round(n); };
+      var out = song
+        ? {sections: inside.value(), quality: intOf(quality, 128), old: old.input.checked, search: search.input.checked}
+        : {platforms: platforms.value(), search: search.input.checked};
+      var ms = intOf(minScore, 0);
+      if (inc.value.trim() !== '' || options.include) out.include = inc.value.trim();
+      if (exc.value.trim() !== '' || options.exclude) out.exclude = exc.value.trim();
+      if (ms > 0 || options.min_score) out.min_score = ms;
+      if (song) {
+        var dMin = intOf(minDur, 45), dMax = intOf(maxDur, 0), bMin = intOf(minBitrate, 0);
+        if (lang.value !== 'any' || (options.lang && options.lang !== 'any')) out.lang = lang.value;
+        if (dMin !== 45 || (options.min_duration && options.min_duration !== 45)) out.min_duration = dMin;
+        if (dMax > 0 || options.max_duration) out.max_duration = dMax;
+        if (bMin > 0 || options.min_bitrate) out.min_bitrate = bMin;
+        if (skipRemix.input.checked || options.skip_remix) out.skip_remix = skipRemix.input.checked;
+      } else {
+        var mb = intOf(maxMb, 400);
+        if (mb !== 400 || (options.max_mb && options.max_mb !== 400)) out.max_mb = mb;
+        if (reqSigned.input.checked || options.require_signed) out.require_signed = reqSigned.input.checked;
+        if (allowBeta.input.checked || options.allow_beta) out.allow_beta = allowBeta.input.checked;
+        if (!keepBuilds.input.checked || options.keep_builds === false) out.keep_builds = keepBuilds.input.checked;
+      }
+      return out;
+    }
     var test = button('آزمایش', function (e) {
       fill(report, 'در حال خواندن سایت… تا یک دقیقه طول می‌کشد.');
       busy(e, function () {
@@ -845,8 +937,8 @@ function agent(kind, box) {
       field(song ? 'نشانی سایت، صفحه یا فهرست پخش' : 'نشانی صفحهٔ برنامه، فهرست برنامه‌ها یا پروژهٔ گیت‌هاب', address), h('div.imu-line', {}, test, report),
       field('فهرست خودتان (اختیاری)', wanted, song ? 'هر خط یک آهنگ یا یک نشانی؛ نام‌ها در سایت‌هایی که معرفی کرده‌اید جست‌وجو می‌شوند.' : 'هر خط یک برنامه یا یک نشانی؛ نام‌ها در سایت‌هایی که معرفی کرده‌اید جست‌وجو می‌شوند.'),
       h('div.imu-grid', {}, field('نام منبع', name), field('هر چند وقت نگاه کند', every), field('حداکثر مورد تازه در روز', most, 'صفر یعنی بی‌حد'), song && field('کیفیت', quality)),
-      song && data.sections.length > 0 && h('div.imu-field', {}, h('span', {}, 'بخش'), inside, h('small', {}, 'اگر چیزی انتخاب نکنید، خود ایجنت از روی سبک و خواننده بخش مناسب را پیدا می‌کند.')),
-      !song && h('div.imu-field', {}, h('span', {}, 'برای'), platforms), auto, old, search, on), [['ذخیره', function (d) {
+      song && data.sections.length > 0 && h('div.imu-field', {}, h('span', {}, 'بخش'), inside, h('small', {}, 'اگر چیزی انتخاب نکنید، خود ایجنت و هوش مصنوعی از روی سبک، خواننده و انتخاب‌های قبلی بخش مناسب را پیدا می‌کنند.')),
+      !song && h('div.imu-field', {}, h('span', {}, 'برای'), platforms), auto, old, search, on, adv), [['ذخیره', function (d) {
       return ask('/agent/source/save', Object.assign({kind: kind, address: address.value, wanted: wanted.value, name: name.value, every: Number(every.value), per_day: most.value, auto: auto.input.checked, enabled: on.input.checked, options: chosen()}, one ? {id: one.id} : {}))
         .then(function () { d.close(); say(one ? 'ذخیره شد' : 'اضافه شد؛ تا یک دقیقهٔ دیگر شروع می‌کند'); return again(); });
     }, 'g']], true);
@@ -865,7 +957,7 @@ function agent(kind, box) {
       fill(list, got.items.map(function (one) {
         var name = one.track ? one.track.title + (one.track.artist ? ' – ' + one.track.artist : '') : one.name;
         return h('div.imu-row.small', {}, h('div.imu-name', {}, h('b', {}, name + (one.platform ? ' (' + PLATFORMS[one.platform].slice(3) + ')' : '')), one.note && h('em.imu-warn', {}, one.note)),
-          h('div.imu-tags', {}, h('i' + (group === 'done' ? '' : '.off'), {}, STATES[one.state] || one.state), one.app && one.app.version && h('i', {}, one.app.version), h('span', {}, ago(one.at)), link(one.url, 'صفحه')),
+          h('div.imu-tags', {}, brainPill(one), h('i' + (group === 'done' ? '' : '.off'), {}, STATES[one.state] || one.state), one.app && one.app.version && h('i', {}, one.app.version), h('span', {}, ago(one.at)), link(one.url, 'صفحه')),
           group !== 'done' && h('div.imu-acts', {}, button('دوباره', function (e) { busy(e, function () { return ask('/agent/item/again', {ids: [one.id]}).then(function () { say('تا یک دقیقهٔ دیگر دوباره امتحان می‌شود'); return again(); }); }); }, 'l')));
       }));
       var pages = Math.ceil(got.total / 25);
@@ -896,7 +988,8 @@ var CSS = [
   '.imu-count{padding:6px 10px;font-size:12px;color:var(--soft)}.imu-count label{margin:0}.imu-bulk>div{display:flex;flex-wrap:wrap;gap:6px;align-items:center;background:#f3f0ff;border-radius:10px;padding:8px 12px;margin-bottom:8px;font-size:13px;position:sticky;top:0;z-index:2}.imu-bulk select{width:auto}',
   '.imu-row{display:flex;align-items:center;gap:12px;border:1px solid var(--line);border-radius:12px;padding:9px 12px;margin-bottom:8px;background:#fff}.imu-row.small{padding:6px 10px;margin-bottom:5px}.imu-row.hidden{background:#f7f7fa}.imu-row.hidden .imu-name,.imu-row.hidden .imu-cover,.imu-row.hidden .imu-tile{opacity:.6}.imu-row.moving{box-shadow:0 6px 20px rgba(60,50,120,.25);background:#f7f5ff;position:relative;z-index:3}',
   '.imu-name{flex:1 1 180px;min-width:0}.imu-name b,.imu-name>span{display:block;overflow:hidden;text-overflow:ellipsis;unicode-bidi:plaintext;text-align:right}.imu-name b{color:var(--ink);font-size:14px;font-weight:600}.imu-name>span{font-size:12px;color:var(--soft)}.imu-name>span.ltr{direction:ltr;text-align:right;white-space:nowrap}.imu-name em{display:block}',
-  '.imu-warn{color:#a04a00;font-size:12px;font-style:normal}.imu-tags{display:flex;flex-wrap:wrap;gap:4px;align-items:center;font-size:12px;color:var(--soft)}.imu-tags i{font-style:normal;background:#eeecfd;color:#4a3fb5;border-radius:10px;padding:1px 9px;font-size:11.5px}.imu-tags i.off{background:#eceef3;color:#5b6070}.imu-meta{display:flex;gap:12px;font-size:12px;color:var(--soft);white-space:nowrap;font-variant-numeric:tabular-nums}.imu-acts{display:flex;flex-wrap:wrap;justify-content:flex-end}',
+  '.imu-warn{color:#a04a00;font-size:12px;font-style:normal}.imu-tags{display:flex;flex-wrap:wrap;gap:4px;align-items:center;font-size:12px;color:var(--soft)}.imu-tags i{font-style:normal;background:#eeecfd;color:#4a3fb5;border-radius:10px;padding:1px 9px;font-size:11.5px}.imu-tags i.off{background:#eceef3;color:#5b6070}.imu-tags i.imu-ai.hi{background:#e3f7ec;color:#146c3d}.imu-tags i.imu-ai.mid{background:#fff4db;color:#8f5800}.imu-tags i.imu-ai.lo{background:#fdeaea;color:#a32c2c}.imu-ai-why{font-size:11.5px!important;color:#5a5096!important}.imu-meta{display:flex;gap:12px;font-size:12px;color:var(--soft);white-space:nowrap;font-variant-numeric:tabular-nums}.imu-acts{display:flex;flex-wrap:wrap;justify-content:flex-end}',
+  '.imu-adv{margin-top:12px;padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:#fafbff}.imu-adv>summary{cursor:pointer;font-size:13px;font-weight:600;color:var(--p)}.imu-brain-box{background:#f7f5ff;border:1px solid #e4e0fb;border-radius:10px;padding:10px 12px;margin-top:10px;font-size:12.5px;display:flex;flex-direction:column;gap:8px}',
   '.imu-cover,.imu-tile{position:relative;flex:none;width:46px;height:46px;border:0;border-radius:9px;overflow:hidden;color:#fff;font-size:20px;display:flex;align-items:center;justify-content:center;padding:0}.imu-tile{background:#f0eefc;font-size:23px}.imu-cover img,.imu-tile img{width:100%;height:100%;object-fit:cover}.imu-cover b{position:absolute;inset:0;background:rgba(20,16,50,.45);opacity:0;display:flex;align-items:center;justify-content:center}.imu-cover b:before{content:"▶";font-size:15px}.imu-cover:hover b,.imu-cover:focus-visible b,.imu-cover.on b{opacity:1}.imu-cover.on b:before{content:"❚❚"}',
   '.imu-grip{border:0;background:none;color:#9aa0b5;font-size:20px;cursor:grab!important;touch-action:none;padding:4px 6px;line-height:1}.imu-empty{text-align:center;color:var(--soft);padding:26px 12px}.imu-more{text-align:center;padding:8px;font-size:13px}',
   '.imu-chips{display:flex;flex-wrap:wrap;gap:6px}.imu-chip{border:1px solid #d5d9e6;background:#fff;border-radius:16px;padding:4px 12px;font-size:12.5px;color:#3d4357}.imu-chip.on{background:var(--p);border-color:var(--p);color:#fff}',
