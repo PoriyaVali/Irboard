@@ -65,8 +65,25 @@ class MusicController extends Controller
     {
         $this->ready();
         return $this->json(MusicLibrary::trackForAdmin(MusicLibrary::saveTrack(
-            $request->only(['id', 'title', 'artist', 'album', 'lyrics', 'show', 'sections', 'cover', 'remove_cover'])
+            $request->only(['id', 'title', 'artist', 'album', 'lyrics', 'show', 'sections', 'cover', 'remove_cover', 'stream_url'])
         )));
+    }
+
+    /** Adds an online-streaming song from an external URL without storing the audio file on our server. */
+    public function trackStream(Request $request)
+    {
+        $this->ready();
+        $track = MusicLibrary::addStream($request->only([
+            'url', 'title', 'artist', 'album', 'lyrics', 'show', 'sections', 'cover', 'cover_url', 'duration', 'bitrate', 'format', 'probe',
+        ]));
+        return $this->json(MusicLibrary::trackForAdmin($track));
+    }
+
+    /** Probes an external MP3/M4A URL or song page and returns detected metadata without storing the audio. */
+    public function trackProbe(Request $request)
+    {
+        $this->ready();
+        return $this->json(MusicLibrary::probeStream((string)$request->input('url', '')));
     }
 
     /** One change to several songs: shown or hidden, put in a section or taken out of it. */

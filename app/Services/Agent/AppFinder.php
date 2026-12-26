@@ -84,12 +84,21 @@ final class AppFinder
      *
      * @return array{apps: array, offers: bool, state: array}
      */
-    public static function look(string $address, array $platforms, array $state = [], bool $robots = true, bool $allowBeta = false): array
+    public static function look(string $address, array $platforms, array $state = [], bool $robots = true, bool $allowBeta = false, int $maxAgeDays = 0): array
     {
         if (($state['mode'] ?? '') === 'feed' && !empty($state['feed'])) {
             try {
                 $feedPage = WebReader::page($state['feed'], $robots);
-                $listed = $feedPage->isFeed() ? self::fromFeed($feedPage) : [];
+                $listed = $feedPage->isFeed() ? self::fromFeed($feedPage, $maxAgeDays) : [];
+                if ($listed) return ['apps' => $listed, 'offers' => true, 'state' => $state];
+            } catch (WebTrouble $e) {
+                if ($e->passing) throw $e;
+            }
+        }
+        if (($state['mode'] ?? '') === 'sitemap' && !empty($state['sitemap'])) {
+            try {
+                $smPage = WebReader::page($state['sitemap'], $robots);
+                $listed = $smPage->isSitemap() ? self::fromSitemap($smPage, $maxAgeDays, $robots) : [];
                 if ($listed) return ['apps' => $listed, 'offers' => true, 'state' => $state];
             } catch (WebTrouble $e) {
                 if ($e->passing) throw $e;
@@ -101,17 +110,20 @@ final class AppFinder
             $listed = self::listed($clean);
             if ($listed) return ['apps' => $listed, 'offers' => true, 'state' => $state];
         }
-        $opened = self::read($address, $robots);
+        $opened = self::read($address, $robots, $maxAgeDays);
         self::$opened[$address] = ['page' => null] + $opened;
         if ($opened['how'] === 'feed') {
             return ['apps' => $opened['offers'], 'offers' => true, 'state' => ['mode' => 'feed', 'feed' => $address, 'title' => $opened['title']]];
+        }
+        if ($opened['how'] === 'sitemap') {
+            return ['apps' => $opened['offers'], 'offers' => true, 'state' => ['mode' => 'sitemap', 'sitemap' => $address, 'title' => $opened['title']]];
         }
         $apps = self::apps($opened, $platforms, $allowBeta);
         // What stands in the frame of every page is the site's own app; a list counts for more.
         $list = $opened['page'] && (!$apps || $opened['framed']) ? self::links($opened['page']) : null;
         if ($list) return ['apps' => $list['apps'], 'offers' => true, 'state' => ['mode' => 'links', 'shape' => $list['shape'], 'title' => $opened['title']]];
         if (!$apps && $opened['page']) {
-            $feed = self::feedOffers($opened['page'], $robots);
+            $feed = self::feedOffers($opened['page'], $robots, $maxAgeDays);
             if ($feed) return ['apps' => $feed['apps'], 'offers' => true, 'state' => ['mode' => 'feed', 'feed' => $feed['url'], 'title' => $opened['title']]];
         }
         if (!$apps) {
@@ -145,6 +157,7 @@ final class AppFinder
                 'title' => $title,
                 'about' => $opened['about'],
                 'picture' => $opened['pictures'][0] ?? null,
+                'page_version' => $opened['page_version'] ?? null,
             ], fn ($v) => $v !== null),
         ];
     }
@@ -154,28 +167,34 @@ final class AppFinder
      * first look and every later one end here. `builds` are smaller files of
      * the same version, each for one processor.
      *
-     * @return array{url: string, name: string, version: ?string, from: ?string, builds: array, title: ?string, about: ?string, pictures: string[]}
+     * @return array{url: string, name: string, version: ?string, page_version: ?string, from: ?string, builds: array, title: ?string, about: ?string, pictures: string[]}
      */
-    public static function newest(string $address, string $platform, string $key, bool $robots = true, bool $allowBeta = false): array
+    public static function newest(string $address, string $platform, string $key, bool $robots = true, bool $allowBeta = false, string $preferArch = 'universal'): array
     {
         $opened = self::open($address, $robots);
         $files = array_values(array_filter($opened['files'], fn ($file) => $file['platform'] === $platform));
         $same = array_values(array_filter($files, fn ($file) => $file['key'] === $key));
         // The files got another name: the page's own app then, as at the first look.
-        if (!$same) $same = self::apps(['files' => $files] + $opened, [$platform], $allowBeta);
+        if (!$same) $same = self::apps(['files' => $files] + $opened, [$platform], $allowBeta, $preferArch);
         if (!$same) throw new WebTrouble('فایل نصبی این برنامه دیگر در این صفحه نیست');
-        $file = self::pick($same, $allowBeta);
+        $file = self::pick($same, $allowBeta, $preferArch);
         $builds = [];
         foreach ($same as $one) {
             if ($one['runs'] !== null && $one['url'] !== $file['url'] && $one['key'] === $file['key'] && $one['version'] === $file['version'] && $one['plain'] === $file['plain']) $builds[$one['runs']] = $builds[$one['runs']] ?? $one['url'];
         }
-        return $file + ['builds' => $builds, 'title' => $opened['title'], 'about' => $opened['about'], 'pictures' => $opened['pictures']];
+        return $file + [
+            'builds' => $builds,
+            'title' => $opened['title'],
+            'about' => $opened['about'],
+            'pictures' => $opened['pictures'],
+            'page_version' => $opened['page_version'] ?? null,
+        ];
     }
 
     /**
      * Everything to install that [address] leads to.
      *
-     * @return array{how: string, title: ?string, about: ?string, pictures: string[], framed: bool, files: array, page: ?WebPage}
+     * @return array{how: string, title: ?string, about: ?string, pictures: string[], framed: bool, files: array, page: ?WebPage, page_version?: ?string}
      */
     private static function open(string $address, bool $robots = true): array
     {
@@ -183,7 +202,7 @@ final class AppFinder
         return self::$opened[$address] = self::$opened[$address] ?? ['page' => null] + self::read($address, $robots);
     }
 
-    private static function read(string $address, bool $robots): array
+    private static function read(string $address, bool $robots, int $maxAgeDays = 0): array
     {
         if (preg_match('~^https?://(?:www\.)?github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?(?:[/?#]|$)~i', $address, $m)) return self::github($m[1], $m[2]);
         if (preg_match('~^https?://(?:www\.)?gitlab\.com/([\w.-]+(?:/[\w.-]+)+?)(?:/-/.*|\.git)?(?:[?#]|$)~i', $address, $m)) return self::gitlab($m[1]);
@@ -195,11 +214,15 @@ final class AppFinder
         if (!WebPage::isText($page->type)) {
             $platform = self::platform($page->type, $page->name);
             if ($platform === null) throw new WebTrouble('این نشانی نه صفحه است و نه فایل نصبی برنامه');
-            return ['how' => 'file', 'title' => null, 'about' => null, 'pictures' => [], 'framed' => false, 'files' => [self::file($address, $page->name, $platform, null)], 'page' => null];
+            return ['how' => 'file', 'title' => null, 'about' => null, 'pictures' => [], 'framed' => false, 'files' => [self::file($address, $page->name, $platform, null)], 'page' => null, 'page_version' => self::version($page->name)];
         }
         if ($page->isFeed()) {
-            $offers = self::fromFeed($page);
+            $offers = self::fromFeed($page, $maxAgeDays);
             if ($offers) return ['how' => 'feed', 'title' => $page->title(), 'about' => null, 'pictures' => [], 'framed' => false, 'files' => [], 'offers' => $offers, 'page' => null];
+        }
+        if ($page->isSitemap()) {
+            $offers = self::fromSitemap($page, $maxAgeDays, $robots);
+            if ($offers) return ['how' => 'sitemap', 'title' => $page->title() ?? basename((string)parse_url($address, PHP_URL_PATH)), 'about' => null, 'pictures' => [], 'framed' => false, 'files' => [], 'offers' => $offers, 'page' => null];
         }
         $ld = $page->structuredApp();
         $files = self::onPage($page);
@@ -218,6 +241,7 @@ final class AppFinder
             'framed' => !$inside && $files,
             'files' => $inside ?: $files,
             'page' => $page,
+            'page_version' => $page->appVersion(),
         ];
     }
 
@@ -408,7 +432,7 @@ final class AppFinder
     }
 
     /** One file for each app and platform; an app's page also names others, whose names are not in its title. */
-    private static function apps(array $opened, array $platforms, bool $allowBeta = false): array
+    private static function apps(array $opened, array $platforms, bool $allowBeta = false, string $preferArch = 'universal'): array
     {
         $groups = [];
         foreach ($opened['files'] as $file) if (in_array($file['platform'], $platforms, true)) $groups[$file['platform']][$file['key']][] = $file;
@@ -425,15 +449,20 @@ final class AppFinder
                 uasort($keys, fn ($a, $b) => count($b) <=> count($a));
                 $keys = array_slice($keys, 0, 1, true);
             }
-            foreach ($keys as $files) $apps[] = self::pick($files, $allowBeta);
+            foreach ($keys as $files) $apps[] = self::pick($files, $allowBeta, $preferArch);
         }
         return array_slice($apps, 0, self::MOST);
     }
 
-    /** The file most people can use: no early version (unless allowed), the newest, for the most devices. */
-    private static function pick(array $files, bool $allowBeta = false): array
+    /** The file most people can use: no early version (unless allowed), the newest, matching preferred architecture. */
+    private static function pick(array $files, bool $allowBeta = false, string $preferArch = 'universal'): array
     {
-        usort($files, fn ($a, $b) => ($allowBeta ? 0 : ($b['plain'] <=> $a['plain'])) ?: version_compare($b['version'] ?? '0', $a['version'] ?? '0') ?: ($b['plain'] <=> $a['plain']) ?: ($a['rank'] <=> $b['rank']));
+        $archRank = static function (array $f) use ($preferArch): int {
+            if ($f['platform'] !== 'android' || $preferArch === 'universal') return $f['rank'];
+            if ($f['runs'] === $preferArch) return -1;
+            return $f['rank'];
+        };
+        usort($files, fn ($a, $b) => ($allowBeta ? 0 : ($b['plain'] <=> $a['plain'])) ?: version_compare($b['version'] ?? '0', $a['version'] ?? '0') ?: ($b['plain'] <=> $a['plain']) ?: ($archRank($a) <=> $archRank($b)));
         return $files[0];
     }
 
@@ -472,7 +501,28 @@ final class AppFinder
 
     public static function version(string $name): ?string
     {
-        return preg_match(self::VERSION, (string)preg_replace(self::PROCESSOR, ' ', SongNames::digits($name)), $m) ? strtr($m[1], '_', '.') : null;
+        $clean = (string)preg_replace(self::PROCESSOR, ' ', SongNames::digits($name));
+        // Explicit Persian/English version label first ("نسخه 12.3.4", "ورژن 2.1", "Version: 3.4.5").
+        if (preg_match('/(?:نسخه(?:‌?ی| ی)?|ورژن|version|ver\.?)\s*[:：\-]?\s*v?(\d+(?:[._]\d+)+|\d{1,5}(?:\.[a-z0-9]+)?)/iu', $clean, $m)) {
+            return self::cleanVersion(strtr($m[1], '_', '.'));
+        }
+        if (preg_match(self::VERSION, $clean, $m)) {
+            return self::cleanVersion(strtr($m[1], '_', '.'));
+        }
+        return null;
+    }
+
+    /** Normalizes a version string for display and storage (strips leading v/نسخه, converts Persian digits). */
+    public static function cleanVersion(?string $version): ?string
+    {
+        if ($version === null) return null;
+        $v = SongNames::digits(WebPage::line($version));
+        $v = preg_replace('/^(?:نسخه(?:‌?ی| ی)?|ورژن|version|ver\.?)\s*[:：\-]?\s*/iu', '', $v) ?? $v;
+        $v = preg_replace('/\s*[(\[][^)\]]*[)\]]\s*$/u', '', $v) ?? $v;
+        $v = preg_replace('/^v\.?(?=\d)/i', '', trim($v)) ?? $v;
+        $v = trim($v, " \t\n\r\0\x0B-_()[]");
+        if ($v === '' || !preg_match('/\d/', $v)) return null;
+        return mb_substr($v, 0, 32);
     }
 
     /** Whether [title] names the app the files of [key] are of. */
@@ -562,11 +612,13 @@ final class AppFinder
         return array_slice($found, 0, self::MOST);
     }
 
-    private static function fromFeed(WebPage $feed): array
+    private static function fromFeed(WebPage $feed, int $maxAgeDays = 0): array
     {
+        $cutoff = $maxAgeDays > 0 ? time() - $maxAgeDays * 86400 : 0;
         $found = [];
         foreach ($feed->entries() as $entry) {
             if ($entry['url'] === '') continue;
+            if ($cutoff > 0 && $entry['time'] > 0 && $entry['time'] < $cutoff) continue;
             $name = self::named($entry['title']);
             if ($name === '') continue;
             $found[] = ['url' => $entry['url'], 'name' => $name, 'data' => array_filter(['title' => $entry['title'], 'picture' => $entry['picture']])];
@@ -575,7 +627,38 @@ final class AppFinder
         return $found;
     }
 
-    private static function feedOffers(WebPage $page, bool $robots): ?array
+    private static function fromSitemap(WebPage $sitemap, int $maxAgeDays = 0, bool $robots = true, bool $followIndex = true): array
+    {
+        $parsed = $sitemap->sitemapEntries(self::MOST * 2);
+        $cutoff = $maxAgeDays > 0 ? time() - $maxAgeDays * 86400 : 0;
+        $found = [];
+        foreach ($parsed['entries'] as $entry) {
+            if ($cutoff > 0 && $entry['time'] > 0 && $entry['time'] < $cutoff) continue;
+            if (preg_match('#/(?:tag|tags|category|author|page|contact|about|privacy|rules|faq|search)/#i', $entry['url'])) continue;
+            $name = self::named($entry['title'] ?: basename((string)parse_url($entry['url'], PHP_URL_PATH)));
+            if ($name === '') continue;
+            $found[] = ['url' => $entry['url'], 'name' => $name, 'data' => array_filter(['title' => $entry['title'], 'picture' => $entry['picture']])];
+            if (count($found) >= self::MOST) break;
+        }
+        if (!$found && $followIndex && $parsed['sitemaps']) {
+            $child = null;
+            foreach ($parsed['sitemaps'] as $sm) {
+                if (preg_match('/post|app|soft|android|windows|download|program/i', $sm)) {
+                    $child = $sm;
+                    break;
+                }
+            }
+            $child = $child ?? $parsed['sitemaps'][0];
+            try {
+                return self::fromSitemap(WebReader::page($child, $robots), $maxAgeDays, $robots, false);
+            } catch (WebTrouble $e) {
+                return [];
+            }
+        }
+        return $found;
+    }
+
+    private static function feedOffers(WebPage $page, bool $robots, int $maxAgeDays = 0): ?array
     {
         $own = rtrim(preg_replace('#[?\#].*$#', '', $page->url), '/');
         $root = (parse_url($page->url, PHP_URL_PATH) ?: '/') === '/';
@@ -584,7 +667,7 @@ final class AppFinder
         foreach (array_slice(array_values($try), 0, 2) as $url) {
             try {
                 $feed = WebReader::page($url, $robots);
-                $apps = $feed->isFeed() ? self::fromFeed($feed) : [];
+                $apps = $feed->isFeed() ? self::fromFeed($feed, $maxAgeDays) : [];
                 if ($apps) return ['url' => $feed->url, 'apps' => $apps];
             } catch (WebTrouble $e) {
                 continue;

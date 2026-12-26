@@ -91,7 +91,11 @@ final class Agent
 
     public static function setting(string $name): ?string
     {
-        $value = DB::table('v2_agent_setting')->where('name', $name)->value('value');
+        try {
+            $value = DB::table('v2_agent_setting')->where('name', $name)->value('value');
+        } catch (\Illuminate\Database\QueryException $e) {
+            $value = null;
+        }
         return $value ?? (isset(self::DEFAULTS[$name]) ? (string)self::DEFAULTS[$name] : null);
     }
 
@@ -138,6 +142,8 @@ final class Agent
         $int = fn ($key, $min, $max, $default) => is_numeric($input[$key] ?? null) ? min($max, max($min, (int)$input[$key])) : $default;
         if ($kind === self::APPS) {
             $platforms = array_values(array_intersect(AppFinder::PLATFORMS, (array)($input['platforms'] ?? [])));
+            $rawArch = (string)($input['prefer_arch'] ?? 'universal');
+            $preferArch = in_array($rawArch, ['universal', 'arm64-v8a', 'armeabi-v7a'], true) ? $rawArch : 'universal';
             return [
                 'platforms' => $platforms ?: AppFinder::PLATFORMS,
                 'search' => $yes('search', true),
@@ -148,6 +154,9 @@ final class Agent
                 'allow_beta' => $yes('allow_beta', false),
                 'keep_builds' => $yes('keep_builds', true),
                 'min_score' => $int('min_score', 0, 95, 0),
+                'link_only' => $yes('link_only', false),
+                'prefer_arch' => $preferArch,
+                'max_age_days' => $int('max_age_days', 0, 3650, 0),
             ];
         }
         $rawQuality = $input['quality'] ?? 128;
@@ -174,6 +183,10 @@ final class Agent
             'lang' => $lang,
             'skip_remix' => $yes('skip_remix', false),
             'min_score' => $int('min_score', 0, 95, 0),
+            'link_only' => $yes('link_only', false),
+            'fetch_lyrics' => $yes('fetch_lyrics', true),
+            'prefer_persian' => $yes('prefer_persian', true),
+            'max_age_days' => $int('max_age_days', 0, 3650, 0),
         ];
     }
 
@@ -515,14 +528,17 @@ final class Agent
         return count($items);
     }
 
-    /** Fetches again what failed, and fetches what was left out: an older song, or one that looked like another. */
-    public static function again(array $ids): int
+    /** Fetches again what failed, and manually brings what was left out (old/over-quota, duplicate, or refused). */
+    public static function again(array $ids, bool $publish = false): int
     {
-        $items = self::chosen($ids, [self::FAILED, self::MISSING, self::REFUSED, self::OLD, self::SAME, self::FRESH]);
+        $items = self::chosen($ids, [self::FAILED, self::MISSING, self::REFUSED, self::OLD, self::SAME, self::FRESH, self::OFFERED]);
         foreach ($items as $item) {
             $data = self::unpack($item->data);
             unset($data['refused']);
             if ($item->state === self::SAME) $data['anyway'] = true;
+            if (in_array($item->state, [self::OLD, self::REFUSED], true)) $data['manual'] = true;
+            if ($item->state === self::OFFERED) $data['chosen'] = true;
+            if ($publish) $data['publish_now'] = true;
             self::change($item, ['state' => self::FRESH, 'tries' => 0, 'next_at' => 1, 'note' => null, 'data' => $data]);
         }
         return count($items);
@@ -567,7 +583,7 @@ final class Agent
         ];
     }
 
-    /** One page of items: `state` is waiting, done, trouble, left or all. */
+    /** One page of items: `state` is waiting, done, trouble, left, old or all. */
     public static function items(string $kind, array $input): array
     {
         if ($kind === self::MUSIC) MusicAgent::settle();
@@ -576,10 +592,16 @@ final class Agent
             'done' => [self::ADDED],
             'trouble' => [self::FAILED, self::MISSING],
             'left' => [self::SAME, self::OLD, self::REFUSED],
+            'old' => [self::OLD],
             'all' => array_values(array_diff(self::STATES, [self::OPENED])),
         ];
         $query = DB::table('v2_agent_item')->where('kind', $kind)->whereIn('state', $groups[$input['state'] ?? 'all'] ?? $groups['all']);
         if (!empty($input['source_id'])) $query->where('source_id', (int)$input['source_id']);
+        $q = trim((string)($input['q'] ?? ''));
+        if ($q !== '') {
+            $like = '%' . str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], mb_substr($q, 0, 120)) . '%';
+            $query->where(fn ($sub) => $sub->where('name', 'like', $like)->orWhere('note', 'like', $like)->orWhere('url', 'like', $like));
+        }
         $total = (clone $query)->count();
         $size = min(200, max(1, (int)($input['size'] ?? 100)));
         $rows = $query->orderByDesc('id')->offset(max(0, (int)($input['page'] ?? 1) - 1) * $size)->limit($size)->get()->all();

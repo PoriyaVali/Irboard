@@ -1,5 +1,62 @@
 # AI work log and handoff
 
+## Active handoff - 2026-12-26 - Antigravity - Manual Skipped-Item Override, Guaranteed App Version Updates, Zero-Disk Online Streaming & Broader Site Intelligence
+
+Owner requested four major upgrades for `Irboard` (`main`, based on `502fa6d`):
+1. Manual override for skipped/over-quota items (`از قبل در سایت بود یا از سقف روزانه بیشتر بود`).
+2. Guaranteed app version detection & update after upload or URL update.
+3. Online streaming / direct external link mode (without storing audio/installer files on our server) for both Music and Apps.
+4. Deeper intelligence, expanded source parameters, and broader compatibility with Iranian & foreign websites.
+
+What changed
+- **Manual override for skipped/over-quota items (`old`/`duplicate`/`rejected`/`offered`):**
+  - `app/Services/Agent/Agent.php`, `app/Http/Controllers/V1/Admin/AgentController.php`, `app/Services/Agent/MusicAgent.php`, `app/Services/Agent/AppAgent.php`:
+    - `Agent::again(array $ids, bool $publish = false)` supports `OFFERED`, sets `anyway=true` only for `SAME` (preserving duplicate/takeover safety), sets `manual=true` for `OLD`/`REFUSED` (propagated via `AppAgent::SAID`) to bypass automatic source filters and daily `per_day` limits, and sets `publish_now=true` when `publish=true`.
+    - `Agent::items()` adds `'old'` state group and escaped `q` search across `name`, `note`, `url`.
+    - `Agent::setting()` safely falls back to defaults on `QueryException` when `v2_agent_setting` has not been migrated yet.
+  - `scripts/admin_music.js`: upgraded `کنار گذاشته` (`left`) tab with search input, multi-select checkboxes, per-row `افزودن دستی` / `افزودن و انتشار`, and bulk `افزودن دستی انتخاب‌شده‌ها` / `افزودن و انتشار فوری`.
+- **Guaranteed App Version Detection & Auto-Update:**
+  - `app/Http/Controllers/V1/Admin/AppStoreController.php`, `routes/web.php`:
+    - `saveApp()` auto-detects/normalizes version from local `StoreFiles` (`AppPackage::read()`) or changed external `downloadUrl`, never wiping valid versions, and marks `external` + `updated_at`.
+    - Added `POST /appstore/upload-app` (`uploadApp()`) validating APK/EXE/MSI, extracting real version/size/icon, and updating existing catalog entries in place (`apply=true`).
+    - Added `POST /appstore/probe-url` (`probeUrl()`) probing direct external URLs or app webpages (auto-upgrading `http://` -> `https://` when available) without storing installer bytes on disk.
+  - `app/Services/Agent/AppFinder.php`, `AppAgent.php`, `AgentController.php`, `scripts/admin_music.js`, `scripts/patch_admin_products.py`:
+    - Added `AppFinder::cleanVersion()` (stripping Persian/English prefixes & parenthetical tags), Persian/English version labels, `WebPage::appVersion()`, admin `نسخه در فروشگاه` edit field in `editApp` (`agent/item/accept` `version` param), and Store Admin upload (`#apUp`) + direct-link probe (`#apPr`) + `🌐 لینک مستقیم` badge.
+- **Zero-Disk Online Streaming / Direct External Links (Music + Apps):**
+  - `app/Services/MusicFiles.php`, `app/Http/Controllers/V1/Guest/MusicStreamController.php`, `routes/web.php`:
+    - Added zero-migration atomic external stream URL registry (`storage/app/music-streams.json`), automatically cleaned on `MusicFiles::delete()`.
+    - Added `GET`/`HEAD /music/t/{hash}.{format}` (`MusicStreamController@redirect`) returning `302 Found` to external stream URLs (100% compatible with existing `drmobile` Android & Windows clients).
+  - `app/Services/Agent/WebReader.php`, `app/Services/MusicLibrary.php`, `app/Http/Controllers/V1/Admin/MusicController.php`, `app/Http/Routes/V1/AdminRoute.php`:
+    - Added `WebReader::inspectAudio()` (transient read computing real SHA-256 + ID3 tags + size and deleting temp file immediately -> 0 audio bytes kept on server disk; auto-upgrades `http://` -> `https://`).
+    - Added `POST /music/track/probe` and `POST /music/track/stream` (supporting both probed exact-SHA mode and `probe=false` geo-blocked CDN mode with `size=0`), editable `stream_url` in `saveTrack()`, conditional `stream_url` in `catalogue()` (leaving local tracks at exact 11 keys), and excluded external-only tracks from `MusicLibrary::files()` (Iran mirror sync).
+  - `app/Services/Agent/MusicAgent.php`, `AppAgent.php`, `AgentBrain.php`, `scripts/admin_music.js`:
+    - Wired `options.link_only` in both MusicAgent and AppAgent (zero local audio/installer files on disk; HEAD-verified per-ABI `remoteBuilds()`; plain-HTTP external app warning), `AgentBrain` scoring reasons, `🌐 افزودن لینک پخش آنلاین` modal, and `🌐 پخش آنلاین` filter/badge.
+- **Broader Site Compatibility & New Parameters:**
+  - `app/Services/Agent/WebPage.php`, `SongFinder.php`, `AppFinder.php`, `Agent.php`:
+    - Added XML Sitemap (`sitemap.xml` / `<urlset>` / `<sitemapindex>` sorted newest-first by `<lastmod>`), WordPress `.wp-playlist-script` + APlayer/jPlayer JS tracklists (`playerTracks()`), O(n) brace-balanced SPA hydration (`__NEXT_DATA__`, `__NUXT_DATA__`, `window.__INITIAL_STATE__`), `og:audio` / `music:musician` / HTML5 Microdata, and info-table `appVersion()`.
+    - Added source options: `link_only`, `max_age_days`, `fetch_lyrics`, `prefer_persian` (Music) and `link_only`, `prefer_arch` (`universal`/`arm64-v8a`/`armeabi-v7a`), `max_age_days` (Apps).
+- **Admin bundles, cache-busting, docs & tests:**
+  - Repatched `public/assets/admin/umi.js` and `public/assets/admin/umi-fa.js` via both `scripts/patch_admin_music.py` and `scripts/patch_admin_products.py`; bumped cache-buster to `-music-2` in `resources/views/admin.blade.php`.
+  - Updated `docs/agents.md` and `docs/music.md`.
+  - Expanded PHPUnit suites (`AgentReadingTest`, `AgentBrainTest`, `MusicTest`, `StoreCatalogTest`, `MusicAgentTest`, `AppAgentTest`) and Chromium suite (`tests/AdminMusicBrowserTest.cjs`).
+
+Validation performed
+- `php -l` passed on all 22 modified/added PHP files.
+- `python3 scripts/patch_admin_music.py --check` and `python3 scripts/patch_admin_products.py --check` both passed (`changed: false`).
+- PHPUnit 9.6.35 (offline against `LittleSite`):
+  - `AgentReadingTest`: 19/19 passed (296 assertions)
+  - `AudioTagsTest`: 21/21 passed (2093 assertions)
+  - `AgentBrainTest`: 12/12 passed (98 assertions)
+  - `MusicTest`: 21/21 passed (474 assertions)
+  - `StoreCatalogTest`: 8/8 passed (61 assertions)
+  - `MusicAgentTest`: 21/21 passed, 1 root-only skipped (132 assertions)
+  - `AppAgentTest`: 20/20 passed (136 assertions)
+- Chromium browser suite (`node --test tests/AdminMusicBrowserTest.cjs`): 10/10 passed.
+
+Unresolved risks / not checked
+- Live production Nginx rewrite check: `/music/t/{hash}.{format}` `302 Found` redirect requires Nginx to pass missing `/music/t/*` files to Laravel (`try_files $uri $uri/ /index.php?$query_string;`, which is standard in V2Board/Irboard setups); if an operator has a custom static `location ^~ /music/` block returning `404` without `@laravel`, they should keep `try_files $uri /index.php?$query_string;` on `/music/t/`.
+- Live external scraping against third-party websites was not run from this sandbox; all parsers and streaming flows were verified end-to-end against local `LittleSite` HTTP fixtures and headless Chromium.
+
 ## Active handoff - 2026-12-26 - Antigravity - Low-RAM Visual, Text, Lyrics & Discovery Intelligence Upgrade (`AgentBrain` v2)
 
 Owner asked to push the lightweight AI further so it stays fast on weak hardware

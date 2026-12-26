@@ -212,6 +212,8 @@ class AdminRoute
             $router->post('/music/section/sort', 'V1\\Admin\\MusicController@sectionSort');
             $router->post('/music/section/tracks', 'V1\\Admin\\MusicController@sectionTracks');
             $router->post('/music/track/save', 'V1\\Admin\\MusicController@trackSave');
+            $router->post('/music/track/stream', 'V1\\Admin\\MusicController@trackStream');
+            $router->post('/music/track/probe', 'V1\\Admin\\MusicController@trackProbe');
             $router->post('/music/track/change', 'V1\\Admin\\MusicController@trackChange');
             $router->post('/music/track/drop', 'V1\\Admin\\MusicController@trackDrop');
             $router->post('/music/upload/begin', 'V1\\Admin\\MusicController@uploadBegin');

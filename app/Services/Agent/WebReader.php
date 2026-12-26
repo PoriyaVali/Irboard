@@ -157,6 +157,120 @@ final class WebReader
         return self::get($url, array_merge(['Accept: */*'], $from === null ? [] : ['Referer: ' . self::encoded($from)]), fn () => false, 20, $robots, false);
     }
 
+    /**
+     * Verifies a remote audio URL without keeping the audio file on our server:
+     * upgrades http->https when the remote host supports HTTPS, computes the
+     * exact SHA-256 and reads real MP3/M4A tags (duration, bitrate, title,
+     * artist, cover, lyrics), deleting any transient read buffer immediately.
+     *
+     * @return array{url: string, hash: string, size: int, name: string, type: string, tags: array}
+     */
+    public static function inspectAudio(string $url, int $maxBytes, bool $robots = false, ?string $from = null, int $seconds = 120): array
+    {
+        $url = self::encoded($url);
+        // Prefer HTTPS when available so mobile players (e.g. Android ExoPlayer) follow 302 redirects cleanly.
+        if (stripos($url, 'http://') === 0) {
+            $https = 'https://' . substr($url, 7);
+            try {
+                $check = self::about($https, $robots, $from);
+                if (!WebPage::isText($check['type'])) {
+                    $url = $check['url'] ?: $https;
+                }
+            } catch (WebTrouble $e) {
+                // Keep original http:// URL.
+            }
+        }
+
+        $tmp = rtrim(sys_get_temp_dir(), '/') . '/irboard-stream-' . bin2hex(random_bytes(8));
+        $out = @fopen($tmp, 'wb');
+        $hashCtx = hash_init('sha256');
+        $bytes = 0;
+        $head = '';
+        $useTempFile = is_resource($out);
+        $headers = ['Accept: */*'];
+        if ($from !== null) $headers[] = 'Referer: ' . self::encoded($from);
+        try {
+            $answer = self::get($url, $headers, function (string $chunk, array $ans) use (&$out, &$useTempFile, &$bytes, &$head, $hashCtx, $maxBytes) {
+                if ($bytes === 0 && $ans['size'] !== null && $ans['size'] > $maxBytes) {
+                    throw new WebTrouble('حجم این فایل بیش از حد مجاز است (' . self::mega($ans['size']) . ')');
+                }
+                $len = strlen($chunk);
+                if ($bytes + $len > $maxBytes) {
+                    throw new WebTrouble('حجم این فایل بیش از حد مجاز است');
+                }
+                hash_update($hashCtx, $chunk);
+                $bytes += $len;
+                if ($useTempFile) {
+                    if (@fwrite($out, $chunk) !== $len) {
+                        @fclose($out);
+                        $out = null;
+                        $useTempFile = false;
+                    }
+                }
+                if (!$useTempFile && strlen($head) < 524288) {
+                    $head .= substr($chunk, 0, 524288 - strlen($head));
+                }
+                return true;
+            }, $seconds, $robots, false);
+
+            if (is_resource($out)) {
+                fclose($out);
+                $out = null;
+            }
+            if ($bytes === 0) throw new WebTrouble('این فایل خالی است');
+
+            $tags = null;
+            if ($useTempFile && is_file($tmp)) {
+                $tags = \App\Services\AudioTags::read($tmp);
+            } elseif ($head !== '') {
+                $fallback = $tmp . '.head';
+                if (@file_put_contents($fallback, $head) === strlen($head)) {
+                    $tags = \App\Services\AudioTags::read($fallback);
+                    @unlink($fallback);
+                    if ($tags && $tags['format'] === \App\Services\AudioTags::MP3 && $tags['bitrate'] > 0 && $bytes > strlen($head)) {
+                        $tags['duration'] = (int)round(($bytes * 8) / $tags['bitrate']);
+                    }
+                }
+            }
+            if (!$tags) throw new WebTrouble('فایل این نشانی آهنگ MP3 یا M4A معتبر نیست');
+
+            return [
+                'url' => $answer['url'],
+                'hash' => hash_final($hashCtx),
+                'size' => $bytes,
+                'name' => $answer['name'],
+                'type' => $answer['type'],
+                'tags' => $tags,
+            ];
+        } finally {
+            if (is_resource($out)) fclose($out);
+            @unlink($tmp);
+        }
+    }
+
+    /** Validates that [url] is syntactically valid HTTP(S) and does not point at a private IP literal or disallowed port. */
+    public static function validatePublicSyntax(string $url): string
+    {
+        $url = self::encoded($url);
+        $parts = parse_url($url) ?: [];
+        $scheme = strtolower($parts['scheme'] ?? '');
+        $host = strtolower(trim($parts['host'] ?? '', '[]'));
+        if (!in_array($scheme, ['http', 'https'], true) || $host === '' || isset($parts['user']) || strlen($url) > 1000) {
+            throw new WebTrouble('این نشانی معتبر نیست');
+        }
+        $port = (int)($parts['port'] ?? ($scheme === 'https' ? 443 : 80));
+        if (config('agent.local') !== "$host:$port") {
+            if (!in_array($port, self::PORTS, true)) throw new WebTrouble('درگاه این نشانی پذیرفته نیست');
+            if ($host === 'localhost' || str_ends_with($host, '.localhost') || str_ends_with($host, '.local')) {
+                throw new WebTrouble('این نشانی به شبکهٔ داخلی سرور می‌رسد و پذیرفته نیست');
+            }
+            if (filter_var($host, FILTER_VALIDATE_IP) && !self::isPublic($host)) {
+                throw new WebTrouble('این نشانی به شبکهٔ داخلی سرور می‌رسد و پذیرفته نیست');
+            }
+        }
+        return $url;
+    }
+
     /** [link] as found on the page [base], whole; null when it leads to no page or file. */
     public static function join(string $base, string $link): ?string
     {

@@ -10,6 +10,7 @@ use App\Services\MusicUsage;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
+use Tests\Feature\Concerns\LittleSite;
 use Tests\Feature\Concerns\PanelFixtures;
 use Tests\TestCase;
 
@@ -20,6 +21,7 @@ use Tests\TestCase;
 class MusicTest extends TestCase
 {
     use PanelFixtures;
+    use LittleSite;
 
     private string $dir;
 
@@ -38,6 +40,7 @@ class MusicTest extends TestCase
         DB::statement('CREATE UNIQUE INDEX m_setting ON v2_music_setting (name)');
         $this->dir = sys_get_temp_dir() . '/music-' . bin2hex(random_bytes(6));
         config(['music.dir' => $this->dir . '/public', 'music.incoming' => $this->dir . '/incoming']);
+        $this->openSite();
     }
 
     protected function tearDown(): void
@@ -483,5 +486,81 @@ class MusicTest extends TestCase
         foreach (glob($this->dir . '/incoming/*') as $file) touch($file, time() - 4 * 86400);
         $this->artisan('music:clean')->assertExitCode(0);
         $this->assertSame([], glob($this->dir . '/incoming/*'));
+    }
+
+    public function testExternalStreamLinksProbeRedirectWithoutLocalAudioAndCleanup()
+    {
+        $bytes = $this->song('شب بارانی', 60, $this->png(10, 40, 200));
+        $mp3Url = $this->serveFile('/ext/shab-barani-128.mp3', $bytes, 'audio/mpeg');
+        $altUrl = $this->serveFile('/ext/shab-barani-alt.mp3', $bytes, 'audio/mpeg');
+        $songPage = $this->serve('/song/shab/', $this->html(
+            'همایون – شب بارانی',
+            "<article><h1>همایون – شب بارانی</h1><a href=\"$mp3Url\">دانلود 128</a></article>"
+        ));
+
+        // 1. Probe both a direct MP3 URL and a song webpage without storing audio bytes locally.
+        $probedDirect = $this->admin('POST', 'track/probe', ['url' => $mp3Url])->assertOk()->json('data');
+        $this->assertSame($mp3Url, $probedDirect['url']);
+        $this->assertSame('شب بارانی', $probedDirect['title']);
+        $this->assertSame('Band', $probedDirect['artist']);
+        $this->assertSame(strlen($bytes), $probedDirect['size']);
+
+        $probedPage = $this->admin('POST', 'track/probe', ['url' => $songPage])->assertOk()->json('data');
+        $this->assertSame($mp3Url, $probedPage['url']);
+        $this->assertSame([], glob($this->dir . '/public/t/*') ?: [], 'probe stores zero audio files on disk');
+
+        // 2. Add external stream track (probed): exact SHA-256 & size, zero local audio file, 302 redirect works.
+        $sec = $this->admin('POST', 'section/save', ['name' => 'پاپ'])->assertOk()->json('data');
+        $streamTrack = $this->admin('POST', 'track/stream', [
+            'url' => $mp3Url,
+            'sections' => [$sec],
+            'show' => true,
+        ])->assertOk()->json('data');
+        $this->assertTrue($streamTrack['external']);
+        $this->assertSame($mp3Url, $streamTrack['stream_url']);
+        $this->assertSame(strlen($bytes), $streamTrack['size']);
+        $this->assertSame([], glob($this->dir . '/public/t/*') ?: [], 'addStream keeps zero audio bytes on server disk');
+
+        $hash = MusicTrack::find($streamTrack['id'])->hash;
+        $this->assertSame(hash('sha256', $bytes), $hash, 'exact SHA-256 preserves Windows client verification');
+
+        // GET and HEAD on /music/t/{hash}.mp3 return 302 Found to external URL!
+        $redir = $this->get('/music/t/' . $hash . '.mp3');
+        $redir->assertStatus(302);
+        $this->assertSame($mp3Url, $redir->headers->get('Location'));
+        $head = $this->call('HEAD', '/music/t/' . $hash . '.mp3');
+        $head->assertStatus(302);
+        $this->assertSame($mp3Url, $head->headers->get('Location'));
+
+        // Public catalogue includes stream_url for external track, while Iran mirror file list omits t/{hash}.mp3.
+        $cat = MusicLibrary::catalogue(MusicLibrary::settings()['rev'])['tracks'];
+        $this->assertSame($mp3Url, $cat[0]['stream_url']);
+        $this->assertArrayNotHasKey($streamTrack['file'], MusicLibrary::files(), 'external-only audio is excluded from Iran mirror sync');
+
+        // 3. Add unprobed stream link (probe=false, for geo-blocked CDN URLs): size=0, redirects cleanly.
+        $unprobed = $this->admin('POST', 'track/stream', [
+            'url' => 'https://cdn.example/geo/direct.mp3',
+            'title' => 'پخش مستقیم',
+            'artist' => 'هنرمند',
+            'probe' => false,
+            'show' => true,
+        ])->assertOk()->json('data');
+        $this->assertSame(0, $unprobed['size']);
+        $this->assertSame('https://cdn.example/geo/direct.mp3', $unprobed['stream_url']);
+        $uHash = MusicTrack::find($unprobed['id'])->hash;
+        $this->get('/music/t/' . $uHash . '.mp3')->assertStatus(302)->assertHeader('Location', 'https://cdn.example/geo/direct.mp3');
+
+        // 4. Editing stream_url updates the redirect target, and dropping removes it from stream registry.
+        $this->admin('POST', 'track/save', [
+            'id' => $streamTrack['id'],
+            'title' => 'شب بارانی (ویرایش)',
+            'artist' => 'همایون',
+            'stream_url' => $altUrl,
+        ])->assertOk();
+        $this->get('/music/t/' . $hash . '.mp3')->assertStatus(302)->assertHeader('Location', $altUrl);
+
+        $this->admin('POST', 'track/drop', ['ids' => [$streamTrack['id']]])->assertOk();
+        $this->assertNull(MusicFiles::streamUrl($hash));
+        $this->get('/music/t/' . $hash . '.mp3')->assertStatus(404);
     }
 }

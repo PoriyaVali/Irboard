@@ -698,4 +698,44 @@ class AgentBrainTest extends TestCase
         $this->assertNotEmpty($hits, 'typo-tolerant fuzzy search found the song despite typo');
         $this->assertSame($s2, $hits[0]['url'], 'real audio song ranked above music video');
     }
+
+    public function testLinkOnlyBrainScoringAndExpandedOptions()
+    {
+        $musicScore = AgentBrain::scoreMusic([
+            'title' => 'باران',
+            'artist' => 'محسن چاوشی',
+            'bitrate' => 128,
+            'duration' => 180000,
+            'has_cover' => true,
+            'has_lyrics' => true,
+            'source_id' => 1,
+            'host' => 'music.example',
+            'link_only' => true,
+        ]);
+        $this->assertGreaterThanOrEqual(70, $musicScore['score']);
+        $this->assertStringContainsString('پخش آنلاین', implode(' ', $musicScore['reasons']));
+
+        $appScore = AgentBrain::scoreApp([
+            'name' => 'تلگرام',
+            'platform' => 'android',
+            'package' => 'org.telegram.messenger',
+            'version' => '11.4.0',
+            'signer' => 'abcdef0123456789',
+            'size' => 25 * 1048576,
+            'has_icon' => true,
+            'source_id' => 1,
+            'host' => 'apps.example',
+            'official_host' => false,
+            'link_only' => true,
+            'about' => 'پیام‌رسان سریع و امن برای ارتباط روزانه',
+        ]);
+        $this->assertGreaterThanOrEqual(70, $appScore['score']);
+        $this->assertStringContainsString('لینک مستقیم', implode(' ', $appScore['reasons']));
+
+        $musicOpts = Agent::options(Agent::MUSIC, ['link_only' => true, 'fetch_lyrics' => false, 'prefer_persian' => false, 'max_age_days' => 21]);
+        $this->assertSame([true, false, false, 21], [$musicOpts['link_only'], $musicOpts['fetch_lyrics'], $musicOpts['prefer_persian'], $musicOpts['max_age_days']]);
+
+        $appOpts = Agent::options(Agent::APPS, ['link_only' => true, 'prefer_arch' => 'arm64-v8a', 'max_age_days' => 90]);
+        $this->assertSame([true, 'arm64-v8a', 90], [$appOpts['link_only'], $appOpts['prefer_arch'], $appOpts['max_age_days']]);
+    }
 }

@@ -133,21 +133,28 @@ final class MusicLibrary
                     'color' => $section->color,
                     'tracks' => $inside[$section->id],
                 ])->values()->all();
+            $streams = MusicFiles::allStreams();
             return [
                 'sections' => $sections,
-                'tracks' => $songs->map(fn ($song) => [
-                    'id' => (int)$song->id,
-                    'title' => $song->title,
-                    'artist' => $song->artist,
-                    'album' => $song->album,
-                    'file' => MusicFiles::songName($song->hash, $song->format),
-                    'size' => $song->size,
-                    'duration' => $song->duration,
-                    'cover' => $song->cover,
-                    'color' => $song->color,
-                    'lyrics' => (bool)$song->sung,
-                    'added' => (int)$song->created_at,
-                ])->all(),
+                'tracks' => $songs->map(function ($song) use ($streams) {
+                    $row = [
+                        'id' => (int)$song->id,
+                        'title' => $song->title,
+                        'artist' => $song->artist,
+                        'album' => $song->album,
+                        'file' => MusicFiles::songName($song->hash, $song->format),
+                        'size' => $song->size,
+                        'duration' => $song->duration,
+                        'cover' => $song->cover,
+                        'color' => $song->color,
+                        'lyrics' => (bool)$song->sung,
+                        'added' => (int)$song->created_at,
+                    ];
+                    if (isset($streams[$song->hash])) {
+                        $row['stream_url'] = $streams[$song->hash];
+                    }
+                    return $row;
+                })->all(),
             ];
         });
     }
@@ -169,12 +176,16 @@ final class MusicLibrary
         return MusicTrack::where('id', $id)->where('show', 1)->value('lyrics');
     }
 
-    /** Every file an app may ask for, with its size, for the copy kept in Iran. */
+    /** Every local file an app may ask for, with its size, for the copy kept in Iran. */
     public static function files(): array
     {
         $files = [];
+        $streams = MusicFiles::allStreams();
         foreach (MusicTrack::where('show', 1)->orderByDesc('id')->get(['hash', 'format', 'size']) as $song) {
-            $files[MusicFiles::songName($song->hash, $song->format)] = $song->size;
+            $name = MusicFiles::songName($song->hash, $song->format);
+            // Online-only streaming tracks have no local MP3/M4A file to mirror.
+            if (isset($streams[$song->hash]) && !is_file(MusicFiles::root() . '/' . $name)) continue;
+            $files[$name] = $song->size;
         }
         $pictures = MusicTrack::where('show', 1)->whereNotNull('cover')->distinct()->pluck('cover')
             ->merge(MusicSection::where('show', 1)->whereNotNull('image')->pluck('image'))->unique();
@@ -307,6 +318,227 @@ final class MusicLibrary
         return $track;
     }
 
+    /**
+     * Probes an external MP3/M4A URL or a song webpage without saving audio to
+     * our server; returns detected direct stream URL and metadata for admin preview.
+     */
+    public static function probeStream(string $rawUrl): array
+    {
+        $url = trim($rawUrl);
+        if ($url === '') abort(422, 'نشانی پخش آنلاین آهنگ را وارد کنید');
+        if (!preg_match('#^https?://#i', $url)) $url = 'https://' . ltrim($url, '/');
+        try {
+            $url = \App\Services\Agent\WebReader::validatePublicSyntax($url);
+            $about = \App\Services\Agent\WebReader::about($url, false);
+        } catch (\App\Services\Agent\WebTrouble $e) {
+            abort(422, $e->getMessage());
+        }
+
+        $pageMeta = ['title' => null, 'artist' => null, 'album' => null, 'lyrics' => null, 'cover_url' => null, 'from' => null];
+        $audioUrl = $about['url'] ?: $url;
+        if (\App\Services\Agent\WebPage::isText($about['type'])) {
+            try {
+                $page = \App\Services\Agent\WebReader::page($audioUrl, false);
+                $songs = \App\Services\Agent\SongFinder::onPage($page, 0, true, false);
+                if (!$songs) abort(422, 'در این صفحه فایل صوتی مستقیمی پیدا نشد');
+                $audioUrl = $songs[0]['files'][0];
+                $music = $page->structuredMusic();
+                $credits = $page->musicCredits();
+                $parsed = \App\Services\Agent\SongNames::fromTitle((string)($page->title() ?? ''), array_filter([$music['artist'], $credits['artist']]));
+                $pageMeta['title'] = $parsed['title'] ?? $credits['title'] ?? $music['title'] ?? $page->title();
+                $pageMeta['artist'] = $parsed['artist'] ?? $credits['artist'] ?? $music['artist'];
+                $pageMeta['album'] = $credits['album'] ?? $music['album'];
+                $pageMeta['lyrics'] = $page->lyrics();
+                $pageMeta['cover_url'] = $page->picture();
+                $pageMeta['from'] = $page->url;
+            } catch (\App\Services\Agent\WebTrouble $e) {
+                abort(422, $e->getMessage());
+            }
+        }
+
+        try {
+            $inspected = \App\Services\Agent\WebReader::inspectAudio($audioUrl, MusicUploads::MAX_BYTES, false, $pageMeta['from']);
+        } catch (\App\Services\Agent\WebTrouble $e) {
+            abort(422, $e->getMessage());
+        }
+        $tags = $inspected['tags'];
+        $named = AudioTags::fromName($inspected['name']);
+        $title = $tags['title'] ?? $pageMeta['title'] ?? $named['title'] ?? '';
+        $artist = $tags['artist'] ?? $pageMeta['artist'] ?? $named['artist'] ?? '';
+        $album = $tags['album'] ?? $pageMeta['album'] ?? '';
+        $lyrics = $tags['lyrics'] ?? $pageMeta['lyrics'] ?? '';
+        $coverData = null;
+        if ($tags['picture'] !== null) {
+            $info = @getimagesizefromstring($tags['picture']);
+            $mime = $info['mime'] ?? 'image/jpeg';
+            $coverData = 'data:' . $mime . ';base64,' . base64_encode($tags['picture']);
+        }
+
+        return [
+            'url' => $inspected['url'],
+            'hash' => $inspected['hash'],
+            'format' => $tags['format'],
+            'size' => $inspected['size'],
+            'duration' => (int)$tags['duration'],
+            'bitrate' => (int)$tags['bitrate'],
+            'title' => (string)$title,
+            'artist' => (string)$artist,
+            'album' => (string)$album,
+            'lyrics' => (string)$lyrics,
+            'cover_url' => $pageMeta['cover_url'],
+            'cover_preview' => $coverData,
+            'https_ok' => stripos($inspected['url'], 'https://') === 0,
+        ];
+    }
+
+    /**
+     * Adds a track that streams online from an external URL without storing the
+     * audio file on our server disk. Compatible with existing DrMobile clients
+     * via the `/music/t/<hash>.<format>` 302 redirect route.
+     */
+    public static function addStream(array $input, ?array $preInspected = null): MusicTrack
+    {
+        $rawUrl = trim((string)($input['url'] ?? ''));
+        if ($rawUrl === '') abort(422, 'نشانی پخش آنلاین آهنگ را وارد کنید');
+        if (!preg_match('#^https?://#i', $rawUrl)) $rawUrl = 'https://' . ltrim($rawUrl, '/');
+        try {
+            $url = \App\Services\Agent\WebReader::validatePublicSyntax($rawUrl);
+        } catch (\App\Services\Agent\WebTrouble $e) {
+            abort(422, $e->getMessage());
+        }
+
+        $probe = array_key_exists('probe', $input) ? filter_var($input['probe'], FILTER_VALIDATE_BOOLEAN) : true;
+        $inspected = $preInspected;
+        $pageCoverUrl = trim((string)($input['cover_url'] ?? ''));
+        $pageLyrics = null;
+        $pageTitle = null;
+        $pageArtist = null;
+        $pageAlbum = null;
+
+        if ($inspected === null && $probe) {
+            try {
+                $about = \App\Services\Agent\WebReader::about($url, false);
+                $audioUrl = $about['url'] ?: $url;
+                $from = null;
+                if (\App\Services\Agent\WebPage::isText($about['type'])) {
+                    $page = \App\Services\Agent\WebReader::page($audioUrl, false);
+                    $songs = \App\Services\Agent\SongFinder::onPage($page, 0, true, false);
+                    if (!$songs) abort(422, 'در این صفحه فایل صوتی مستقیمی پیدا نشد');
+                    $audioUrl = $songs[0]['files'][0];
+                    $from = $page->url;
+                    $music = $page->structuredMusic();
+                    $credits = $page->musicCredits();
+                    $parsed = \App\Services\Agent\SongNames::fromTitle((string)($page->title() ?? ''), array_filter([$music['artist'], $credits['artist']]));
+                    $pageTitle = $parsed['title'] ?? $credits['title'] ?? $music['title'] ?? $page->title();
+                    $pageArtist = $parsed['artist'] ?? $credits['artist'] ?? $music['artist'];
+                    $pageAlbum = $credits['album'] ?? $music['album'];
+                    $pageLyrics = $page->lyrics();
+                    if ($pageCoverUrl === '' && $page->picture() !== null) $pageCoverUrl = (string)$page->picture();
+                }
+                $inspected = \App\Services\Agent\WebReader::inspectAudio($audioUrl, MusicUploads::MAX_BYTES, false, $from);
+            } catch (\App\Services\Agent\WebTrouble $e) {
+                abort(422, $e->getMessage());
+            }
+        }
+
+        if ($inspected !== null) {
+            $finalUrl = (string)$inspected['url'];
+            $hash = (string)$inspected['hash'];
+            $size = (int)$inspected['size'];
+            $tags = (array)$inspected['tags'];
+            $format = in_array($tags['format'] ?? '', [AudioTags::MP3, AudioTags::M4A], true) ? $tags['format'] : AudioTags::MP3;
+            $duration = (int)($tags['duration'] ?? 0);
+            $bitrate = (int)($tags['bitrate'] ?? 0);
+            $named = AudioTags::fromName((string)($inspected['name'] ?? basename((string)parse_url($finalUrl, PHP_URL_PATH))));
+            $embeddedPic = $tags['picture'] ?? null;
+        } else {
+            $finalUrl = $url;
+            $hash = hash('sha256', 'stream:' . $finalUrl);
+            $pathExt = strtolower(pathinfo((string)parse_url($finalUrl, PHP_URL_PATH), PATHINFO_EXTENSION));
+            $reqFmt = strtolower(trim((string)($input['format'] ?? '')));
+            $format = in_array($reqFmt, [AudioTags::MP3, AudioTags::M4A], true)
+                ? $reqFmt
+                : ($pathExt === AudioTags::M4A ? AudioTags::M4A : AudioTags::MP3);
+            // size=0 tells DrMobile Android ExoPlayer not to fail on Content-Length mismatch.
+            $size = 0;
+            $duration = is_numeric($input['duration'] ?? null) ? max(0, (int)$input['duration']) : 0;
+            $bitrate = is_numeric($input['bitrate'] ?? null) ? min(1000, max(0, (int)$input['bitrate'])) : 0;
+            $named = AudioTags::fromName(rawurldecode(basename((string)parse_url($finalUrl, PHP_URL_PATH))));
+            $tags = ['title' => null, 'artist' => null, 'album' => null, 'lyrics' => null, 'picture' => null];
+            $embeddedPic = null;
+        }
+
+        $sectionIds = is_array($input['sections'] ?? null) ? $input['sections'] : [];
+        $show = array_key_exists('show', $input) ? filter_var($input['show'], FILTER_VALIDATE_BOOLEAN) : true;
+
+        $existing = MusicTrack::where('hash', $hash)->first();
+        if ($existing) {
+            if (!is_file(MusicFiles::root() . '/' . MusicFiles::songName($existing->hash, $existing->format))) {
+                MusicFiles::keepStream($existing->hash, $finalUrl);
+            }
+            if ($sectionIds) {
+                $now = DB::table('v2_music_section_track')->where('track_id', $existing->id)->pluck('section_id')->all();
+                self::putInSections($existing->id, array_merge($now, $sectionIds));
+                self::changed();
+            }
+            return $existing;
+        }
+
+        $givenTitle = trim((string)($input['title'] ?? ''));
+        $givenArtist = trim((string)($input['artist'] ?? ''));
+        $givenAlbum = trim((string)($input['album'] ?? ''));
+        $givenLyrics = trim(str_replace("\r\n", "\n", (string)($input['lyrics'] ?? '')));
+
+        $title = $givenTitle !== '' ? $givenTitle : ($tags['title'] ?? $pageTitle ?? $named['title'] ?? '');
+        if ($title === '' && !$probe) abort(422, 'نام آهنگ را وارد کنید');
+        $artist = $givenArtist !== '' ? $givenArtist : ($tags['artist'] ?? $pageArtist ?? $named['artist']);
+        $album = $givenAlbum !== '' ? $givenAlbum : ($tags['album'] ?? $pageAlbum);
+        $lyrics = $givenLyrics !== '' ? $givenLyrics : ($tags['lyrics'] ?? $pageLyrics);
+
+        $picture = null;
+        $coverBytes = isset($input['picture_bytes']) && is_string($input['picture_bytes'])
+            ? $input['picture_bytes']
+            : MusicFiles::decode($input['cover'] ?? null);
+        if ($coverBytes !== null) {
+            $picture = MusicFiles::keepPicture($coverBytes, false);
+        } elseif ($pageCoverUrl !== '' && preg_match('#^https?://#i', $pageCoverUrl)) {
+            $tmpPic = rtrim(sys_get_temp_dir(), '/') . '/irboard-cov-' . bin2hex(random_bytes(6));
+            try {
+                \App\Services\Agent\WebReader::file($pageCoverUrl, $tmpPic, 8 * 1048576, false, null, 25);
+                $picture = MusicFiles::keepPicture((string)@file_get_contents($tmpPic), false);
+            } catch (\App\Services\Agent\WebTrouble $e) {
+                // Optional cover; song still saves cleanly.
+            } finally {
+                \App\Services\Agent\WebReader::forget($tmpPic);
+            }
+        }
+        if ($picture === null && empty($input['drop_picture']) && $embeddedPic !== null) {
+            $picture = MusicFiles::keepPicture($embeddedPic, false);
+        }
+
+        MusicFiles::keepStream($hash, $finalUrl);
+        $track = new MusicTrack([
+            'title' => mb_substr($title !== '' ? $title : 'آهنگ بی‌نام', 0, 160),
+            'artist' => $artist !== null && trim((string)$artist) !== '' ? mb_substr(trim((string)$artist), 0, 160) : null,
+            'album' => $album !== null && trim((string)$album) !== '' ? mb_substr(trim((string)$album), 0, 160) : null,
+            'hash' => $hash,
+            'format' => $format,
+            'size' => $size,
+            'duration' => $duration,
+            'bitrate' => $bitrate,
+            'cover' => $picture['name'] ?? null,
+            'color' => $picture['color'] ?? null,
+            'lyrics' => $lyrics !== null && trim((string)$lyrics) !== '' ? mb_substr(trim((string)$lyrics), 0, 60000) : null,
+            'show' => $show,
+        ]);
+        DB::transaction(function () use ($track, $sectionIds) {
+            $track->save();
+            self::putInSections($track->id, $sectionIds);
+        });
+        self::changed();
+        return $track;
+    }
+
     public static function saveTrack(array $input): MusicTrack
     {
         $track = MusicTrack::find((int)($input['id'] ?? 0));
@@ -321,6 +553,19 @@ final class MusicLibrary
         }
         if (array_key_exists('lyrics', $input)) $track->lyrics = mb_substr(trim(str_replace("\r\n", "\n", (string)$input['lyrics'])), 0, 60000) ?: null;
         if (array_key_exists('show', $input)) $track->show = filter_var($input['show'], FILTER_VALIDATE_BOOLEAN);
+        if (array_key_exists('stream_url', $input)) {
+            $streamUrl = trim((string)$input['stream_url']);
+            if ($streamUrl !== '') {
+                try {
+                    $streamUrl = \App\Services\Agent\WebReader::validatePublicSyntax($streamUrl);
+                } catch (\App\Services\Agent\WebTrouble $e) {
+                    abort(422, $e->getMessage());
+                }
+                MusicFiles::keepStream($track->hash, $streamUrl);
+            } elseif (MusicFiles::streamUrl($track->hash) !== null && is_file(MusicFiles::root() . '/' . MusicFiles::songName($track->hash, $track->format))) {
+                MusicFiles::dropStream($track->hash);
+            }
+        }
         $old = $track->cover;
         self::picture($track, 'cover', $input['cover'] ?? null, filter_var($input['remove_cover'] ?? false, FILTER_VALIDATE_BOOLEAN));
         DB::transaction(function () use ($track, $input) {
@@ -422,12 +667,15 @@ final class MusicLibrary
 
     public static function trackForAdmin(MusicTrack $track, ?array $sections = null): array
     {
+        $streamUrl = MusicFiles::streamUrl($track->hash);
         return [
             'id' => (int)$track->id,
             'title' => $track->title,
             'artist' => $track->artist,
             'album' => $track->album,
             'file' => MusicFiles::songName($track->hash, $track->format),
+            'stream_url' => $streamUrl,
+            'external' => $streamUrl !== null,
             'size' => $track->size,
             'duration' => $track->duration,
             'bitrate' => $track->bitrate,

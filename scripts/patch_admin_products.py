@@ -313,7 +313,10 @@ function listApps(){
    (cat.apps||[]).forEach(function(app){
     var c=document.createElement("div");c.className="dpr-card";
     var hd=document.createElement("div");hd.className="dpr-head";var t=document.createElement("b");t.textContent=app.name||app.id;hd.appendChild(t);
-    var v=document.createElement("span");v.style.fontSize="12px";v.textContent=[app.version?"v"+app.version:"",app.size||""].filter(Boolean).join(" · ");hd.appendChild(v);c.appendChild(hd);
+    var meta=document.createElement("span");meta.style.fontSize="12px";
+    var isExt=app.external===true||(app.downloadUrl&&app.downloadUrl.indexOf("/app-files/")<0);
+    if(isExt&&app.downloadUrl){var ch=document.createElement("span");ch.className="dpr-chip";ch.textContent="🌐 لینک مستقیم";meta.appendChild(ch)}
+    var v=document.createElement("span");v.textContent=[app.version?"v"+app.version:"",app.size||""].filter(Boolean).join(" · ");meta.appendChild(v);hd.appendChild(meta);c.appendChild(hd);
     if(app.description){var d=document.createElement("div");d.style.cssText="font-size:12px;color:#666";d.textContent=app.description;c.appendChild(d)}
     var u=document.createElement("div");u.className="dpr-mono";u.textContent=app.downloadUrl||"";c.appendChild(u);
     var e=document.createElement("button");e.className="dpr-btn";e.type="button";e.textContent="ویرایش";e.onclick=function(){editApp(app,cat)};
@@ -326,16 +329,48 @@ function listApps(){
 function editApp(app,cat){
  var m=modal(app?"ویرایش برنامه":"برنامهٔ جدید"),b=m.b;
  var f=document.createElement("div");
- f.innerHTML='<div class="dpr-grid"><div><label>سیستم‌عامل</label><select id="apC"></select></div><div><label>نام</label><input id="apN"></div><div><label>نسخه</label><input id="apV" style="direction:ltr"></div><div><label>حجم (مثلاً 38 MB)</label><input id="apS" style="direction:ltr"></div><div><label>آیکون (https)</label><input id="apI" style="direction:ltr"></div><div><label>ترتیب</label><input id="apO" type="number" style="direction:ltr"></div></div><label>لینک دانلود</label><input id="apU" style="direction:ltr"><label>توضیح</label><input id="apD">';
+ f.innerHTML='<div class="dpr-grid"><div><label>سیستم‌عامل</label><select id="apC"></select></div><div><label>نام</label><input id="apN"></div><div><label>نسخه (بعد از آپلود خودکار به‌روز می‌شود)</label><input id="apV" style="direction:ltr"></div><div><label>حجم (مثلاً 38 MB)</label><input id="apS" style="direction:ltr"></div><div><label>آیکون (https)</label><input id="apI" style="direction:ltr"></div><div><label>ترتیب</label><input id="apO" type="number" style="direction:ltr"></div></div><label>لینک دانلود (فایل روی سرور یا لینک مستقیم خارجی)</label><input id="apU" style="direction:ltr" placeholder="https://..."><div style="margin:6px 0 8px;display:flex;flex-wrap:wrap;gap:6px;align-items:center"><input type="file" id="apF" accept=".apk,.exe,.msi" style="display:none"><button type="button" class="dpr-btn l" id="apUp">⬆️ آپلود فایل نصبی (APK/EXE/MSI)</button><button type="button" class="dpr-btn l" id="apPr">🌐 بررسی لینک مستقیم (بدون آپلود)</button><span id="apSt" style="font-size:12px;color:#555"></span></div><label>توضیح</label><input id="apD">';
  b.appendChild(f);
- var C=f.querySelector("#apC");Object.keys(PLATFORM).forEach(function(k){var o=document.createElement("option");o.value=k;o.textContent=PLATFORM[k];C.appendChild(o)});
+ var C=f.querySelector("#apC"),N=f.querySelector("#apN"),V=f.querySelector("#apV"),S=f.querySelector("#apS"),I=f.querySelector("#apI"),O=f.querySelector("#apO"),U=f.querySelector("#apU"),D=f.querySelector("#apD"),F=f.querySelector("#apF"),Up=f.querySelector("#apUp"),Pr=f.querySelector("#apPr"),St=f.querySelector("#apSt");
+ Object.keys(PLATFORM).forEach(function(k){var o=document.createElement("option");o.value=k;o.textContent=PLATFORM[k];C.appendChild(o)});
  if(cat&&!PLATFORM[cat.id]){var o=document.createElement("option");o.value=cat.id;o.textContent=cat.title||cat.id;C.appendChild(o)}
  C.value=cat?cat.id:"android";
- f.querySelector("#apN").value=app&&app.name||"";f.querySelector("#apV").value=app&&app.version||"";f.querySelector("#apS").value=app&&app.size||"";
- f.querySelector("#apI").value=app&&app.icon||"";f.querySelector("#apO").value=app&&app.order||"";f.querySelector("#apU").value=app&&app.downloadUrl||"";f.querySelector("#apD").value=app&&app.description||"";
+ N.value=app&&app.name||"";V.value=app&&app.version||"";S.value=app&&app.size||"";
+ I.value=app&&app.icon||"";O.value=app&&app.order||"";U.value=app&&app.downloadUrl||"";D.value=app&&app.description||"";
+ Up.onclick=function(){F.click()};
+ F.onchange=function(){
+  if(!F.files||!F.files[0])return;
+  var fd=new FormData();fd.append("file",F.files[0]);if(app&&app.id)fd.append("app_id",app.id);
+  Up.disabled=true;St.textContent="در حال بارگذاری و خواندن نسخه…";
+  fetch(sapi()+"upload-app",{method:"POST",headers:{"Authorization":tok()},body:fd}).then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j&&j.message||"خطا در بارگذاری");return j.data})}).then(function(got){
+   Up.disabled=false;F.value="";
+   if(got.platform&&PLATFORM[got.platform])C.value=got.platform;
+   if(got.name&&!N.value.trim())N.value=got.name;
+   if(got.version)V.value=got.version;
+   if(got.size)S.value=got.size;
+   if(got.downloadUrl)U.value=got.downloadUrl;
+   if(got.icon&&!I.value.trim())I.value=got.icon;
+   St.textContent="✓ آپلود شد"+(got.version?" · نسخهٔ جدید: "+got.version:"")+(got.size?" ("+got.size+")":"");
+  }).catch(function(err){Up.disabled=false;F.value="";St.textContent="";note(b,err.message,false)});
+ };
+ Pr.onclick=function(){
+  if(!U.value.trim()){note(b,"اول نشانی لینک مستقیم یا صفحهٔ برنامه را وارد کنید",false);return}
+  Pr.disabled=true;St.textContent="در حال بررسی لینک مستقیم…";
+  spost("probe-url",{url:U.value,category:C.value}).then(function(res){
+   var got=res.data||{};Pr.disabled=false;
+   if(got.platform&&PLATFORM[got.platform])C.value=got.platform;
+   if(got.name&&!N.value.trim())N.value=got.name;
+   if(got.version)V.value=got.version;
+   if(got.size)S.value=got.size;
+   if(got.downloadUrl)U.value=got.downloadUrl;
+   if(got.icon&&!I.value.trim())I.value=got.icon;
+   if(got.description&&!D.value.trim())D.value=got.description;
+   St.textContent="✓ لینک مستقیم معتبر"+(got.version?" · نسخه: "+got.version:"")+(got.size?" ("+got.size+")":"")+(got.https_ok===false?" · ⚠️ لینک http است":"");
+  }).catch(function(err){Pr.disabled=false;St.textContent="";note(b,err.message,false)});
+ };
  var sv=document.createElement("button");sv.className="dpr-btn g";sv.type="button";sv.textContent="ذخیره";sv.style.marginTop="12px";
  sv.onclick=function(){
-  var data={category:C.value,category_title:C.options[C.selectedIndex].textContent,name:f.querySelector("#apN").value,version:f.querySelector("#apV").value,size:f.querySelector("#apS").value,icon:f.querySelector("#apI").value,order:f.querySelector("#apO").value||null,downloadUrl:f.querySelector("#apU").value,description:f.querySelector("#apD").value};
+  var data={category:C.value,category_title:C.options[C.selectedIndex].textContent,name:N.value,version:V.value,size:S.value,icon:I.value,order:O.value||null,downloadUrl:U.value,description:D.value};
   if(app&&app.id)data.id=app.id;sv.disabled=true;
   spost("save-app",data).then(function(){m.o.remove();listApps()}).catch(function(err){sv.disabled=false;note(b,err.message,false)});
  };

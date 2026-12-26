@@ -613,5 +613,80 @@ class MusicAgentTest extends TestCase
         $this->assertNotNull($foundItem, 'cross-script search fallback found the English track page');
         $this->assertSame('waiting', $foundItem->state);
     }
+
+    public function testManualOverrideLinkOnlyStreamingSitemapAndNewOptionsWork()
+    {
+        // 1. Quota overflow -> second song becomes state='old' ("از قبل در سایت بود یا از سقف روزانه بیشتر بود").
+        $p1 = $this->songPage('/q/one/', 'سارا – اول', 'q1', $this->song('اول', 'سارا', 60, 'q1'));
+        $p2 = $this->songPage('/q/two/', 'سارا – دوم', 'q2', $this->song('دوم', 'سارا', 60, 'q2'));
+        $list = $this->serve('/q-list/', $this->html('آهنگ‌ها', "<article><h2><a href=\"$p1\">سارا – اول</a></h2></article><article><h2><a href=\"$p2\">سارا – دوم</a></h2></article>"));
+        $this->source(['address' => $list, 'per_day' => 1, 'auto' => false]);
+        Agent::work(60);
+
+        $skipped = DB::table('v2_agent_item')->where('url', $p2)->first();
+        $this->assertNotNull($skipped);
+        $this->assertSame(Agent::OLD, $skipped->state);
+
+        // Admin filters 'old' items with search query 'q' and manually adds + publishes immediately bypassing per_day!
+        $found = Agent::items(Agent::MUSIC, ['state' => 'old', 'q' => 'دوم']);
+        $this->assertSame(1, $found['total']);
+        $this->assertSame($skipped->id, $found['items'][0]['id']);
+
+        $this->assertSame(1, Agent::again([$skipped->id], true));
+        Agent::work(60);
+        $this->assertSame(Agent::ADDED, DB::table('v2_agent_item')->where('id', $skipped->id)->value('state'));
+        $this->assertContains('دوم', $this->heard(), 'manual override with publish=true bypassed per_day and published immediately');
+
+        // 2. XML Sitemap + max_age_days + link_only (zero local audio) + fetch_lyrics=false + prefer_persian=false.
+        $freshMp3Bytes = $this->song('English Title', 'English Artist', 60, 'sm-fresh');
+        $freshMp3Url = $this->serveFile('/sm/fresh-128.mp3', $freshMp3Bytes, 'audio/mpeg');
+        $freshPage = $this->serve('/sm/fresh-song/', $this->html(
+            'خواننده فارسی – عنوان فارسی',
+            '<article><h1>خواننده فارسی – عنوان فارسی</h1>'
+            . "<a href=\"$freshMp3Url\">دانلود 128</a>"
+            . '<h2>متن آهنگ</h2><p>سطر اول شعر زیبا<br>سطر دوم شعر زیبا<br>سطر سوم شعر زیبا<br>سطر چهارم شعر زیبا</p></article>'
+        ));
+        $stalePage = $this->songPage('/sm/stale-song/', 'قدیمی – آهنگ قدیمی', 'sm-stale', $this->song('آهنگ قدیمی', 'قدیمی', 60, 'sm-stale'));
+        $recentDate = gmdate('Y-m-d\TH:i:s\Z', time() - 86400);
+        $sitemapUrl = $this->serve('/music-sitemap.xml', [
+            'type' => 'application/xml',
+            'body' => '<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+                . "<url><loc>$freshPage</loc><lastmod>$recentDate</lastmod></url>"
+                . "<url><loc>$stalePage</loc><lastmod>2020-01-01T00:00:00Z</lastmod></url>"
+                . '</urlset>',
+        ]);
+        $audioBefore = glob($this->dir . '/public/t/*') ?: [];
+        $this->source([
+            'address' => $sitemapUrl,
+            'auto' => true,
+            'options' => ['link_only' => true, 'fetch_lyrics' => false, 'prefer_persian' => false, 'max_age_days' => 14],
+        ]);
+        Agent::work(60);
+
+        $this->assertNull(DB::table('v2_agent_item')->where('url', $stalePage)->first(), 'max_age_days skipped stale sitemap URL');
+        $freshTrack = MusicTrack::where('hash', hash('sha256', $freshMp3Bytes))->first();
+        $this->assertNotNull($freshTrack, 'fresh sitemap song imported in link_only mode with exact SHA-256');
+        $this->assertSame($audioBefore, glob($this->dir . '/public/t/*') ?: [], 'link_only wrote zero local audio files');
+        $this->assertSame($freshMp3Url, MusicFiles::streamUrl($freshTrack->hash));
+        $this->assertNull($freshTrack->lyrics, 'fetch_lyrics=false skipped page lyrics extraction');
+        $this->assertSame('English Title', $freshTrack->title, 'prefer_persian=false preserved English ID3 title');
+        $this->assertSame('English Artist', $freshTrack->artist, 'prefer_persian=false preserved English ID3 artist');
+        $this->get('/music/t/' . $freshTrack->hash . '.mp3')->assertStatus(302)->assertHeader('Location', $freshMp3Url);
+
+        // 3. WordPress wp-playlist-script page discovery in link_only mode.
+        $wpBytes = $this->song('نغمه', 'سهراب', 60, 'wp-pl');
+        $wpMp3 = $this->serveFile('/wp/naghmeh.mp3', $wpBytes, 'audio/mpeg');
+        $wpPage = $this->serve('/wp-playlist/', $this->html(
+            'پلی‌لیست وردپرس',
+            '<script type="application/json" class="wp-playlist-script">'
+            . json_encode(['tracks' => [['src' => $wpMp3, 'title' => 'نغمه', 'meta' => ['artist' => 'سهراب']]]], JSON_UNESCAPED_UNICODE)
+            . '</script>'
+        ));
+        $this->source(['address' => $wpPage, 'auto' => true, 'options' => ['link_only' => true]]);
+        Agent::work(60);
+        $wpTrack = MusicTrack::where('hash', hash('sha256', $wpBytes))->first();
+        $this->assertNotNull($wpTrack, 'wp-playlist-script track discovered and imported');
+        $this->assertSame($wpMp3, MusicFiles::streamUrl($wpTrack->hash));
+    }
 }
 

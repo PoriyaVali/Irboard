@@ -688,6 +688,106 @@ class AppAgentTest extends TestCase
         $compactCheck = $this->appTest($compact);
         $this->assertSame([2, 'links', ['ساعت همراه', 'Test Messenger']], [$compactCheck['found'], $compactCheck['how'], $compactCheck['names']]);
     }
+
+    public function testManualOverrideLinkOnlyDirectAppsPreferArchSitemapAndVersionUpdatesWork()
+    {
+        // 1. Over-quota app becomes state='old', admin overrides manually with publish=true bypassing per_day.
+        $apk12 = $this->offer('/ov/clock-1.2.0.apk', 'clock-1.2.0.apk');
+        $exe58 = $this->offer('/ov/messenger-5.8.3.exe', 'messenger-5.8.3.exe');
+        $p1 = $this->serve('/ov/clock/', $this->appPage($apk12, null, '1.2.0'));
+        $p2 = $this->serve('/ov/msg/', $this->html('دانلود Test Messenger 5.8.3', "<article><h1>Test Messenger</h1><a href=\"$exe58\">دانلود ویندوز</a></article>"));
+        $ovList = $this->serve('/ov-list/', $this->html('برنامه‌ها', "<article><h2><a href=\"$p1\">ساعت همراه 1.2.0</a></h2></article><article><h2><a href=\"$p2\">Test Messenger 5.8.3</a></h2></article>"));
+        $this->source(['address' => $ovList, 'auto' => true, 'per_day' => 1]);
+        Agent::work(60);
+
+        $oldItem = DB::table('v2_agent_item')->where('url', $p2)->first();
+        $this->assertNotNull($oldItem);
+        $this->assertSame(Agent::OFFERED, $oldItem->state);
+        // Simulate aged-out / skipped state ('old') and verify admin manual override with publish=true brings & publishes it!
+        DB::table('v2_agent_item')->where('id', $oldItem->id)->update(['state' => Agent::OLD, 'note' => 'از قبل در سایت بود یا از سقف روزانه بیشتر بود']);
+        $this->assertSame(1, Agent::again([$oldItem->id], true));
+        Agent::work(60);
+        $this->assertContains(['windows', 'Test Messenger', '5.8.3'], $this->store(), 'manual override with publish=true bypassed per_day and published app');
+
+        // Clear catalog & source 1 before testing link_only auto-install on clock package.
+        StoreCatalog::save(['banners' => [], 'categories' => []]);
+        DB::table('v2_agent_item')->delete();
+        DB::table('v2_agent_source')->delete();
+
+        // 2. link_only=true + XML sitemap + max_age_days + automatic version update with ZERO installer files stored on server!
+        $beforeKept = $this->kept();
+        $u12 = $this->offer('/lo/clock-1.2.0-universal.apk', 'clock-1.2.0.apk');
+        $u13Uni = $this->offer('/lo/clock-1.3.0-universal.apk', 'clock-1.3.0-universal.apk');
+        $u13Arm = $this->offer('/lo/clock-1.3.0-arm64-v8a.apk', 'clock-1.3.0-arm64-v8a.apk');
+        $loPage = $this->serve('/lo/clock/', $this->appPage($u12, null, '1.2.0'));
+        $staleApp = $this->serve('/lo/old-app/', $this->appPage($u12, null, '1.0.0'));
+        $recentDate = gmdate('Y-m-d\TH:i:s\Z', time() - 3600);
+        $smUrl = $this->serve('/apps-sitemap.xml', [
+            'type' => 'application/xml',
+            'body' => '<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+                . "<url><loc>$loPage</loc><lastmod>$recentDate</lastmod></url>"
+                . "<url><loc>$staleApp</loc><lastmod>2021-01-01T00:00:00Z</lastmod></url>"
+                . '</urlset>',
+        ]);
+        $loSrc = $this->source([
+            'address' => $smUrl,
+            'auto' => true,
+            'options' => ['platforms' => ['android'], 'link_only' => true, 'max_age_days' => 30],
+        ]);
+        Agent::work(60);
+        $this->assertNull(DB::table('v2_agent_item')->where('url', $staleApp)->first(), 'max_age_days skipped stale app in sitemap');
+
+        // LittleSite serves http:// (not https://), so link_only holds for admin notice rather than auto-publishing plain http.
+        $loItem = DB::table('v2_agent_item')->where('source_id', $loSrc->id)->where('state', Agent::WAITS)->first();
+        $this->assertNotNull($loItem, 'link_only item fetched cleanly from XML sitemap');
+        $this->assertStringContainsString('https', (string)$loItem->note);
+        $this->assertTrue($this->shown($loItem->id)['app']['external']);
+        $this->assertSame($beforeKept, $this->kept(), 'link_only wrote zero installer files to StoreFiles');
+
+        Agent::accept([$loItem->id]);
+        $loEntry = collect(StoreCatalog::apps(StoreCatalog::load()))->first(fn ($pair) => ($pair[1]['external'] ?? false) === true);
+        $this->assertNotNull($loEntry, 'link_only app added to StoreCatalog with external=true');
+        $this->assertSame('1.2.0', $loEntry[1]['version']);
+        $this->assertSame($u12, $loEntry[1]['downloadUrl']);
+        $this->assertSame($beforeKept, $this->kept(), 'publishing link_only app still keeps zero installer files on server');
+
+        // Release v1.3.0 (Universal + arm64-v8a) on same page -> nextDay detects 1.3.0 and accept updates BOTH downloadUrl & version with 0 local files!
+        $this->serve('/lo/clock/', $this->html(
+            'دانلود ساعت همراه 1.3.0 برای اندروید',
+            "<article><h1>ساعت همراه</h1><a href=\"$u13Uni\">دانلود نسخه Universal 1.3.0</a> <a href=\"$u13Arm\">دانلود نسخه arm64-v8a 1.3.0</a></article>"
+        ));
+        $this->nextDay();
+        if (DB::table('v2_agent_item')->where('id', $loItem->id)->value('state') === Agent::WAITS) {
+            Agent::accept([$loItem->id]);
+        }
+        $updatedEntry = collect(StoreCatalog::apps(StoreCatalog::load()))->first(fn ($pair) => ($pair[1]['id'] ?? null) === $loEntry[1]['id']);
+        $this->assertSame('1.3.0', $updatedEntry[1]['version'], 'link_only updated version to 1.3.0 on new release');
+        $this->assertSame($u13Uni, $updatedEntry[1]['downloadUrl']);
+        $this->assertSame($u13Arm, $updatedEntry[1]['urls']['arm64-v8a'] ?? null, 'per-ABI remote URL verified via HEAD and saved');
+        $this->assertSame($beforeKept, $this->kept(), 'version update in link_only mode still keeps zero installer files on server');
+
+        // 3. prefer_arch=arm64-v8a picks arm64-v8a as primary APK + admin version override on accept().
+        StoreCatalog::save(['banners' => [], 'categories' => []]);
+        DB::table('v2_agent_item')->delete();
+        DB::table('v2_agent_source')->delete();
+        $archPage = $this->serve('/arch-clock/', $this->html(
+            'دانلود ساعت همراه 1.3.0',
+            "<article><h1>ساعت ویژه</h1><a href=\"$u13Uni\">دانلود نسخه Universal</a> <a href=\"$u13Arm\">دانلود نسخه arm64-v8a</a></article>"
+        ));
+        $archSrc = $this->source([
+            'address' => $archPage,
+            'auto' => false,
+            'options' => ['platforms' => ['android'], 'link_only' => true, 'prefer_arch' => 'arm64-v8a'],
+        ]);
+        Agent::work(60);
+        $archItem = DB::table('v2_agent_item')->where('source_id', $archSrc->id)->where('state', Agent::WAITS)->first();
+        $this->assertNotNull($archItem);
+        $this->assertSame($u13Arm, $this->shown($archItem->id)['app']['address'], 'prefer_arch=arm64-v8a picked arm64-v8a as primary URL');
+        Agent::accept([$archItem->id], ['name' => 'ساعت ویژه', 'version' => '1.3.5']);
+        $accepted = collect(StoreCatalog::apps(StoreCatalog::load()))->first(fn ($pair) => ($pair[1]['name'] ?? null) === 'ساعت ویژه');
+        $this->assertSame('1.3.5', $accepted[1]['version'], 'admin version override applied on accept');
+        $this->assertNotNull($loSrc);
+    }
 }
 
 

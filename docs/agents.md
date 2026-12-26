@@ -54,26 +54,37 @@ a linked Telegram account get one message an hour at most (setting `notify`).
 
 ## Songs
 
-The address may be a site, a page of new songs, an album, an RSS/Atom feed, a
-WordPress REST API site, an M3U/M3U8 or PLS playlist file (excluding HLS `.ts`
-streams), a Bandcamp album/track page (`data-tralbum`), an Internet Archive
-audio item (`archive.org/details/...`), or a folder of files. Of a list only
-the newest songs are taken at first; with the option `old` the older pages
-follow little by little (using `rel="next"`, pager links, `/page/N/`, or
-`?page=N`).
+The address may be a site, a page of new songs, an album, an RSS/Atom feed, an
+XML sitemap (`sitemap.xml` / `<urlset>` / `<sitemapindex>`), a WordPress REST
+API site, an M3U/M3U8 or PLS playlist file (excluding HLS `.ts` streams), an
+embedded WordPress `.wp-playlist-script` or APlayer/jPlayer JS playlist, a
+Bandcamp album/track page (`data-tralbum`), an Internet Archive audio item
+(`archive.org/details/...`), or a folder of files. Of a list only the newest
+songs are taken at first; with the option `old` the older pages follow little by
+little (using `rel="next"`, pager links, `/page/N/`, or `?page=N`).
 
 - Names come from the file's tags, Schema.org JSON-LD (`MusicRecording`),
-  artist links, and the title of its page — cleaned of adverts, site stamps,
-  Persian ZWNJ variants, Persian/Arabic digits, and foreign video/audio
-  suffixes (`Official Audio`, `Lyric Video`, `(2025)`). A song whose title or
-  singer cannot be told, or that is not what a wanted name asked for, waits
-  whatever the source is set to.
-- `quality` is 128 or 320 (also recognizing Persian digits `۳۲۰`/`۱۲۸` and
-  `hq`/`lq`). Sticky/header site players do not hide a homepage's song list,
-  indirect audio download buttons and 1-hop interstitials are probed when no
-  direct `.mp3`/`.m4a` link appears, and query tokens on CDN links are kept.
-  Samples, files under 45 seconds and pages that only look like files are left
-  out; length and format are read from the file.
+  OpenGraph audio (`og:audio`, `music:musician`), HTML5 Microdata, SPA hydration
+  (`__NEXT_DATA__`, `__NUXT_DATA__`, `window.__INITIAL_STATE__`), artist links,
+  and the title of its page — cleaned of adverts, site stamps, Persian ZWNJ
+  variants, Persian/Arabic digits, and foreign video/audio suffixes (`Official
+  Audio`, `Lyric Video`, `(2025)`). A song whose title or singer cannot be told,
+  or that is not what a wanted name asked for, waits whatever the source is set
+  to.
+- `quality` is `0` (auto-best), `128`, or `320` (also recognizing Persian digits
+  `۳۲۰`/`۱۲۸` and `hq`/`lq`). Sticky/header site players do not hide a homepage's
+  song list, indirect audio download buttons and 1-hop interstitials are probed
+  when no direct `.mp3`/`.m4a` link appears, and query tokens on CDN links are
+  kept. Samples, files under `min_duration` (default 45s) and pages that only
+  look like files are left out; length and format are read from the file.
+- **Online streaming without local storage (`options.link_only`).** When enabled
+  on a music source, audio bytes are transiently inspected (real SHA-256, exact
+  size, and ID3 tags via `WebReader::inspectAudio`) and deleted immediately so
+  zero audio files are stored on server disk; the external URL is registered in
+  `MusicFiles::streamsFile()` (`storage/app/music-streams.json`) and served to
+  all existing `drmobile` clients via zero-disk `302 Found` redirect at
+  `/music/t/{hash}.{format}` (auto-upgrading `http://` to `https://` when
+  supported).
 - A song the library has is recognised by its content, or by singer, title and
   length in any spelling. A remix is another song.
 - The section is chosen from the admin's own by what page, JSON-LD genres and
@@ -91,32 +102,46 @@ The address may be the page of one app, a single- or multi-category list of
 apps, a ranked/most-downloaded chart page (such as Farsroid's
 `most-downloaded-apps-of-month` with period tabs, headingless grids, or mixed
 root slugs, grouped via semantic `@cards` with multi-sample probing), an
-RSS/Atom feed, a project on GitHub (API with optional `GITHUB_TOKEN` and
-automatic HTML `/releases/latest` + `expanded_assets` fallback on 403 rate
-limit), GitLab, Codeberg, F-Droid, SourceForge, or the file itself. Official
-app landing pages linking out to those release hosts are followed too.
+RSS/Atom feed, an XML sitemap (`sitemap.xml` / `<urlset>` / `<sitemapindex>`), a
+project on GitHub (API with optional `GITHUB_TOKEN` and automatic HTML
+`/releases/latest` + `expanded_assets` fallback on 403 rate limit), GitLab,
+Codeberg, F-Droid, SourceForge, or the file itself. Official app landing pages
+linking out to those release hosts are followed too.
 
 - An installer is opened before anything else happens: package, version, name,
-  picture, processors and signer come from the APK, EXE or MSI. A web page
-  under the name of an installer, or a package for another platform, is left
-  out. At most 400 MB.
+  picture, processors and signer come from the APK, EXE or MSI, with normalized
+  fallback to filename, HTML5 Microdata (`itemprop="softwareVersion"`), SPA
+  hydration, and Persian/English info-table version labels (`WebPage::appVersion`,
+  `AppFinder::cleanVersion`). A web page under the name of an installer, or a
+  package for another platform, is left out. At most `max_mb` (default 400 MB).
+- **Direct external app links (`options.link_only`).** When enabled on an app
+  source, the installer is checked transiently (falling back to HEAD-only
+  metadata if disk space is tight) and never stored under `public/app-files/f/`.
+  The resolved external `downloadUrl` (and HEAD-verified per-ABI `urls`) is
+  stored in `StoreCatalog` with `external: true` and its updated version; plain
+  `http://` direct links hold in `waiting` with an HTTPS warning so mobile apps
+  never silently hide them.
 - Download gateways using chunked/single Base64 JSON boxes (e.g.
   `#secure-json [data-j]`, `data-b64`, inline `atob(...)`), WordPress AJAX
   download-box endpoints (`data-post-id` / `data-download-api`),
   `data-url`/`data-href`/`onclick`/GET forms, `<meta http-equiv="refresh">`,
-  HTTP `Refresh:` headers, Schema.org `SoftwareApplication` metadata, and
-  in-memory redirect cookies are followed. Cracked/modded/keygen builds
-  (Persian and English, while still allowing explicit `بدون مود` / `unmodded`
-  originals) as well as OBB/data packs and non-target OS buttons
-  (`iOS`/`macOS`/`Linux`) are skipped.
+  HTTP `Refresh:` headers, Schema.org `SoftwareApplication` / Microdata / SPA
+  hydration metadata, and in-memory redirect cookies are followed. Cracked/
+  modded/keygen builds (Persian and English, while still allowing explicit
+  `بدون مود` / `unmodded` originals) as well as OBB/data packs and non-target OS
+  buttons (`iOS`/`macOS`/`Linux`) are skipped.
 - One app means one item for Android and one for Windows; a list gives offers,
   and an accepted offer goes into the store as soon as it is fetched and in
   order.
-- **New versions.** An Android update signed with the same certificate
-  replaces the old version by itself. One signed by others waits with a
-  warning, whatever the source is set to. The signature of a Windows program
-  can only be verified on Windows, so those wait unless the source publishes
-  by itself; one without a signature says so. An older version is never taken.
+- **New versions.** Every publish (agent auto-update, admin accept with optional
+  `version` override, manual Store Admin upload via `POST /appstore/upload-app`,
+  or external URL update via `POST /appstore/save-app` / `probe-url`) guarantees
+  the new normalized version is written to `StoreCatalog`. An Android update
+  signed with the same certificate replaces the old version by itself. One signed
+  by others waits with a warning, whatever the source is set to. The signature of
+  a Windows program can only be verified on Windows, so those wait unless the
+  source publishes by itself; one without a signature says so. An older version
+  is never taken.
 - What an admin wrote about an app (name, description, order, category) stays
   when a new version comes. An app deleted from the store is not brought back.
   An entry made by hand under the same name is taken over only after an
@@ -189,34 +214,43 @@ schema migration):
 | Method | Path | |
 |---|---|---|
 | GET | `/fetch?kind=` | settings (`notify`, `ai`, `ai_learn`, `ai_min_score`), AI `brain` summary, sources with counts and `health`, waiting items, `last_run` |
-| GET | `/items?kind=&state=&source_id=&page=&size=` | `state`: `waiting`, `done`, `trouble`, `left` or `all` |
+| GET | `/items?kind=&state=&source_id=&q=&page=&size=` | `state`: `waiting`, `done`, `trouble`, `left`, `old`, or `all`; optional `q` text search over name, note, and URL |
 | POST | `/settings` | `notify`, `ai`, `ai_learn`, `ai_min_score` (`0..95`), `reset_brain` (`music`, `app`, or `all`) |
 | POST | `/source/save` | `id` to change; `kind`, `name`, `address`, `wanted`, `enabled`, `auto`, `every`, `per_day`, `options` |
 | POST | `/source/drop` | `id`; what it brought stays |
 | POST | `/source/run` | `id`: look now (and switch it on) |
 | POST | `/source/test` | `kind`, `address`, `options` → what this address would give (applying source filters) |
-| POST | `/item/accept` | `ids`; for songs `sections`, for one app `name` and `description` |
+| POST | `/item/accept` | `ids`; for songs `sections`, for one app `name`, `version`, and `description` |
 | POST | `/item/refuse` | `ids` |
-| POST | `/item/again` | `ids`: try once more, also what was refused or taken for a duplicate |
+| POST | `/item/again` | `ids` and optional `publish` (`bool`): manually bring skipped/over-quota (`old`), offered, failed, refused, or duplicate items bypassing daily `per_day` limits and automatic source filters (`publish: true` publishes immediately when clean) |
 
 `options` for songs: `sections`, `quality` (`0` = auto-best, `128`, `320`), `old`,
 `search`, `include`, `exclude` (comma-separated, Persian↔Latin cross-script),
 `min_duration` (`15..600`, default `45`s), `max_duration` (`0..7200`, `0` = unlimited),
-`min_bitrate` (`0..320`), `lang` (`any`, `fa`, `foreign`), `skip_remix`, `min_score` (`0..95`).
+`min_bitrate` (`0..320`), `lang` (`any`, `fa`, `foreign`), `skip_remix`, `min_score`
+(`0..95`), `link_only` (online streaming without local audio storage), `fetch_lyrics`
+(default `true`), `prefer_persian` (default `true`), `max_age_days` (`0..3650`, `0` = unlimited).
 
 `options` for apps: `platforms` (`android`, `windows`), `search`, `include`, `exclude`,
 `max_mb` (`5..1024`, default `400`), `require_signed`, `allow_beta`, `keep_builds`
-(default `true`), `min_score` (`0..95`).
+(default `true`), `prefer_arch` (`universal`, `arm64-v8a`, `armeabi-v7a`), `min_score`
+(`0..95`), `link_only` (direct external link without storing installer on server),
+`max_age_days` (`0..3650`, `0` = unlimited).
 
 In the web admin the agent for songs is a tab of the music page and the one
 for apps a tab of the store page; both are `agent()` in
 `scripts/admin_music.js` (patched into `public/assets/admin/umi.js` and `umi-fa.js`
-via `scripts/patch_admin_music.py`). A waiting song that is shown or deleted on the
-music page itself has its answer and feeds the AI learner, too.
+via `scripts/patch_admin_music.py`). The **کنار گذاشته** (`left`) tab supports
+search, multi-select checkboxes, and per-row/bulk **افزودن دستی** / **افزودن و
+انتشار** overrides for `old`, `duplicate`, and `rejected` items. A waiting song
+that is shown or deleted on the music page itself has its answer and feeds the
+AI learner, too.
 
 ## The copy in Iran
 
 `GET /api/v1/mirror/apps?rev=` works like the list of songs. When `drmobjay`
 adds `X-Mirror-Address` with its own https address it says that it hands these
 files out, and the store links to it from then on. If it is not heard of for
-three days, the links go back to the panel.
+three days, the links go back to the panel. External `link_only` apps and
+external-only music stream tracks are automatically excluded from local file
+sync.

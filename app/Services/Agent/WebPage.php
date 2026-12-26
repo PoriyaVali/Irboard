@@ -73,6 +73,57 @@ final class WebPage
         return (bool)preg_match('/^\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--.*?-->\s*)*(?:<\?[^>]*\?>\s*)*<(?:rss|feed|rdf:RDF)\b/s', substr($this->body, 0, 4096));
     }
 
+    /** Whether this XML document is a standard XML Sitemap (<urlset> or <sitemapindex>). */
+    public function isSitemap(): bool
+    {
+        return (bool)preg_match('/^\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--.*?-->\s*)*(?:<\?[^>]*\?>\s*)*<(?:urlset|sitemapindex)\b/si', substr($this->body, 0, 4096));
+    }
+
+    /**
+     * Entries from an XML sitemap (<urlset>), newest first by <lastmod>.
+     * For a <sitemapindex>, returns child sitemap URLs under `sitemaps`.
+     *
+     * @return array{entries: array<int, array{url: string, title: string, picture: ?string, time: int}>, sitemaps: string[]}
+     */
+    public function sitemapEntries(int $limit = 120): array
+    {
+        if (!$this->isSitemap()) return ['entries' => [], 'sitemaps' => []];
+        $before = libxml_use_internal_errors(true);
+        $xml = simplexml_load_string($this->body, 'SimpleXMLElement', LIBXML_NONET | LIBXML_NOCDATA | LIBXML_COMPACT);
+        libxml_clear_errors();
+        libxml_use_internal_errors($before);
+        if (!$xml) return ['entries' => [], 'sitemaps' => []];
+        $sitemaps = [];
+        foreach ($xml->sitemap ?? [] as $sm) {
+            $loc = WebReader::join($this->url, trim((string)$sm->loc));
+            if ($loc !== null) $sitemaps[] = $loc;
+            if (count($sitemaps) >= 20) break;
+        }
+        $entries = [];
+        foreach ($xml->url ?? [] as $u) {
+            $loc = WebReader::join($this->url, trim((string)$u->loc));
+            if ($loc === null) continue;
+            $time = (int)strtotime(trim((string)$u->lastmod));
+            $imgNs = $u->children('http://www.google.com/schemas/sitemap-image/1.1');
+            $picture = null;
+            $title = '';
+            if (isset($imgNs->image)) {
+                $picture = WebReader::join($this->url, trim((string)$imgNs->image->loc));
+                $title = self::line((string)$imgNs->image->title);
+            }
+            if ($title === '') {
+                $slug = rawurldecode(trim((string)parse_url($loc, PHP_URL_PATH), '/'));
+                $lastSeg = basename($slug);
+                $title = self::line(str_replace(['-', '_'], ' ', preg_replace('/\.(?:html?|php)$/i', '', $lastSeg)));
+            }
+            $entries[] = ['url' => $loc, 'title' => mb_substr($title, 0, 250), 'picture' => $picture, 'time' => $time];
+        }
+        if (count($entries) > 1 && array_filter(array_column($entries, 'time'))) {
+            usort($entries, fn ($a, $b) => $b['time'] <=> $a['time']);
+        }
+        return ['entries' => array_slice($entries, 0, $limit), 'sitemaps' => $sitemaps];
+    }
+
     public function isPlaylist(): bool
     {
         $head = ltrim(substr($this->body, 0, 4096));
@@ -265,13 +316,23 @@ final class WebPage
                 }
             }
         }
+        // Enrich from OpenGraph audio & HTML5 microdata (foreign + Iranian pages without JSON-LD).
+        foreach (['og:audio:secure_url', 'og:audio', 'og:audio:url'] as $ogAudio) {
+            $u = $this->meta($ogAudio);
+            if ($u !== null && ($joined = WebReader::join($this->url, $u)) !== null) $out['files'][] = $joined;
+        }
+        if ($out['artist'] === null) $out['artist'] = $this->meta('music:musician') ?? $this->microdata('byArtist', 'author');
+        if ($out['album'] === null) $out['album'] = $this->meta('music:album') ?? $this->microdata('inAlbum');
+        if ($out['title'] === null) $out['title'] = $this->microdata('name');
+        if ($out['picture'] === null && ($mp = $this->microdata('image')) !== null) $out['picture'] = WebReader::join($this->url, $mp);
+        foreach ($this->hydrationData()['audio'] as $u) $out['files'][] = $u;
         $out['files'] = array_values(array_unique($out['files']));
         $out['words'] = array_values(array_unique($out['words']));
         return $out;
     }
 
     /**
-     * Structured app metadata from Schema.org JSON-LD (SoftwareApplication, MobileApplication).
+     * Structured app metadata from Schema.org JSON-LD, HTML5 Microdata, and SPA hydration.
      *
      * @return array{name: ?string, version: ?string, about: ?string, picture: ?string, os: string, files: string[]}
      */
@@ -293,8 +354,218 @@ final class WebPage
                 }
             }
         }
+        // HTML5 Microdata fallback (APKPure, APKMirror, Uptodown, WordPress app themes).
+        $out['name'] = $out['name'] ?? $this->microdata('name');
+        $out['version'] = $out['version'] ?? $this->microdata('softwareVersion', 'version');
+        $out['about'] = $out['about'] ?? $this->microdata('description');
+        if ($out['os'] === '' && ($os = $this->microdata('operatingSystem')) !== null) $out['os'] = strtolower($os);
+        if (($dl = $this->microdata('downloadUrl', 'installUrl')) !== null && ($joined = WebReader::join($this->url, $dl)) !== null) {
+            $out['files'][] = $joined;
+        }
+        // SPA hydration fallback (__NEXT_DATA__, __NUXT__, __INITIAL_STATE__).
+        $hyd = $this->hydrationData();
+        if ($out['version'] === null && $hyd['version'] !== null) $out['version'] = $hyd['version'];
+        if ($out['about'] === null && $hyd['description'] !== null) $out['about'] = $hyd['description'];
+        foreach ($hyd['installers'] as $u) $out['files'][] = $u;
         $out['files'] = array_values(array_unique($out['files']));
         return $out;
+    }
+
+    /** First non-empty HTML5 Microdata value matching any of [props]. */
+    public function microdata(string ...$props): ?string
+    {
+        foreach ($props as $prop) {
+            foreach ($this->dom()->query("//*[@itemprop='$prop']") as $node) {
+                if (!$node instanceof DOMElement || $this->inFrame($node)) continue;
+                foreach (['content', 'href', 'src'] as $attr) {
+                    $v = self::line($node->getAttribute($attr));
+                    if ($v !== '') return $v;
+                }
+                $v = self::line($node->textContent);
+                if ($v !== '' && mb_strlen($v) <= 500) return $v;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Extracts explicit app version from structured data, spec tables, or Persian/English
+     * info lists ("نسخه فعلی", "آخرین نسخه", "Version", "Latest Version", etc.).
+     */
+    public function appVersion(): ?string
+    {
+        $structured = $this->structuredApp()['version'];
+        if ($structured !== null && ($v = AppFinder::cleanVersion($structured)) !== null) return $v;
+
+        $labelRe = '/^(?:آخرین\s*نسخه|نسخه\s*فعلی|نسخه\s*برنامه|نسخه\s*جدید|نسخه|ورژن|latest\s*version|current\s*version|app\s*version|version|ver\.?)\s*[:：\-]?$/iu';
+        $inlineRe = '/(?:آخرین\s*نسخه|نسخه\s*فعلی|نسخه\s*برنامه|نسخه\s*جدید|نسخه|ورژن|latest\s*version|current\s*version|app\s*version|version)\s*[:：\-]\s*v?([0-9۰-۹]+(?:[._][0-9۰-۹]+)+(?:\s*[-a-z0-9.]+)?)/iu';
+
+        // 1. Key-value table/definition pairs (<th>/<td>, <dt>/<dd>).
+        foreach ($this->dom()->query('//tr[th and td] | //dl//dt') as $node) {
+            if (!$node instanceof DOMElement || $this->inFrame($node)) continue;
+            if (strtolower($node->nodeName) === 'tr') {
+                $th = $this->dom()->query('./th[1]', $node)->item(0);
+                $td = $this->dom()->query('./td[1]', $node)->item(0);
+                if ($th && $td && preg_match($labelRe, self::line($th->textContent))) {
+                    $v = AppFinder::cleanVersion($td->textContent);
+                    if ($v !== null) return $v;
+                }
+            } else {
+                if (preg_match($labelRe, self::line($node->textContent))) {
+                    $dd = $this->dom()->query('./following-sibling::dd[1]', $node)->item(0);
+                    if ($dd && ($v = AppFinder::cleanVersion($dd->textContent)) !== null) return $v;
+                }
+            }
+        }
+
+        // 2. Spec list rows / info boxes (<li>, <div>, <p>, <span>).
+        $checked = 0;
+        foreach ($this->dom()->query('//article//*[self::li or self::p or self::div or self::span or self::tr] | //main//*[self::li or self::p or self::div or self::span or self::tr]') as $node) {
+            if (!$node instanceof DOMElement || $this->inFrame($node)) continue;
+            $text = self::line($node->textContent);
+            if ($text === '' || mb_strlen($text) > 120) continue;
+            if (preg_match($inlineRe, $text, $m)) {
+                $v = AppFinder::cleanVersion($m[1]);
+                if ($v !== null) return $v;
+            }
+            if (++$checked >= 160) break;
+        }
+
+        return AppFinder::version((string)($this->title() ?? ''));
+    }
+
+    /** @var array{audio: string[], installers: string[], version: ?string, description: ?string, links: array}|null */
+    private ?array $hydration = null;
+
+    /**
+     * Lightweight, depth-bounded extraction of embedded SPA hydration payloads
+     * (__NEXT_DATA__, window.__NUXT__, window.__INITIAL_STATE__, __PRELOADED_STATE__).
+     *
+     * @return array{audio: string[], installers: string[], version: ?string, description: ?string, links: array}
+     */
+    public function hydrationData(): array
+    {
+        if ($this->hydration !== null) return $this->hydration;
+        $out = ['audio' => [], 'installers' => [], 'version' => null, 'description' => null, 'links' => []];
+        $blobs = [];
+        foreach ($this->dom()->query("//script[@id='__NEXT_DATA__' or @id='__NUXT_DATA__']") as $script) {
+            $raw = trim($script->textContent);
+            if ($raw !== '' && strlen($raw) <= 524288) $blobs[] = $raw;
+        }
+        if (preg_match_all('/window\.__(?:INITIAL_STATE|PRELOADED_STATE|NEXT_DATA|NUXT)__\s*=\s*(\{)/', $this->body, $m, PREG_OFFSET_CAPTURE)) {
+            foreach (array_slice($m[1], 0, 2) as $hit) {
+                $slice = self::balancedJson($this->body, (int)$hit[1], 262144);
+                if ($slice !== null) $blobs[] = $slice;
+            }
+        }
+        if (!$blobs) return $this->hydration = $out;
+
+        $visited = 0;
+        $walk = function ($node, int $depth = 0) use (&$walk, &$out, &$visited) {
+            if ($depth > 8 || ++$visited > 1800) return;
+            if (is_string($node)) {
+                if (preg_match('/\.(?:mp3|m4a)(?:\?|$)/i', $node) && ($u = WebReader::join($this->url, $node)) !== null) {
+                    $out['audio'][] = $u;
+                } elseif (preg_match('/\.(?:apk|exe|msi)(?:\?|$)/i', $node) && ($u = WebReader::join($this->url, $node)) !== null) {
+                    $out['installers'][] = $u;
+                }
+                return;
+            }
+            if (!is_array($node)) return;
+            foreach (['softwareVersion', 'versionName', 'latestVersion', 'appVersion'] as $vk) {
+                if ($out['version'] === null && is_string($node[$vk] ?? null) && preg_match('/\d/', $node[$vk])) {
+                    $out['version'] = self::line($node[$vk]);
+                }
+            }
+            if ($out['description'] === null && is_string($node['description'] ?? null) && mb_strlen(trim($node['description'])) >= 25) {
+                $out['description'] = self::line($node['description']);
+            }
+            foreach ($node as $child) {
+                if (is_array($child) || is_string($child)) $walk($child, $depth + 1);
+            }
+        };
+        foreach ($blobs as $raw) {
+            $decoded = json_decode($raw, true);
+            if (is_array($decoded)) $walk($decoded);
+        }
+        $out['audio'] = array_values(array_unique($out['audio']));
+        $out['installers'] = array_values(array_unique($out['installers']));
+        return $this->hydration = $out;
+    }
+
+    /** Slices one balanced JSON object starting at [offset] within [maxBytes] in O(n) time. */
+    private static function balancedJson(string $text, int $offset, int $maxBytes): ?string
+    {
+        $end = min(strlen($text), $offset + $maxBytes);
+        $depth = 0;
+        $inString = false;
+        $escape = false;
+        for ($i = $offset; $i < $end; $i++) {
+            $ch = $text[$i];
+            if ($inString) {
+                if ($escape) $escape = false;
+                elseif ($ch === '\\') $escape = true;
+                elseif ($ch === '"') $inString = false;
+                continue;
+            }
+            if ($ch === '"') $inString = true;
+            elseif ($ch === '{') $depth++;
+            elseif ($ch === '}') {
+                if (--$depth === 0) return substr($text, $offset, $i - $offset + 1);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Embedded HTML/JS music playlists: native WordPress `.wp-playlist-script`
+     * JSON blocks and APlayer / jPlayer / Plyr inline JS audio arrays.
+     *
+     * @return array<int, array{url: string, name: string, files: string[], picture: ?string}>
+     */
+    public function playerTracks(): array
+    {
+        $tracks = [];
+        $seen = [];
+        $push = function (?string $rawUrl, string $title = '', string $artist = '', ?string $rawPic = null) use (&$tracks, &$seen) {
+            if ($rawUrl === null || $rawUrl === '') return;
+            $url = WebReader::join($this->url, str_replace('\\/', '/', $rawUrl));
+            if ($url === null || isset($seen[$url]) || !preg_match('/\.(?:mp3|m4a)(?:\?|$)/i', rawurldecode((string)parse_url($url, PHP_URL_PATH)))) return;
+            $seen[$url] = true;
+            $label = trim(($artist !== '' ? "$artist - " : '') . $title, ' -');
+            $tracks[] = [
+                'url' => $url,
+                'name' => $label !== '' ? mb_substr($label, 0, 250) : rawurldecode(basename((string)parse_url($url, PHP_URL_PATH))),
+                'files' => [$url],
+                'picture' => $rawPic !== null ? WebReader::join($this->url, str_replace('\\/', '/', $rawPic)) : null,
+            ];
+        };
+
+        // 1. WordPress native playlist shortcode (<script type="application/json" class="wp-playlist-script">).
+        foreach ($this->dom()->query("//script[contains(@class,'wp-playlist-script')]") as $script) {
+            $data = json_decode(trim($script->textContent), true);
+            if (!is_array($data) || !is_array($data['tracks'] ?? null)) continue;
+            foreach ($data['tracks'] as $t) {
+                if (!is_array($t) || empty($t['src'])) continue;
+                $meta = is_array($t['meta'] ?? null) ? $t['meta'] : [];
+                $thumb = is_array($t['thumb'] ?? null) ? ($t['thumb']['src'] ?? null) : null;
+                $push((string)$t['src'], self::line((string)($t['title'] ?? '')), self::line((string)($meta['artist'] ?? '')), is_string($thumb) ? $thumb : null);
+                if (count($tracks) >= 80) break 2;
+            }
+        }
+
+        // 2. APlayer / jPlayer / inline JS playlist objects containing mp3/m4a URLs + title/name/artist.
+        if (!$tracks && preg_match_all('/\{[^{}]{10,1200}?\.(?:mp3|m4a)(?:\?[^"\'\s}]*)?[^{}]{0,600}?\}/iu', $this->body, $objects)) {
+            foreach (array_slice($objects[0], 0, 80) as $obj) {
+                if (!preg_match('/(?:url|src|mp3|m4a|file|audio)\s*["\']?\s*:\s*["\']([^"\']+\.(?:mp3|m4a)(?:\?[^"\']*)?)["\']/iu', $obj, $um)) continue;
+                $title = preg_match('/(?:title|name|song)\s*["\']?\s*:\s*["\']([^"\']{1,200})["\']/iu', $obj, $tm) ? self::line(stripslashes($tm[1])) : '';
+                $artist = preg_match('/(?:artist|author|singer)\s*["\']?\s*:\s*["\']([^"\']{1,160})["\']/iu', $obj, $am) ? self::line(stripslashes($am[1])) : '';
+                $pic = preg_match('/(?:cover|poster|pic|image|thumb)\s*["\']?\s*:\s*["\']([^"\']{4,500})["\']/iu', $obj, $pm) ? stripslashes($pm[1]) : null;
+                $push($um[1], $title, $artist, $pic);
+            }
+        }
+
+        return $tracks;
     }
 
     /** Links listed inside Schema.org ItemList / CollectionPage JSON-LD. */

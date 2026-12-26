@@ -278,6 +278,9 @@ final class AgentBrain
         } elseif (empty($ctx['doubt'])) {
             $score += 8;
         }
+        if (!empty($ctx['link_only'])) {
+            $reasons[] = 'پخش آنلاین با لینک مستقیم';
+        }
 
         if (!empty($ctx['doubt'])) $score = min($score, 48);
         return self::verdict($score, $reasons, $ctx['min_score'] ?? self::DEFAULT_MIN_SCORE);
@@ -286,7 +289,7 @@ final class AgentBrain
     /**
      * Evaluates a fetched installer package (APK/EXE/MSI).
      *
-     * @param array{name: string, platform: string, package: ?string, version: ?string, signer: ?string, size: int, has_icon: bool, about: ?string, builds: int, source_id: int, host: ?string, doubt: ?string, official_host: bool, min_score?: int} $ctx
+     * @param array{name: string, platform: string, package: ?string, version: ?string, signer: ?string, size: int, has_icon: bool, about: ?string, builds: int, source_id: int, host: ?string, doubt: ?string, official_host: bool, link_only?: bool, remote_only?: bool, min_score?: int} $ctx
      * @return array{score: int, action: string, reasons: string[]}
      */
     public static function scoreApp(array $ctx): array
@@ -298,6 +301,8 @@ final class AgentBrain
         if (!empty($ctx['signer'])) {
             $score += 20;
             $reasons[] = 'امضای دیجیتال معتبر';
+        } elseif (!empty($ctx['remote_only'])) {
+            $score += 12;
         } else {
             $reasons[] = 'بدون امضای دیجیتال';
         }
@@ -309,6 +314,9 @@ final class AgentBrain
         }
         if (!empty($ctx['package'])) $score += 6;
         if ((int)($ctx['builds'] ?? 0) > 0) $score += 3;
+        if (!empty($ctx['link_only'])) {
+            $reasons[] = 'لینک مستقیم (بدون اشغال فضای سرور)';
+        }
 
         // 2. Metadata & package health (0..23)
         if (!empty($ctx['version'])) $score += 8;

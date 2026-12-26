@@ -100,9 +100,110 @@ final class MusicFiles
         return $name;
     }
 
+    /** Where external online-streaming audio URLs (no local MP3/M4A stored on disk) are kept. */
+    public static function streamsFile(): string
+    {
+        $configured = (string)config('music.streams', '');
+        return $configured !== '' ? $configured : dirname(self::incoming()) . '/music-streams.json';
+    }
+
+    /** @var array{file: string, mtime: int, size: int, map: array<string, string>}|null */
+    private static ?array $streamsCache = null;
+
+    /** All external stream URLs keyed by 64-char hex song hash. */
+    public static function allStreams(): array
+    {
+        $file = self::streamsFile();
+        if (!is_file($file)) {
+            self::$streamsCache = null;
+            return [];
+        }
+        clearstatcache(true, $file);
+        $mtime = (int)@filemtime($file);
+        $size = (int)@filesize($file);
+        if (self::$streamsCache !== null
+            && self::$streamsCache['file'] === $file
+            && self::$streamsCache['mtime'] === $mtime
+            && self::$streamsCache['size'] === $size) {
+            return self::$streamsCache['map'];
+        }
+        $decoded = json_decode((string)@file_get_contents($file), true);
+        $map = [];
+        if (is_array($decoded)) {
+            foreach ($decoded as $hash => $url) {
+                if (is_string($hash) && preg_match('/^[0-9a-f]{64}$/', $hash) && is_string($url) && preg_match('#^https?://\S+$#i', $url)) {
+                    $map[$hash] = $url;
+                }
+            }
+        }
+        self::$streamsCache = ['file' => $file, 'mtime' => $mtime, 'size' => $size, 'map' => $map];
+        return $map;
+    }
+
+    /** External streaming URL for [hash], or null for locally hosted files. */
+    public static function streamUrl(string $hash): ?string
+    {
+        if (!preg_match('/^[0-9a-f]{64}$/', $hash)) return null;
+        return self::allStreams()[$hash] ?? null;
+    }
+
+    /** Registers or updates an external streaming URL for [hash] atomically (zero audio bytes on disk). */
+    public static function keepStream(string $hash, string $url): void
+    {
+        if (!preg_match('/^[0-9a-f]{64}$/', $hash) || !preg_match('#^https?://\S+$#i', $url)) {
+            abort(422, 'نشانی پخش آنلاین معتبر نیست');
+        }
+        self::mutateStreams(function (array $map) use ($hash, $url): array {
+            $map[$hash] = $url;
+            return $map;
+        });
+    }
+
+    /** Removes [hash] from the external streaming registry. */
+    public static function dropStream(string $hash): void
+    {
+        if (!preg_match('/^[0-9a-f]{64}$/', $hash)) return;
+        if (self::streamUrl($hash) === null) return;
+        self::mutateStreams(function (array $map) use ($hash): array {
+            unset($map[$hash]);
+            return $map;
+        });
+    }
+
+    private static function mutateStreams(callable $edit): void
+    {
+        $file = self::streamsFile();
+        $dir = dirname($file);
+        self::ready($dir);
+        $lock = @fopen("$dir/.music-streams.lock", 'c');
+        if ($lock) flock($lock, LOCK_EX);
+        try {
+            self::$streamsCache = null;
+            $map = $edit(self::allStreams());
+            $json = json_encode($map, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            $part = "$file.part";
+            if (@file_put_contents($part, $json) !== strlen($json) || !@rename($part, $file)) {
+                @unlink($part);
+                if (@file_put_contents($file, $json, LOCK_EX) !== strlen($json)) {
+                    abort(500, 'ذخیرهٔ لینک پخش آنلاین ممکن نشد');
+                }
+            }
+            @chmod($file, 0644);
+            self::$streamsCache = null;
+        } finally {
+            if ($lock) {
+                flock($lock, LOCK_UN);
+                fclose($lock);
+            }
+        }
+    }
+
     public static function delete(?string $name): void
     {
         if ($name === null || !preg_match('#^[' . self::SONGS . self::PICTURES . ']/[0-9a-f]{24,64}\.(?:mp3|m4a|jpg)$#', $name)) return;
+        if (preg_match('#^' . self::SONGS . '/([0-9a-f]{64})\.(?:mp3|m4a)$#', $name, $m)) {
+            self::dropStream($m[1]);
+        }
         @unlink(self::root() . '/' . $name);
         if (str_starts_with($name, self::PICTURES . '/')) @unlink(self::root() . '/' . self::small($name));
     }

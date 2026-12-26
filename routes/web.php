@@ -201,10 +201,17 @@ Route::prefix('api/v1/admin/server-config')->middleware('admin')->group(function
 Route::prefix('api/v1/' . config('v2board.secure_path', 'admin') . '/appstore')->middleware('admin')->group(function () {
     Route::get('/list', 'V1\\Admin\\AppStoreController@list');
     Route::post('/save-app', 'V1\\Admin\\AppStoreController@saveApp');
+    Route::post('/upload-app', 'V1\\Admin\\AppStoreController@uploadApp');
+    Route::post('/probe-url', 'V1\\Admin\\AppStoreController@probeUrl');
     Route::post('/delete-app', 'V1\\Admin\\AppStoreController@deleteApp');
     Route::post('/save-banner', 'V1\\Admin\\AppStoreController@saveBanner');
     Route::post('/delete-banner', 'V1\\Admin\\AppStoreController@deleteBanner');
 });
+
+// Online-streaming music tracks (zero local disk): nginx serves local files under
+// public/music/t/ directly and falls through here only for external-stream tracks.
+Route::match(['get', 'head'], '/music/t/{hash}.{format}', 'V1\\Guest\\MusicStreamController@redirect')
+    ->where(['hash' => '[0-9a-f]{64}', 'format' => 'mp3|m4a']);
 
 Route::prefix('api/v1/' . config('v2board.secure_path', 'admin') . '/smartbot')->middleware('admin')->group(function () {
     Route::get('/get', 'V1\\Admin\\SmartBotController@get');

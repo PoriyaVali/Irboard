@@ -36,7 +36,7 @@ final class AppAgent
     private const TITLES = ['android' => 'اندروید', 'windows' => 'ویندوز'];
 
     /** What an admin said about an item stays with the apps its page turns out to have. */
-    private const SAID = ['wanted' => 1, 'typed' => 1, 'chosen' => 1];
+    private const SAID = ['wanted' => 1, 'typed' => 1, 'chosen' => 1, 'manual' => 1];
 
     // ── Looking at a source ────────────────────────────────────────────────
 
@@ -48,7 +48,7 @@ final class AppAgent
         $new = $source->wanted === null ? 0 : self::noteWanted($source);
         if ($source->address === null) return [$new, $state];
         $options = Agent::options(Agent::APPS, Agent::unpack($source->options));
-        $found = AppFinder::look($source->address, $options['platforms'], $state, true, !empty($options['allow_beta']));
+        $found = AppFinder::look($source->address, $options['platforms'], $state, true, !empty($options['allow_beta']), (int)($options['max_age_days'] ?? 0));
         $state = $found['state'] + $state;
         $apps = $found['apps'];
         if ($found['offers']) {
@@ -133,10 +133,11 @@ final class AppAgent
         if (!$apps) throw new WebTrouble('در این صفحه چند برنامه هست؛ نشانی صفحهٔ همان برنامه را بدهید');
         // From here on each platform's app goes its own way.
         $said = array_intersect_key($data, self::SAID);
+        if (!empty($data['publish_now'])) $said['publish_now'] = true;
         Agent::note($source, array_map(fn ($app) => ['data' => $said + $app['data']] + $app, $apps));
         if ($item->asked) {
             $marks = array_map(fn ($app) => Agent::mark($app['url'], $app['part']), $apps);
-            Agent::again(DB::table('v2_agent_item')->where('source_id', $source->id)->whereIn('mark', $marks)->pluck('id')->all());
+            Agent::again(DB::table('v2_agent_item')->where('source_id', $source->id)->whereIn('mark', $marks)->pluck('id')->all(), !empty($data['publish_now']));
         }
         Agent::change($item, ['state' => Agent::OPENED, 'done_at' => time(), 'note' => null]);
     }
@@ -155,10 +156,11 @@ final class AppAgent
         return [null, null];
     }
 
-    /** Gets the newest installer of the app and decides what becomes of it. */
+    /** Gets the newest installer of the app (or verifies its external link in link_only mode) and decides what becomes of it. */
     private static function fetch(object $item, object $source, array $data): void
     {
         $options = Agent::options(Agent::APPS, Agent::unpack($source->options));
+        $linkOnly = !empty($options['link_only']);
         $maxBytes = max(5, (int)$options['max_mb']) * 1048576;
         if ($item->state === Agent::FRESH) {
             // Left over from a run that did not get to its end.
@@ -167,21 +169,51 @@ final class AppAgent
         }
         $now = $data['app'] ?? null;
         $known = $data['next'] ?? $now;
-        $file = AppFinder::newest($item->url, $data['platform'], $data['key'], empty($data['typed']), !empty($options['allow_beta']));
+        $file = AppFinder::newest($item->url, $data['platform'], $data['key'], empty($data['typed']), !empty($options['allow_beta']), (string)($options['prefer_arch'] ?? 'universal'));
         $about = WebReader::about($file['url'], false, $file['from']);
-        $seen = $about['size'] === null && $about['mark'] === '' ? null : sha1(implode('|', [strtok($about['url'], '?'), $about['size'], $about['mark']]));
+        $remoteUrl = $about['url'] ?: $file['url'];
+        if ($linkOnly && stripos($remoteUrl, 'http://') === 0) {
+            $httpsUrl = 'https://' . substr($remoteUrl, 7);
+            try {
+                $check = WebReader::about($httpsUrl, false, $file['from']);
+                if (!WebPage::isText($check['type'])) {
+                    $about = $check;
+                    $remoteUrl = $check['url'] ?: $httpsUrl;
+                }
+            } catch (WebTrouble $e) {
+                // Keep original http:// URL.
+            }
+        }
+        $seen = $about['size'] === null && $about['mark'] === '' ? null : sha1(implode('|', [strtok($remoteUrl, '?'), $about['size'], $about['mark']]));
         $data = ['key' => $file['key'], 'title' => $file['title'], 'about' => $file['about'], 'from' => $file['from'] ?? $item->url] + $data;
         if ($known && $seen !== null && $seen === ($data['seen'] ?? null)) {
             self::rest($item, $data);
             return;
         }
-        if ($about['size'] > $maxBytes) throw new WebTrouble('حجم این فایل بیش از حد مجاز است (' . WebReader::mega($about['size']) . ')');
+        if ($about['size'] > $maxBytes && !$linkOnly) throw new WebTrouble('حجم این فایل بیش از حد مجاز است (' . WebReader::mega($about['size']) . ')');
+
         $room = MusicFiles::room();
-        if ($room !== null && $room < 2 * ($about['size'] ?? 104857600)) throw new WebTrouble('فضای خالی سرور کافی نیست', true);
+        $canInspectLocal = !$linkOnly || (($about['size'] === null || $about['size'] <= $maxBytes) && ($room === null || $room >= ($about['size'] ?? 104857600) + 20 * 1048576));
+        if (!$linkOnly && $room !== null && $room < 2 * ($about['size'] ?? 104857600)) {
+            throw new WebTrouble('فضای خالی سرور کافی نیست', true);
+        }
+
+        if ($linkOnly && !$canInspectLocal) {
+            $app = self::remoteOnlyApp($data['platform'], $file, $about, $remoteUrl);
+            $data['seen'] = $seen;
+            if ($known && ($app['hash'] === $known['hash'] || in_array($app['hash'], $data['refused'] ?? [], true) || !self::newer($app, $known))) {
+                self::rest($item, $data);
+                return;
+            }
+            self::settle($item, $source, $data, $app, null, null, $file, $options, $maxBytes, $remoteUrl);
+            return;
+        }
 
         $path = MusicFiles::ready(MusicFiles::incoming()) . '/agent-app-' . $item->id;
         try {
             // What arrived of a file that breaks off stays, and the next try goes on from there.
+            // Always fetch via $file['url'] so cookie/refresh download gates still run.
+            // In link_only mode this temporary file is inspected for version/signer/icon and deleted right away (0 bytes kept on disk).
             WebReader::file($file['url'], $path, $maxBytes, false, $file['from']);
             [$app, $picture] = self::opened($path, $data['platform'], $file);
             $data['seen'] = $seen;
@@ -189,10 +221,34 @@ final class AppAgent
                 self::rest($item, $data);
                 return;
             }
-            self::settle($item, $source, $data, $app, $picture, $path, $file, $options, $maxBytes);
+            self::settle($item, $source, $data, $app, $picture, $linkOnly ? null : $path, $file, $options, $maxBytes, $linkOnly ? $remoteUrl : null);
         } finally {
             @unlink($path);
         }
+    }
+
+    /** Header-only app descriptor used in link_only mode when the server has no spare temp disk room. */
+    private static function remoteOnlyApp(string $platform, array $file, array $about, string $remoteUrl): array
+    {
+        $ext = strtolower(pathinfo($about['name'] ?: $file['name'], PATHINFO_EXTENSION));
+        $type = $platform === 'android' ? 'apk' : ($ext === 'msi' ? 'msi' : 'exe');
+        $version = AppFinder::cleanVersion($file['version'] ?? null)
+            ?? AppFinder::cleanVersion($file['page_version'] ?? null)
+            ?? AppFinder::version($about['name'] ?: $file['name'])
+            ?? AppFinder::version((string)($file['title'] ?? ''));
+        return [
+            'type' => $type,
+            'id' => null,
+            'name' => $file['title'] !== null ? AppFinder::named($file['title']) : AppFinder::spoken($about['name'] ?: $file['name']),
+            'version' => $version,
+            'build' => 0,
+            'signer' => null,
+            'needs' => 0,
+            'runs' => $file['runs'] ? [$file['runs']] : [],
+            'size' => (int)($about['size'] ?? 0),
+            'hash' => hash('sha256', 'remote:' . $remoteUrl . '|' . ($about['size'] ?? 0) . '|' . ($about['mark'] ?? '')),
+            'remote_only' => true,
+        ];
     }
 
     /** Nothing new: the item is as it was, until its source is looked at again. */
@@ -207,11 +263,16 @@ final class AppAgent
         $package = AppPackage::read($path);
         if (!$package || ($package['type'] === 'apk') !== ($platform === 'android')) throw new WebTrouble('فایلی که از این نشانی آمد نصب‌کنندهٔ این سیستم‌عامل نیست');
         if ($platform === 'android' && $package['signer'] === null) throw new WebTrouble('این فایل امضا ندارد و روی هیچ گوشی نصب نمی‌شود');
+        $version = AppFinder::cleanVersion($package['version'] ?? null)
+            ?? AppFinder::cleanVersion($file['version'] ?? null)
+            ?? AppFinder::cleanVersion($file['page_version'] ?? null)
+            ?? AppFinder::version((string)($file['title'] ?? ''))
+            ?? ($package['build'] > 0 ? (string)$package['build'] : null);
         return [[
             'type' => $package['type'],
             'id' => $package['id'],
             'name' => $package['name'] ?? ($file['title'] !== null ? AppFinder::named($file['title']) : AppFinder::spoken($file['name'])),
-            'version' => $package['version'] ?? $file['version'],
+            'version' => $version,
             'build' => $package['build'],
             'signer' => $package['signer'],
             'needs' => $package['needs'],
@@ -238,10 +299,11 @@ final class AppAgent
         return preg_match('/\d+(?:\.\d+)*/', $version, $m) ? preg_replace('/(?:\.0)+$/', '', $m[0]) : $version;
     }
 
-    private static function settle(object $item, object $source, array $data, array $app, ?string $picture, string $path, array $file, array $options, int $maxBytes): void
+    private static function settle(object $item, object $source, array $data, array $app, ?string $picture, ?string $path, array $file, array $options, int $maxBytes, ?string $remoteUrl = null): void
     {
+        $linkOnly = $remoteUrl !== null;
         $now = $data['app'] ?? null;
-        if ($now === null && empty($data['wanted']) && empty($data['chosen']) && empty($data['typed']) && empty($item->asked)) {
+        if ($now === null && empty($data['wanted']) && empty($data['chosen']) && empty($data['typed']) && empty($item->asked) && empty($data['anyway']) && empty($data['manual'])) {
             $filterText = trim($app['name'] . ' ' . ($data['title'] ?? '') . ' ' . ($data['about'] ?? ''));
             if (!AgentBrain::allowedByKeywords($filterText, $options)) {
                 Agent::change($item, ['state' => Agent::OLD, 'name' => $app['name'], 'done_at' => time(), 'note' => 'با فیلتر کلمات منبع مطابقت نداشت']);
@@ -255,7 +317,7 @@ final class AppAgent
         $back = false;
         if ($now) {
             if (!self::sameId($now, $app)) $doubt = 'فایل تازهٔ این صفحه برنامهٔ دیگری است' . ($app['id'] === null ? '' : ": {$app['id']}");
-            elseif ($now['signer'] !== null && $app['signer'] !== $now['signer']) $doubt = 'امضای این نسخه با نسخهٔ قبلی فرق دارد؛ شاید دست‌کاری شده باشد';
+            elseif ($now['signer'] !== null && $app['signer'] !== null && $app['signer'] !== $now['signer']) $doubt = 'امضای این نسخه با نسخهٔ قبلی فرق دارد؛ شاید دست‌کاری شده باشد';
         } else {
             [$twin, $entry, $there] = empty($data['anyway']) ? self::twins($item, $data['platform'], $app) : [null, null, null];
             if ($twin) {
@@ -267,15 +329,25 @@ final class AppAgent
             $back = $there && $there['hash'] === $app['hash'];
             if ($entry && !$back) {
                 $doubt = "«{$entry['name']}» در فروشگاه هست؛ با تأیید شما لینک و نسخهٔ آن عوض می‌شود";
-                if ($there && $there['signer'] !== null && $app['signer'] !== $there['signer']) $doubt .= '. امضای این نسخه با نسخهٔ قبلی فرق دارد؛ شاید دست‌کاری شده باشد';
-            } elseif (!$back && $data['platform'] === 'windows' && $app['signer'] === null && !$source->auto) $doubt = 'این برنامه امضای دیجیتال ندارد';
+                if ($there && $there['signer'] !== null && $app['signer'] !== null && $app['signer'] !== $there['signer']) $doubt .= '. امضای این نسخه با نسخهٔ قبلی فرق دارد؛ شاید دست‌کاری شده باشد';
+            } elseif (!$back && $data['platform'] === 'windows' && $app['signer'] === null && !$source->auto && empty($app['remote_only'])) $doubt = 'این برنامه امضای دیجیتال ندارد';
+        }
+        if ($linkOnly && StoreCatalog::https($remoteUrl) === null && $doubt === null) {
+            $doubt = 'لینک مستقیم این برنامه http است؛ اپلیکیشن برای نمایش آن به لینک https نیاز دارد';
         }
 
         self::drop($data['next'] ?? null);
         $host = WebReader::site((string)($data['from'] ?? $item->url));
-        $app['file'] = StoreFiles::keep($path, $app['hash'], self::fileName($app, $data));
-        $app['icon'] = self::picture($picture, $file, $app['name'], $host);
-        $app['builds'] = $data['platform'] === 'android' && !empty($options['keep_builds']) ? self::builds($item, $app, $data, $file, $maxBytes) : [];
+        if ($linkOnly) {
+            $app['file'] = null;
+            $app['remote'] = $remoteUrl;
+            $app['icon'] = self::picture($picture, $file, $app['name'], $host) ?? StoreCatalog::https($file['pictures'][0] ?? null);
+            $app['builds'] = $data['platform'] === 'android' && !empty($options['keep_builds']) ? self::remoteBuilds($app, $file) : [];
+        } else {
+            $app['file'] = StoreFiles::keep($path, $app['hash'], self::fileName($app, $data));
+            $app['icon'] = self::picture($picture, $file, $app['name'], $host);
+            $app['builds'] = $data['platform'] === 'android' && !empty($options['keep_builds']) ? self::builds($item, $app, $data, $file, $maxBytes) : [];
+        }
         $data['next'] = $app;
         $minScore = AgentBrain::minScore($options);
         $brain = AgentBrain::enabled() ? AgentBrain::scoreApp([
@@ -292,14 +364,17 @@ final class AppAgent
             'host' => $host,
             'doubt' => $doubt,
             'official_host' => in_array($host, ['github.com', 'gitlab.com', 'codeberg.org', 'f-droid.org', 'sourceforge.net'], true),
+            'link_only' => $linkOnly,
+            'remote_only' => !empty($app['remote_only']),
             'min_score' => $minScore,
         ]) : null;
         if ($brain !== null) $data['brain'] = $brain;
-        if ($now === null && !$back && empty($data['chosen']) && $source->auto && $doubt === null && $brain !== null && $brain['score'] < $minScore) {
+        $publishNow = !empty($data['publish_now']);
+        if ($now === null && !$back && !$publishNow && empty($data['chosen']) && $source->auto && $doubt === null && $brain !== null && $brain['score'] < $minScore) {
             $doubt = "امتیاز هوش مصنوعی ({$brain['score']}٪) کمتر از حد مجاز ({$minScore}٪) است";
         }
         Agent::change($item, ['state' => Agent::WAITS, 'name' => $app['name'], 'note' => $doubt, 'data' => $data, 'done_at' => time(), 'next_at' => 0, 'tries' => 0]);
-        if ($doubt !== null || !($back || $source->auto || ($now ? $data['platform'] === 'android' : !empty($data['chosen'])))) return;
+        if ($doubt !== null || !($back || $source->auto || $publishNow || ($now ? $data['platform'] === 'android' : !empty($data['chosen'])))) return;
         self::publish($item, null);
         Agent::change($item, ['state' => Agent::ADDED]);
     }
@@ -434,9 +509,36 @@ final class AppAgent
         return $kept;
     }
 
+    /** External per-ABI download URLs verified with HEAD only (0 bytes kept on disk) for link_only mode. */
+    private static function remoteBuilds(array $app, array $file): array
+    {
+        $kept = [];
+        foreach (['arm64-v8a', 'armeabi-v7a'] as $build) {
+            if (!isset($file['builds'][$build]) || $app['runs'] === [$build]) continue;
+            try {
+                $about = WebReader::about($file['builds'][$build], false, $file['from']);
+                $u = $about['url'] ?: $file['builds'][$build];
+                $allowed = StoreCatalog::https($u) !== null || (config('agent.local') && preg_match('#^http://[^\s"\'<>]+$#i', $u));
+                if ($allowed && !WebPage::isText($about['type'])) {
+                    $kept[$build] = ['remote' => $u, 'size' => (int)($about['size'] ?? 0)];
+                }
+            } catch (WebTrouble $e) {
+                continue;
+            }
+        }
+        return $kept;
+    }
+
     private static function files(?array $app): array
     {
-        return $app ? array_filter(array_merge([$app['file'] ?? null, $app['icon'] ?? null], array_column($app['builds'] ?? [], 'file'))) : [];
+        if (!$app) return [];
+        $list = [];
+        if (!empty($app['file'])) $list[] = $app['file'];
+        if (!empty($app['icon']) && StoreCatalog::https($app['icon']) === null) $list[] = $app['icon'];
+        foreach ($app['builds'] ?? [] as $b) {
+            if (!empty($b['file'])) $list[] = $b['file'];
+        }
+        return $list;
     }
 
     private static function drop(?array $app): void
@@ -456,15 +558,24 @@ final class AppAgent
     /**
      * Puts the version that waits into the store: as a new entry, or into the
      * one it has, whose name, description and order are the admin's.
+     * Supports both locally hosted installers and direct external links (link_only),
+     * always stamping the resolved new version cleanly.
      */
     public static function publish(object $item, ?array $options): void
     {
         $data = Agent::unpack($item->data);
         $app = $data['next'] ?? null;
         if (!$app) return;
-        if (!is_file(StoreFiles::root() . '/' . $app['file'])) abort(422, 'فایل این برنامه دیگر روی سرور نیست؛ «دوباره» را بزنید');
-        // The app takes nothing else, and would leave the entry out without a word.
-        if (StoreCatalog::https(StoreFiles::address($app['file'])) === null) abort(422, 'نشانی پنل در تنظیمات (نشانی سایت) باید با https شروع شود');
+        $isRemote = !empty($app['remote']);
+        if ($isRemote) {
+            $downloadUrl = (string)$app['remote'];
+            if (!preg_match('#^https?://[^\s"\'<>]+$#i', $downloadUrl)) abort(422, 'نشانی مستقیم برنامه معتبر نیست');
+        } else {
+            if (empty($app['file']) || !is_file(StoreFiles::root() . '/' . $app['file'])) abort(422, 'فایل این برنامه دیگر روی سرور نیست؛ «دوباره» را بزنید');
+            // The app takes nothing else, and would leave the entry out without a word.
+            $downloadUrl = StoreFiles::address($app['file']);
+            if (StoreCatalog::https($downloadUrl) === null) abort(422, 'نشانی پنل در تنظیمات (نشانی سایت) باید با https شروع شود');
+        }
         $hold = StoreCatalog::hold();
         $catalog = StoreCatalog::load();
         $platform = $data['platform'];
@@ -478,16 +589,31 @@ final class AppAgent
         }
         foreach (array_merge([$entry['downloadUrl'] ?? null, $entry['icon'] ?? null], array_values($entry['urls'] ?? [])) as $address) StoreFiles::leave(StoreFiles::named($address));
         // An icon an admin chose stays.
-        if ($app['icon'] !== null && (empty($entry['icon']) || StoreFiles::named($entry['icon']) !== null)) $entry['icon'] = StoreFiles::address($app['icon']);
-        $entry['version'] = (string)$app['version'];
-        $entry['size'] = self::size($app['size']);
-        $entry['downloadUrl'] = StoreFiles::address($app['file']);
+        if (!empty($app['icon']) && (empty($entry['icon']) || StoreFiles::named($entry['icon']) !== null)) {
+            $entry['icon'] = StoreCatalog::https($app['icon']) ?? StoreFiles::address($app['icon']);
+        }
+        $overrideVer = AppFinder::cleanVersion(isset($options['version']) ? (string)$options['version'] : null);
+        $resolvedVer = $overrideVer
+            ?? AppFinder::cleanVersion($app['version'] ?? null)
+            ?? AppFinder::version((string)($app['file'] ?? $app['remote'] ?? ''));
+        if ($resolvedVer !== null) {
+            $entry['version'] = $resolvedVer;
+            $app['version'] = $resolvedVer;
+        } elseif (!isset($entry['version'])) {
+            $entry['version'] = '';
+        }
+        $entry['size'] = !empty($app['size']) ? self::size((int)$app['size']) : ($entry['size'] ?? '');
+        $entry['downloadUrl'] = $downloadUrl;
+        $entry['external'] = $isRemote;
+        $entry['updated_at'] = time();
         unset($entry['urls']);
-        if ($app['builds']) $entry['urls'] = array_map(fn ($build) => StoreFiles::address($build['file']), $app['builds']);
+        if (!empty($app['builds'])) {
+            $entry['urls'] = array_map(fn ($build) => !empty($build['remote']) ? (string)$build['remote'] : StoreFiles::address($build['file']), $app['builds']);
+        }
         StoreCatalog::save(StoreCatalog::place($catalog, $platform, self::TITLES[$platform], $entry));
 
         if (isset($data['app'])) $data['updated'] = time();
-        unset($data['next'], $data['takes']);
+        unset($data['next'], $data['takes'], $data['publish_now']);
         $data['app'] = $app;
         Agent::change($item, ['app_id' => $platform . '/' . $entry['id'], 'name' => $entry['name'], 'data' => $data, 'note' => null, 'next_at' => 0, 'tries' => 0]);
     }
@@ -558,6 +684,12 @@ final class AppAgent
         return array_map(function ($item) {
             $data = Agent::unpack($item->data);
             $app = $data['next'] ?? $data['app'] ?? null;
+            $pic = null;
+            if (!empty($app['icon'])) {
+                $pic = StoreCatalog::https($app['icon']) ?? StoreFiles::address($app['icon']);
+            } else {
+                $pic = StoreCatalog::https($data['picture'] ?? null);
+            }
             return [
                 'id' => (int)$item->id,
                 'source_id' => (int)$item->source_id,
@@ -568,7 +700,7 @@ final class AppAgent
                 'at' => (int)($item->done_at ?? $item->created_at),
                 'platform' => $data['platform'] ?? null,
                 'about' => $data['about'] ?? null,
-                'picture' => isset($app['icon']) ? StoreFiles::address($app['icon']) : StoreCatalog::https($data['picture'] ?? null),
+                'picture' => $pic,
                 'brain' => is_array($data['brain'] ?? null) ? $data['brain'] : null,
                 'app' => $app ? [
                     'package' => $app['id'],
@@ -578,8 +710,9 @@ final class AppAgent
                     'signer' => $app['signer'],
                     'needs' => $app['needs'],
                     'runs' => $app['runs'],
-                    'address' => StoreFiles::address($app['file']),
-                    'builds' => array_keys($app['builds']),
+                    'address' => !empty($app['remote']) ? (string)$app['remote'] : StoreFiles::address($app['file']),
+                    'external' => !empty($app['remote']),
+                    'builds' => array_keys($app['builds'] ?? []),
                 ] : null,
                 // The version the store has while a newer one waits.
                 'replaces' => isset($data['next'], $data['app']) ? $data['app']['version'] : null,
@@ -591,7 +724,7 @@ final class AppAgent
     public static function test(string $address, array $input): array
     {
         $options = Agent::options(Agent::APPS, (array)($input['options'] ?? []));
-        $found = AppFinder::look(WebReader::encoded($address), $options['platforms']);
+        $found = AppFinder::look(WebReader::encoded($address), $options['platforms'], [], true, !empty($options['allow_beta']), (int)($options['max_age_days'] ?? 0));
         $apps = $found['offers']
             ? array_values(array_filter($found['apps'], fn ($app) => AgentBrain::allowedByKeywords($app['name'] . ' ' . ($app['data']['title'] ?? ''), $options)))
             : $found['apps'];

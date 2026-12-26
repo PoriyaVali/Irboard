@@ -384,6 +384,97 @@ HTML;
         ], array_column($groups['@cards'], 'url'), 'only ranked app cards are kept; tabs, sidebar, and related posts are excluded');
         $this->assertSame('@cards', SitePages::likely($groups, '/دانلود|برنامه|app/iu')[0]);
     }
+
+    public function testSitemapsPlaylistsHydrationMicrodataAndAppVersionsAreParsed()
+    {
+        // 1. XML sitemap (<urlset>) sorted newest-first by <lastmod> + <sitemapindex>.
+        $sitemapXml = '<?xml version="1.0" encoding="UTF-8"?>'
+            . '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            . '<url><loc>https://site.example/app/older-app/</loc><lastmod>2025-01-01T10:00:00Z</lastmod></url>'
+            . '<url><loc>https://site.example/app/newer-app/</loc><lastmod>2026-12-20T12:00:00Z</lastmod></url>'
+            . '</urlset>';
+        $sitemap = new WebPage('https://site.example/sitemap.xml', 'application/xml', $sitemapXml);
+        $this->assertTrue($sitemap->isSitemap());
+        $sm = $sitemap->sitemapEntries();
+        $this->assertCount(2, $sm['entries']);
+        $this->assertSame('https://site.example/app/newer-app/', $sm['entries'][0]['url'], 'newest lastmod comes first');
+        $this->assertSame('https://site.example/app/older-app/', $sm['entries'][1]['url']);
+
+        $indexXml = '<?xml version="1.0"?><sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            . '<sitemap><loc>https://site.example/post-sitemap.xml</loc><lastmod>2026-12-25</lastmod></sitemap>'
+            . '</sitemapindex>';
+        $index = new WebPage('https://site.example/sitemap_index.xml', 'text/xml', $indexXml);
+        $this->assertTrue($index->isSitemap());
+        $this->assertSame(['https://site.example/post-sitemap.xml'], $index->sitemapEntries()['sitemaps']);
+
+        // 2. WordPress wp-playlist-script + APlayer JS audio lists.
+        $wpPlaylist = '<script type="application/json" class="wp-playlist-script">'
+            . json_encode([
+                'tracks' => [
+                    ['src' => 'https://cdn.example/wp/s1.mp3', 'title' => 'شب بارانی', 'meta' => ['artist' => 'همایون شجریان'], 'thumb' => ['src' => 'https://cdn.example/wp/c1.jpg']],
+                ],
+            ], JSON_UNESCAPED_UNICODE)
+            . '</script>';
+        $wpPage = new WebPage('https://music.example/playlist', 'text/html', "<html><body>$wpPlaylist</body></html>");
+        $wpTracks = $wpPage->playerTracks();
+        $this->assertCount(1, $wpTracks);
+        $this->assertSame('https://cdn.example/wp/s1.mp3', $wpTracks[0]['url']);
+        $this->assertSame('همایون شجریان - شب بارانی', $wpTracks[0]['name']);
+
+        $apPage = new WebPage('https://music.example/ap', 'text/html', '<html><body><script>new APlayer({audio:[{name:"پاییز",artist:"چاوشی",url:"https://cdn.example/ap/s2.mp3",cover:"https://cdn.example/ap/c2.jpg"}]});</script></body></html>');
+        $apTracks = $apPage->playerTracks();
+        $this->assertCount(1, $apTracks);
+        $this->assertSame('https://cdn.example/ap/s2.mp3', $apTracks[0]['url']);
+        $this->assertSame('چاوشی - پاییز', $apTracks[0]['name']);
+
+        // 3. SPA hydration (__NEXT_DATA__ & window.__INITIAL_STATE__) + og:audio + HTML5 Microdata.
+        $nextJson = json_encode([
+            'props' => [
+                'pageProps' => [
+                    'track' => ['title' => 'آسمان آبی', 'artist' => 'سارا', 'audioUrl' => 'https://cdn.example/next/sky.mp3', 'cover' => 'https://cdn.example/next/sky.jpg'],
+                ],
+            ],
+        ], JSON_UNESCAPED_UNICODE);
+        $spaHtml = '<html><head>'
+            . '<meta property="og:title" content="آسمان آبی">'
+            . '<meta property="og:audio" content="https://cdn.example/og/sky.mp3">'
+            . '<meta property="music:musician" content="سارا">'
+            . '</head><body>'
+            . '<script id="__NEXT_DATA__" type="application/json">' . $nextJson . '</script>'
+            . '<script>window.__INITIAL_STATE__ = {"app":{"name":"SkyApp","softwareVersion":"4.2.1","downloadUrl":"https://cdn.example/sky-4.2.1.apk"}};</script>'
+            . '</body></html>';
+        $spa = new WebPage('https://spa.example/sky', 'text/html', $spaHtml);
+        $hydrated = $spa->hydrationData();
+        $this->assertSame(['https://cdn.example/next/sky.mp3'], $hydrated['audio']);
+        $this->assertSame(['https://cdn.example/sky-4.2.1.apk'], $hydrated['installers']);
+        $this->assertSame('4.2.1', $hydrated['version']);
+        $musicMeta = $spa->structuredMusic();
+        $this->assertNotNull($musicMeta);
+        $this->assertContains('https://cdn.example/og/sky.mp3', $musicMeta['files']);
+        $this->assertContains('https://cdn.example/next/sky.mp3', $musicMeta['files']);
+        $this->assertSame('سارا', $musicMeta['artist']);
+
+        $appMeta = $spa->structuredApp();
+        $this->assertNotNull($appMeta);
+        $this->assertSame('4.2.1', $appMeta['version']);
+        $this->assertContains('https://cdn.example/sky-4.2.1.apk', $appMeta['files']);
+
+        // 4. HTML5 Microdata & Persian/English spec table appVersion() + AppFinder::cleanVersion().
+        $tableHtml = '<html><body><main><article itemscope itemtype="https://schema.org/SoftwareApplication">'
+            . '<h1 itemprop="name">تلگرام</h1>'
+            . '<table class="info"><tr><th>آخرین نسخه</th><td>۱۱.۵.۲</td></tr></table>'
+            . '<span itemprop="softwareVersion">11.5.2</span>'
+            . '<a itemprop="downloadUrl" href="https://dl.example/tg.apk">دانلود</a>'
+            . '</article></main></body></html>';
+        $tablePage = new WebPage('https://soft.example/tg', 'text/html', $tableHtml);
+        $this->assertSame('11.5.2', $tablePage->appVersion());
+        $this->assertSame('11.5.2', $tablePage->structuredApp()['version']);
+
+        $persianOnly = new WebPage('https://soft.example/p', 'text/html', '<html><body><main><ul><li>نسخه برنامه: ۲.۳۱.۵</li></ul></main></body></html>');
+        $this->assertSame('2.31.5', $persianOnly->appVersion());
+        $this->assertSame('2.31.5', AppFinder::version('نسخه ۲.۳۱.۵'));
+        $this->assertSame('2.31.5', AppFinder::cleanVersion('v۲.۳۱.۵ (جدید)'));
+    }
 }
 
 

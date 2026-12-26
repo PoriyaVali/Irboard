@@ -33,7 +33,7 @@ class AgentController extends Controller
     public function items(Request $request)
     {
         $this->ready();
-        return $this->json(Agent::items($this->kind($request), $request->only(['state', 'source_id', 'page', 'size'])));
+        return $this->json(Agent::items($this->kind($request), $request->only(['state', 'source_id', 'page', 'size', 'q'])));
     }
 
     public function settings(Request $request)
@@ -73,7 +73,7 @@ class AgentController extends Controller
     public function itemAccept(Request $request)
     {
         $this->ready();
-        return $this->json(Agent::accept((array)$request->input('ids', []), $request->only(['sections', 'name', 'description']) ?: null));
+        return $this->json(Agent::accept((array)$request->input('ids', []), $request->only(['sections', 'name', 'description', 'version']) ?: null));
     }
 
     public function itemRefuse(Request $request)
@@ -85,6 +85,6 @@ class AgentController extends Controller
     public function itemAgain(Request $request)
     {
         $this->ready();
-        return $this->json(Agent::again((array)$request->input('ids', [])));
+        return $this->json(Agent::again((array)$request->input('ids', []), $request->boolean('publish', false)));
     }
 }

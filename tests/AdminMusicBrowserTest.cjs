@@ -26,6 +26,8 @@ function fresh() {
             { id: 72, source_id: 5, state: 'waiting', name: 'b', note: null, url: 'https://songs.example/72', at: now, track: track(72, { show: false }) }],
         app: { id: 81, source_id: 6, state: 'waiting', name: 'برنامه', note: null, url: 'https://apps.example/81', at: now, platform: 'android', about: 'کوتاه', picture: null, replaces: '1.0', app_id: null,
             app: { package: 'com.example.app', version: '1.1', size: 9000000, hash: 'ab'.repeat(32), signer: 'cd'.repeat(32), needs: 24, runs: ['arm64-v8a'], address: 'https://panel.example/app.apk', builds: 1 } },
+        leftItems: [],
+        storeApps: [{ id: 'tg-android', name: 'تلگرام', version: '11.4.0', size: '45 MB', downloadUrl: 'https://cdn.example/tg-11.4.0.apk', external: true, description: 'پیام‌رسان' }],
         offset: 0, fail: 0, known: null, refuse: null,
     };
 }
@@ -38,14 +40,34 @@ async function answer({ path, method, body, url }) {
         case 'music/upload/begin': return { data: p.known ? { track: p.known } : { id: body.hash, offset: p.offset } };
         case 'music/upload/piece': if (p.fail-- > 0) return { status: 503, message: 'busy' }; return { data: { offset: body.offset + Buffer.from(body.data, 'base64').length } };
         case 'music/upload/finish': { const one = track(50, { title: 'تازه', sections: body.sections, show: body.show }); p.tracks.unshift(one); return { data: one }; }
+        case 'music/track/probe': return { data: { url: 'https://cdn.example/stream-128.mp3', title: 'شب بارانی', artist: EVIL, album: 'آلبوم', format: 'mp3', bitrate: 128, duration: 195000, size: 3200000, https_ok: true } };
+        case 'music/track/stream': {
+            const one = track(60, { title: body.title || 'پخش آنلاین', artist: body.artist || 'خواننده', sections: body.sections || [], show: body.show !== false, stream_url: body.url, external: true });
+            p.tracks.unshift(one);
+            return { data: one };
+        }
         case 'music/track/save': { const one = p.tracks.concat(p.waiting.map(w => w.track)).find(t => t.id === body.id); Object.assign(one, { title: body.title ?? one.title, show: body.show ?? one.show, sections: body.sections ?? one.sections }); return { data: one }; }
         case 'music/track/change': case 'music/track/drop': await delay(150); return { data: body.ids.length };
         case 'music/section/save': return { data: 9 };
         case 'agent/fetch': { const app = url.searchParams.get('kind') === 'app', waiting = app ? [p.app].filter(Boolean) : p.waiting;
-            return { data: { settings: { notify: true }, sources: app ? [] : [p.source], counts: { waiting: waiting.length, missing: 1 }, waiting, last_run: Math.floor(Date.now() / 1000) } }; }
-        case 'agent/items': return { data: { total: url.searchParams.get('state') === 'waiting' ? p.waiting.length : 1, items: [{ id: 90, source_id: 5, state: 'missing', name: EVIL, note: null, url: null, at: 1700000000, track: null }] } };
+            const counts = { waiting: waiting.length, missing: 1 };
+            if (p.leftItems.length) counts.old = p.leftItems.length;
+            return { data: { settings: { notify: true }, sources: app ? [] : [p.source], counts, waiting, last_run: Math.floor(Date.now() / 1000) } }; }
+        case 'agent/items': {
+            const st = url.searchParams.get('state');
+            if (st === 'left') {
+                const q = (url.searchParams.get('q') || '').trim();
+                const items = q ? p.leftItems.filter(it => (it.name + ' ' + (it.note || '')).includes(q)) : p.leftItems;
+                return { data: { total: items.length, items } };
+            }
+            return { data: { total: st === 'waiting' ? p.waiting.length : 1, items: [{ id: 90, source_id: 5, state: 'missing', name: EVIL, note: null, url: null, at: 1700000000, track: null }] } };
+        }
         case 'agent/item/accept': case 'agent/item/refuse': p.waiting = p.waiting.filter(w => !body.ids.includes(w.id)); if (p.app && body.ids.includes(p.app.id)) p.app = null; return { data: body.ids.length };
+        case 'agent/item/again': return { data: (body.ids || []).length };
         case 'agent/source/test': return { data: { title: 'x', found: 2, how: 'page', names: [EVIL, 'دو'] } };
+        case 'appstore/list': return { data: { banners: [], categories: [{ id: 'android', title: 'اندروید', icon: '🤖', apps: p.storeApps }] } };
+        case 'appstore/probe-url': return { data: { name: 'واتساپ', platform: 'android', version: '2.26.4', size: '62 MB', downloadUrl: 'https://cdn.example/wa-2.26.4.apk', description: 'پیام‌رسان سریع', external: true, https_ok: true } };
+        case 'appstore/save-app': return { data: true, app: body };
         default: return { data: method === 'POST' ? true : [] };
     }
 }
@@ -173,7 +195,7 @@ test('what an agent found is published, refused or corrected, and sources are en
     await page.click('text=+ منبع تازه'); await page.type('.imu-box input', 'https://songs.example'); await page.type('.imu-box textarea', 'سارا – باران');
     await page.click('.imu-box .imu-chips >> text=🎤 پاپ'); await page.click('.imu-box >> text=ذخیره'); await page.wait(`!document.querySelector('.imu-box')`);
     assert.deepEqual(admin.sent('agent/source/save'), [{ kind: 'music', address: 'https://songs.example', wanted: 'سارا – باران', name: '', every: 360, per_day: '10', auto: false, enabled: true, options: { sections: [1], quality: 128, old: false, search: true } }]);
-    await page.click('[data-source="5"] >> text=اکنون نگاه کن'); await page.wait(`document.getElementById('imu-say')`);
+    await page.click('[data-source="5"] >> text=اکنون نگاه کن'); await page.find('text=تا یک دقیقهٔ دیگر شروع می‌کند');
     assert.deepEqual(admin.sent('agent/source/run'), [{ id: 5 }]);
     await page.click('.imu-list.quiet >> text=دوباره'); await page.find('text=تا یک دقیقهٔ دیگر دوباره امتحان می‌شود');
     assert.deepEqual(admin.sent('agent/item/again'), [{ ids: [90] }]);
@@ -243,6 +265,106 @@ test('lightweight AI modal, score pills and advanced source filters work safely'
     assert.equal(saved.options.exclude, 'مداحی');
     assert.equal(saved.options.skip_remix, true);
     void orig;
+    await page.close();
+});
+
+test('online streaming modal, skipped-item manual override, and link_only source toggle work safely', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    panel.leftItems = [
+        { id: 91, source_id: 5, state: 'old', name: 'سارا – باران قدیمی', note: 'از قبل در سایت بود یا از سقف روزانه بیشتر بود', url: 'https://songs.example/old-1', at: now, track: null },
+        { id: 92, source_id: 5, state: 'old', name: 'مهراد – نسیم روزانه', note: 'از قبل در سایت بود یا از سقف روزانه بیشتر بود', url: 'https://songs.example/old-2', at: now, track: null },
+    ];
+    const page = await admin.open('/music');
+    await page.wait(`document.querySelectorAll('#irboard-music .imu-row').length===3`);
+
+    // 1. Add external online stream track via modal (probe + submit + XSS safety).
+    await page.click('text=🌐 افزودن لینک پخش آنلاین');
+    await page.type('.imu-box input', 'https://songs.example/page/shab');
+    await page.click('.imu-box >> text=بررسی خودکار لینک');
+    await page.wait(`document.querySelector('.imu-box .imu-report') && document.querySelector('.imu-box .imu-report').textContent.includes('✓ معتبر') && !document.querySelector('.imu-box .imu-report').textContent.includes('[object')`);
+    await page.click('.imu-box >> text=افزودن پخش آنلاین');
+    await page.wait(`!document.querySelector('.imu-box')`);
+    await page.find('text=لینک پخش آنلاین اضافه شد (بدون اشغال فضای سرور)');
+    assert.deepEqual(admin.sent('music/track/probe'), [{ url: 'https://songs.example/page/shab' }]);
+    const streamed = admin.sent('music/track/stream')[0];
+    assert.equal(streamed.url, 'https://cdn.example/stream-128.mp3');
+    assert.equal(streamed.title, 'شب بارانی');
+    assert.equal(streamed.artist, EVIL);
+    assert.equal(streamed.probe, true);
+    assert.ok((await page.text('.imu-row[data-id="60"]')).includes('🌐 پخش آنلاین'));
+    assert.equal(await page.evaluate('window.pwned'), undefined, 'streamed artist never becomes markup');
+    assert.equal(await page.evaluate(`document.querySelectorAll('#irboard-music img,.imu-box img').length`), 0);
+
+    // 2. Agent tab -> "کنار گذاشته" (left) tab: manual single add, single add+publish, and bulk add+publish.
+    await page.click('[data-tab=agent]');
+    await page.click('.imu-tabs.inner >> text=کنار گذاشته (۲)');
+    await page.find('[data-other-item="91"]');
+    await page.find('[data-other-item="92"]');
+
+    await page.click('[data-other-item="91"] >> text=افزودن دستی');
+    await page.find('text=۱ مورد برای افزودن دستی در صف قرار گرفت');
+    await page.click('[data-other-item="92"] >> text=افزودن و انتشار');
+    await page.find('text=۱ مورد برای افزودن و انتشار فوری در صف قرار گرفت');
+
+    // Select all on page and bulk add + publish immediately.
+    await page.click('.imu-list.quiet .imu-count input[type=checkbox]');
+    await page.find('text=۲ مورد انتخاب شده');
+    await page.click('.imu-agent .imu-bulk >> text=افزودن و انتشار فوری');
+    await page.find('text=۲ مورد برای افزودن و انتشار فوری در صف قرار گرفت');
+    assert.deepEqual(admin.sent('agent/item/again'), [
+        { ids: [91] },
+        { ids: [92], publish: true },
+        { ids: [91, 92], publish: true },
+    ]);
+
+    // 3. New source dialog: enable link_only toggle in advanced options.
+    await page.click('text=+ منبع تازه');
+    await page.type('.imu-box input', 'https://songs.example/stream-only');
+    await page.click('.imu-box .imu-adv > summary');
+    await page.evaluate(`(function(){
+        var box = document.querySelector('.imu-box');
+        var lo = Array.from(box.querySelectorAll('.imu-adv label.imu-toggle')).find(function(l){ return l.textContent.includes('پخش آنلاین'); });
+        if (lo) lo.querySelector('input').click();
+    })()`);
+    await page.click('.imu-box >> text=ذخیره');
+    await page.wait(`!document.querySelector('.imu-box')`);
+    assert.equal(admin.sent('agent/source/save')[0].options.link_only, true);
+    await page.close();
+});
+
+test('store admin direct link probe, external chip, and app agent version override work', async () => {
+    const page = await admin.open('/store');
+
+    // 1. Apps tab shows external chip and modal supports direct link probe + installer upload button.
+    await page.click('[data-t=apps]');
+    await page.find('text=تلگرام');
+    assert.ok((await page.text('#dprBody')).includes('🌐 لینک مستقیم'));
+
+    await page.click('#dprNew');
+    await page.find('#apUp');
+    await page.find('#apPr');
+    await page.type('#apU', 'https://apps.example/whatsapp');
+    await page.click('#apPr');
+    await page.wait(`document.getElementById('apSt') && document.getElementById('apSt').textContent.includes('✓ لینک مستقیم معتبر')`);
+    assert.deepEqual(admin.sent('appstore/probe-url'), [{ url: 'https://apps.example/whatsapp', category: 'android' }]);
+    assert.deepEqual(await page.evaluate(`[document.getElementById('apN').value,document.getElementById('apV').value,document.getElementById('apS').value,document.getElementById('apU').value]`),
+        ['واتساپ', '2.26.4', '62 MB', 'https://cdn.example/wa-2.26.4.apk']);
+    await page.click('.dpr-box >> text=ذخیره');
+    await page.wait(`!document.querySelector('.dpr-modal')`);
+    assert.equal(admin.sent('appstore/save-app')[0].version, '2.26.4');
+
+    // 2. App Agent tab -> Edit & Accept sends modified version to agent/item/accept.
+    await page.click('[data-t=agent]');
+    await page.find('[data-item="81"]');
+    await page.click('[data-item="81"] >> text=ویرایش و تأیید');
+    await page.evaluate(`(function(){
+        var inputs = document.querySelectorAll('.imu-box input');
+        inputs[1].value = '1.2.5';
+        inputs[1].dispatchEvent(new Event('input', {bubbles: true}));
+    })()`);
+    await page.click('.imu-box >> text=تأیید');
+    await page.wait(`!document.querySelector('[data-item="81"]')`);
+    assert.deepEqual(admin.sent('agent/item/accept'), [{ ids: [81], name: 'برنامه', description: 'کوتاه', version: '1.2.5' }]);
     await page.close();
 });
 

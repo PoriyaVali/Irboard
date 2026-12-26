@@ -46,7 +46,8 @@ final class MusicAgent
         if ($source->address === null) return [$new, $state];
 
         $first = empty($state['mode']);
-        $found = SongFinder::look($source->address, $state, (int)$options['quality']);
+        $maxAge = (int)($options['max_age_days'] ?? 0);
+        $found = SongFinder::look($source->address, $state, (int)$options['quality'], $maxAge);
         $state = $found['state'] + $state;
         // The oldest first: among songs added together the newest should end up on top.
         $new += Agent::note($source, array_reverse(array_map([self::class, 'asItem'], $found['songs'])));
@@ -58,7 +59,7 @@ final class MusicAgent
             $number = $state['page'] ?? 2;
             while ($number < 500 && self::open($source) < $keep) {
                 try {
-                    $older = SongFinder::older($source->address, $state, $number, (int)$options['quality']);
+                    $older = SongFinder::older($source->address, $state, $number, (int)$options['quality'], $maxAge);
                 } catch (WebTrouble $e) {
                     if ($e->passing) break;
                     $older = [];
@@ -195,8 +196,10 @@ final class MusicAgent
                     if ($music['artist'] !== null) $data['ld_artist'] = $music['artist'];
                     if ($music['album'] !== null) $data['ld_album'] = $music['album'];
                     if (array_filter($credits)) $data['credits'] = array_filter($credits);
-                    $lyrics = $page->lyrics();
-                    if ($lyrics !== null) $data['lyrics'] = $lyrics;
+                    if (!empty($options['fetch_lyrics'])) {
+                        $lyrics = $page->lyrics();
+                        if ($lyrics !== null) $data['lyrics'] = $lyrics;
+                    }
                     $pictures = $page->pictures((string)($data['title'] ?? ''), true);
                     if (!empty($data['picture']) && !in_array($data['picture'], $pictures, true)) $pictures[] = $data['picture'];
                     if ($pictures) {
@@ -208,6 +211,10 @@ final class MusicAgent
             }
         }
 
+        if (!empty($options['link_only'])) {
+            self::fetch($item, $source, $data, $options, $files, null);
+            return;
+        }
         $path = MusicFiles::ready(MusicFiles::incoming()) . '/agent-' . $item->id;
         try {
             self::fetch($item, $source, $data, $options, $files, $path);
@@ -227,25 +234,38 @@ final class MusicAgent
         Agent::change($item, ['state' => Agent::OPENED, 'done_at' => time(), 'note' => count($songs) . ' آهنگ در این صفحه بود']);
     }
 
-    private static function fetch(object $item, object $source, array $data, array $options, array $files, string $path): void
+    private static function fetch(object $item, object $source, array $data, array $options, array $files, ?string $path): void
     {
+        $linkOnly = !empty($options['link_only']) || $path === null;
         $minDuration = max(15, (int)($options['min_duration'] ?? 45)) * 1000;
         $maxDuration = (int)($options['max_duration'] ?? 0) * 1000;
         $minBitrate = (int)($options['min_bitrate'] ?? 0);
         $tags = null;
         $trouble = null;
         $got = [];
+        $inspected = null;
         foreach (array_slice($files, 0, self::TRIES) as $url) {
-            $room = MusicFiles::room();
-            if ($room !== null && $room < 50 * 1048576) throw new WebTrouble('فضای خالی سرور کافی نیست', true);
-            try {
-                $got = WebReader::file($url, $path, MusicUploads::MAX_BYTES, false, $data['from'] ?? null, 900);
-            } catch (WebTrouble $e) {
-                // The better reason to give: one that may pass.
-                if (!$trouble || $e->passing) $trouble = $e;
-                continue;
+            if ($linkOnly) {
+                try {
+                    $inspected = WebReader::inspectAudio($url, MusicUploads::MAX_BYTES, false, $data['from'] ?? null, 180);
+                    $tags = $inspected['tags'];
+                    $got = ['name' => $inspected['name'], 'url' => $inspected['url']];
+                } catch (WebTrouble $e) {
+                    if (!$trouble || $e->passing) $trouble = $e;
+                    continue;
+                }
+            } else {
+                $room = MusicFiles::room();
+                if ($room !== null && $room < 50 * 1048576) throw new WebTrouble('فضای خالی سرور کافی نیست', true);
+                try {
+                    $got = WebReader::file($url, $path, MusicUploads::MAX_BYTES, false, $data['from'] ?? null, 900);
+                } catch (WebTrouble $e) {
+                    // The better reason to give: one that may pass.
+                    if (!$trouble || $e->passing) $trouble = $e;
+                    continue;
+                }
+                $tags = AudioTags::read($path);
             }
-            $tags = AudioTags::read($path);
             if ($tags && $tags['duration'] >= $minDuration) {
                 if ($maxDuration > 0 && $tags['duration'] > $maxDuration) {
                     $trouble = new WebTrouble('مدت این آهنگ بیشتر از حد مجاز منبع است');
@@ -258,18 +278,19 @@ final class MusicAgent
                 $trouble = new WebTrouble($tags ? 'فایل فقط نمونهٔ کوتاهی از آهنگ است' : 'فایل این نشانی آهنگ نیست');
             }
             $tags = null;
-            WebReader::forget($path);
+            $inspected = null;
+            if ($path !== null) WebReader::forget($path);
         }
         if (!$tags) throw $trouble ?? new WebTrouble('فایل آهنگ دریافت نشد', true);
 
-        $hash = hash_file('sha256', $path);
+        $hash = $linkOnly ? (string)$inspected['hash'] : hash_file('sha256', $path);
         $twin = MusicTrack::where('hash', $hash)->first();
         if ($twin) {
             self::same($item, $twin, 'همین فایل در موزیک هست');
             return;
         }
 
-        [$known, $doubt] = self::names($tags, $data, $got['name']);
+        [$known, $doubt] = self::names($tags, $data, $got['name'], !empty($options['prefer_persian']));
         if (empty($data['anyway'])) {
             foreach (self::library() as $song) {
                 if (SongNames::same($known['artist'] ?? null, $known['title'] ?? null, $tags['duration'], $song->artist, $song->title, $song->duration)) {
@@ -282,7 +303,7 @@ final class MusicAgent
         $called = trim(($known['artist'] ?? '') . ' - ' . ($known['title'] ?? ''), ' -');
 
         // Apply smart source filters only to automatic site discovery (never block explicit admin requests).
-        if ($wanted === null && empty($item->asked) && empty($data['anyway'])) {
+        if ($wanted === null && empty($item->asked) && empty($data['anyway']) && empty($data['manual'])) {
             $filterText = trim($called . ' ' . ($data['title'] ?? '') . ' ' . implode(' ', $data['words'] ?? []));
             if (!AgentBrain::allowedByKeywords($filterText, $options)) {
                 Agent::change($item, ['state' => Agent::OLD, 'name' => $called !== '' ? $called : $item->name, 'done_at' => time(), 'note' => 'با فیلتر کلمات منبع مطابقت نداشت']);
@@ -313,7 +334,7 @@ final class MusicAgent
         [$picture, $dropPicture] = self::picture($tags, $data, $known['artist'] ?? null, $host);
         if ($picture !== null) $known['picture'] = $picture;
         elseif ($dropPicture) $known['drop_picture'] = true;
-        if ($tags['lyrics'] === null && !empty($data['lyrics'])) $known['lyrics'] = (string)$data['lyrics'];
+        if (!empty($options['fetch_lyrics']) && $tags['lyrics'] === null && !empty($data['lyrics'])) $known['lyrics'] = (string)$data['lyrics'];
         $lyrics = $tags['lyrics'] ?? ($known['lyrics'] ?? null);
 
         $allSections = MusicSection::orderBy('sort')->pluck('name', 'id')->all();
@@ -334,14 +355,31 @@ final class MusicAgent
             'host' => $host,
             'doubt' => $doubt,
             'wanted' => $wanted,
+            'link_only' => $linkOnly,
             'min_score' => $minScore,
         ]) : null;
-        $show = $source->auto && $doubt === null;
-        if ($show && $brain !== null && $brain['score'] < $minScore) {
+        $publishNow = !empty($data['publish_now']);
+        $show = ($source->auto || $publishNow) && $doubt === null;
+        if ($show && !$publishNow && $brain !== null && $brain['score'] < $minScore) {
             $show = false;
             $doubt = "امتیاز هوش مصنوعی ({$brain['score']}٪) کمتر از حد مجاز ({$minScore}٪) است";
         }
-        $track = MusicLibrary::addTrack($path, $hash, $got['name'], $sections, (bool)$show, array_filter($known, fn ($v) => $v !== null && $v !== ''));
+        if ($linkOnly) {
+            $track = MusicLibrary::addStream([
+                'url' => $inspected['url'],
+                'title' => $known['title'] ?? null,
+                'artist' => $known['artist'] ?? null,
+                'album' => $known['album'] ?? null,
+                'lyrics' => $known['lyrics'] ?? null,
+                'picture_bytes' => $known['picture'] ?? null,
+                'drop_picture' => !empty($known['drop_picture']),
+                'sections' => $sections,
+                'show' => (bool)$show,
+                'probe' => false,
+            ], $inspected);
+        } else {
+            $track = MusicLibrary::addTrack($path, $hash, $got['name'], $sections, (bool)$show, array_filter($known, fn ($v) => $v !== null && $v !== ''));
+        }
         self::$library = null;
         Agent::change($item, [
             'state' => $show ? Agent::ADDED : Agent::WAITS,
@@ -356,6 +394,8 @@ final class MusicAgent
                 'words' => array_slice($data['words'] ?? [], 0, 12),
                 'file' => array_filter(['title' => $tags['title'], 'artist' => $tags['artist']]),
                 'brain' => $brain,
+                'link_only' => $linkOnly ? true : null,
+                'stream_url' => $linkOnly ? $inspected['url'] : null,
             ]),
         ]);
         // Nobody has to look for it any more.
@@ -405,7 +445,7 @@ final class MusicAgent
      * letters, though, and the Persian names on the page: where the page names
      * both singer and song in Persian, that is how people look for the song.
      */
-    private static function names(array $tags, array $data, string $file): array
+    private static function names(array $tags, array $data, string $file, bool $preferPersian = true): array
     {
         $credits = is_array($data['credits'] ?? null) ? $data['credits'] : [];
         $tagTitle = AudioTags::name(AgentBrain::cleanWatermark($tags['title']));
@@ -428,13 +468,13 @@ final class MusicAgent
         $album = $tagAlbum ?? $credAlbum ?? (isset($data['ld_album']) ? AudioTags::name(AgentBrain::cleanWatermark((string)$data['ld_album'])) : null);
         $persian = fn (?string $s) => $s !== null && preg_match('/\p{Arabic}/u', $s);
         $whole = $tagTitle !== null && $tagArtist !== null;
-        if ($page['sure'] && (!$whole || ($persian($page['title']) && !$persian($tagTitle) && !$persian($tagArtist)))) {
+        if ($page['sure'] && (!$whole || ($preferPersian && $persian($page['title']) && !$persian($tagTitle) && !$persian($tagArtist)))) {
             return [['title' => $page['title'], 'artist' => $page['artist'], 'album' => $album], null];
         }
-        if ($credTitle !== null && $credArtist !== null && (!$whole || ($persian($credTitle) && !$persian($tagTitle) && !$persian($tagArtist)))) {
+        if ($credTitle !== null && $credArtist !== null && (!$whole || ($preferPersian && $persian($credTitle) && !$persian($tagTitle) && !$persian($tagArtist)))) {
             return [['title' => $credTitle, 'artist' => $credArtist, 'album' => $album], null];
         }
-        if ($ldTitle !== null && $ldArtist !== null && (!$whole || ($persian($ldTitle) && !$persian($tagTitle) && !$persian($tagArtist)))) {
+        if ($ldTitle !== null && $ldArtist !== null && (!$whole || ($preferPersian && $persian($ldTitle) && !$persian($tagTitle) && !$persian($tagArtist)))) {
             return [['title' => $ldTitle, 'artist' => $ldArtist, 'album' => $album], null];
         }
         // "Singer - Song" in the title field, with nothing in the singer's.

@@ -265,8 +265,9 @@ var player = null;
 function play(track) {
   if (player && player.id === track.id) { stop(); return; }
   stop();
-  var audio = h('audio', {controls: true, autoplay: true, preload: 'auto', src: '/music/' + track.file, onended: stop, onerror: function () { say('این آهنگ پخش نشد', true); stop(); }});
-  player = {id: track.id, box: h('div.imu-player', {}, h('span', {}, track.title + (track.artist ? ' – ' + track.artist : '')), audio, button('✕', stop, 'x', {'aria-label': 'بستن پخش'}))};
+  var src = track.stream_url || ('/music/' + track.file);
+  var audio = h('audio', {controls: true, autoplay: true, preload: 'auto', src: src, onended: stop, onerror: function () { say('این آهنگ پخش نشد', true); stop(); }});
+  player = {id: track.id, box: h('div.imu-player', {}, h('span', {}, track.title + (track.artist ? ' – ' + track.artist : '') + (track.external || track.stream_url ? ' (پخش آنلاین)' : '')), audio, button('✕', stop, 'x', {'aria-label': 'بستن پخش'}))};
   document.body.appendChild(player.box);
   marks();
 }
@@ -365,8 +366,8 @@ function songs() {
   var file = h('input', {type: 'file', multiple: true, accept: '.mp3,.m4a,audio/mpeg,audio/mp4', hidden: true, onchange: function () { take(file.files); file.value = ''; }});
   var drop = h('div.imu-drop', {ondragover: function (event) { event.preventDefault(); drop.classList.add('over'); }, ondragleave: function () { drop.classList.remove('over'); },
     ondrop: function (event) { event.preventDefault(); drop.classList.remove('over'); dropped(event.dataTransfer); }},
-    h('div', {}, h('b', {}, 'آهنگ‌ها را این‌جا رها کنید'), h('small', {}, 'چند آهنگ یا یک پوشه با هم؛ MP3 و M4A تا ' + size(data.storage.max_file) + '. نام، خواننده و تصویر از خود فایل خوانده می‌شود.')),
-    button('انتخاب فایل', function () { file.click(); }, 'g'), file);
+    h('div', {}, h('b', {}, 'آهنگ‌ها را این‌جا رها کنید'), h('small', {}, 'چند آهنگ یا یک پوشه با هم؛ MP3 و M4A تا ' + size(data.storage.max_file) + '. یا با لینک مستقیم بدون بارگذاری روی سرور پخش آنلاین اضافه کنید.')),
+    h('div', {}, button('انتخاب فایل', function () { file.click(); }, 'g'), button('🌐 افزودن لینک پخش آنلاین', function () { addStreamSong(); }, 'l')), file);
   uploads.box = h('div.imu-uploads');
   var list = h('div.imu-list'), bulk = h('div.imu-bulk'), foot = h('div.imu-more');
   function refresh() { drawSongs(list, bulk, foot, refresh); }
@@ -377,15 +378,60 @@ function songs() {
     uploads.box,
     h('div.imu-line.tools', {},
       h('input', {type: 'search', placeholder: 'جست‌وجوی نام، خواننده یا آلبوم', value: view.search, 'aria-label': 'جست‌وجو', oninput: function (event) { view.search = event.target.value; view.count = PAGE; refresh(); }}),
-      select([['', 'همهٔ بخش‌ها'], ['none', 'بدون بخش'], ['hidden', 'پنهان‌ها']].concat(sectionOptions()), view.section, function (value) { view.section = value; view.count = PAGE; refresh(); }),
+      select([['', 'همهٔ بخش‌ها'], ['external', '🌐 پخش آنلاین'], ['none', 'بدون بخش'], ['hidden', 'پنهان‌ها']].concat(sectionOptions()), view.section, function (value) { view.section = value; view.count = PAGE; refresh(); }),
       select([['new', 'تازه‌ترین'], ['plays', 'پرشنونده‌ترین'], ['downloads', 'پردانلودترین'], ['title', 'نام آهنگ'], ['artist', 'نام خواننده']], view.sort, function (value) { view.sort = value; refresh(); })),
     bulk, list, foot]);
   drawUploads();
   refresh();
 }
+function addStreamSong() {
+  var url = h('input', {placeholder: 'https://dl.example.com/song.mp3 یا نشانی صفحهٔ آهنگ', style: 'direction:ltr'});
+  var title = h('input', {maxlength: '160', placeholder: 'خودکار از لینک یا تگ خوانده می‌شود'});
+  var artist = h('input', {maxlength: '160'});
+  var album = h('input', {maxlength: '160'});
+  var lyrics = h('textarea', {rows: '4', placeholder: 'اختیاری'});
+  var inside = chips(sectionOptions(), uploads.sections.slice());
+  var show = toggle('در برنامه دیده شود', uploads.show);
+  var directOnly = toggle('ثبت مستقیم بدون بررسی از سرور', false, null, 'اگر لینک فقط برای کاربران داخل ایران باز است، این گزینه را بزنید و نام آهنگ را دستی وارد کنید.');
+  var report = h('div.imu-report');
+  var coverUrl = '';
+  var probeBtn = button('بررسی خودکار لینک', function (e) {
+    fill(report, 'در حال بررسی لینک و خواندن مشخصات…');
+    busy(e, function () {
+      return ask('/music/track/probe', {url: url.value}).then(function (got) {
+        if (got.url) url.value = got.url;
+        if (got.title && !title.value.trim()) title.value = got.title;
+        if (got.artist && !artist.value.trim()) artist.value = got.artist;
+        if (got.album && !album.value.trim()) album.value = got.album;
+        if (got.lyrics && !lyrics.value.trim()) lyrics.value = got.lyrics;
+        coverUrl = got.cover_url || '';
+        fill(report, h('b', {}, '✓ معتبر (', bits([got.format && got.format.toUpperCase(), got.bitrate && num(got.bitrate) + ' kbps', length(got.duration), size(got.size)]), ')'),
+          got.https_ok === false && h('div.imu-warn', {}, 'نشانی http است؛ اگر پخش روی اندروید خطا داد از لینک https استفاده کنید.'));
+      }, function (error) { fill(report, h('span.imu-warn', {}, error.message)); });
+    });
+  }, 'l');
+  dialog('🌐 افزودن آهنگ پخش آنلاین (بدون بارگذاری روی سرور)', h('div', {},
+    field('نشانی لینک مستقیم صوتی یا صفحهٔ آهنگ', url, 'فایل صوتی روی سرور شما ذخیره نمی‌شود و مستقیماً از لینک مبدا پخش می‌شود.'),
+    h('div.imu-line', {}, probeBtn, report),
+    h('div.imu-grid', {}, field('نام آهنگ', title), field('خواننده', artist), field('آلبوم (اختیاری)', album)),
+    data.sections.length > 0 && h('div.imu-field', {}, h('span', {}, 'بخش‌ها'), inside),
+    field('متن آهنگ (اختیاری)', lyrics), show, directOnly), [
+    ['افزودن پخش آنلاین', function (d) {
+      var payload = {url: url.value, title: title.value, artist: artist.value, album: album.value, lyrics: lyrics.value, sections: inside.value(), show: show.input.checked, probe: !directOnly.input.checked};
+      if (coverUrl) payload.cover_url = coverUrl;
+      return ask('/music/track/stream', payload).then(function (track) {
+        put(track);
+        d.close();
+        say('لینک پخش آنلاین اضافه شد (بدون اشغال فضای سرور)');
+        redraw();
+      });
+    }, 'g']
+  ], true);
+}
 function found() {
   var words = plain(view.search).split(' ').filter(Boolean);
   var rows = data.tracks.filter(function (one) {
+    if (view.section === 'external' && !(one.external || one.stream_url)) return false;
     if (view.section === 'none' && one.sections.length) return false;
     if (view.section === 'hidden' && one.show) return false;
     if (Number(view.section) && one.sections.indexOf(Number(view.section)) < 0) return false;
@@ -428,7 +474,7 @@ function songRow(one, refresh) {
     }}),
     cover(one),
     h('div.imu-name', {}, h('b', {}, one.title), h('span', {}, one.artist || one.album ? bits([one.artist, one.album]) : 'بدون نام خواننده')),
-    h('div.imu-tags', {}, !one.show && h('i.off', {}, 'پنهان'), one.sections.map(function (id) { var s = section(id); return s && h('i', {}, s.name); }), one.lyrics && h('i', {}, 'متن')),
+    h('div.imu-tags', {}, (one.external || one.stream_url) && h('i.imu-ai.hi', {}, '🌐 پخش آنلاین'), !one.show && h('i.off', {}, 'پنهان'), one.sections.map(function (id) { var s = section(id); return s && h('i', {}, s.name); }), one.lyrics && h('i', {}, 'متن')),
     h('div.imu-meta', {}, h('span', {title: 'مدت'}, length(one.duration)), h('span', {title: 'پخش'}, '▶ ' + num(one.plays)), h('span', {title: 'دانلود'}, '⬇ ' + num(one.downloads))),
     h('div.imu-acts', {}, button('ویرایش', function () { editSong(one); }, 'l'),
       button(one.show ? 'پنهان' : 'نمایش', function (e) { busy(e, function () { return ask('/music/track/save', {id: one.id, show: !one.show}).then(function (track) { put(track); refresh(); }); }); }, 'l')));
@@ -440,14 +486,18 @@ function dropSongs(ids, after) {
 }
 function editSong(one, saved) {
   var title = h('input', {value: one.title, maxlength: '160'}), artist = h('input', {value: one.artist || '', maxlength: '160'}), album = h('input', {value: one.album || '', maxlength: '160'});
+  var streamInput = (one.external || one.stream_url) ? h('input', {value: one.stream_url || '', style: 'direction:ltr', maxlength: '1000'}) : null;
   var lyrics = h('textarea', {rows: '7', placeholder: 'هر خط آهنگ در یک خط'}, one.lyrics || '');
   var image = pictureField(one.cover ? '/music/' + one.cover : null, '♪', ['cover', 'remove_cover']);
   var inside = chips(sectionOptions(), one.sections), show = toggle('در برنامه دیده شود', one.show);
   dialog('ویرایش آهنگ', h('div', {}, image, h('div.imu-grid', {}, field('نام آهنگ', title), field('خواننده', artist), field('آلبوم', album)),
+    streamInput && field('لینک پخش آنلاین (بدون ذخیره روی سرور)', streamInput),
     data.sections.length > 0 && h('div.imu-field', {}, h('span', {}, 'بخش‌ها'), inside), field('متن آهنگ', lyrics), show,
-    h('p.imu-note', {}, bits([size(one.size), one.bitrate && num(one.bitrate) + ' kbps', length(one.duration), 'افزوده‌شده ' + ago(one.added)]))), [
+    h('p.imu-note', {}, bits([one.external || one.stream_url ? 'پخش آنلاین (بدون اشغال فضا)' : size(one.size), one.bitrate && num(one.bitrate) + ' kbps', length(one.duration), 'افزوده‌شده ' + ago(one.added)]))), [
     ['ذخیره', function (d) {
-      return ask('/music/track/save', Object.assign({id: one.id, title: title.value, artist: artist.value, album: album.value, lyrics: lyrics.value, show: show.input.checked, sections: inside.value()}, image.value()))
+      var payload = Object.assign({id: one.id, title: title.value, artist: artist.value, album: album.value, lyrics: lyrics.value, show: show.input.checked, sections: inside.value()}, image.value());
+      if (streamInput && streamInput.value.trim() !== (one.stream_url || '')) payload.stream_url = streamInput.value.trim();
+      return ask('/music/track/save', payload)
         .then(function (track) { put(track); d.close(); say('ذخیره شد'); if (saved) saved(track); else redraw(); });
     }, 'g'],
     ['حذف آهنگ', function (d) { dropSongs([one.id], d.close); }, 'r']], true);
@@ -720,7 +770,7 @@ var STATES = {'new': 'در صف', waiting: 'منتظر شما', added: 'اضاف
 var asked = 0; // each time the panel is drawn the older ones stop looking for news
 
 function agent(kind, box) {
-  var song = kind === 'music', mine = ++asked, timer = 0, seen = '', all = null, picked = {}, group = 'done', sheet = 1;
+  var song = kind === 'music', mine = ++asked, timer = 0, seen = '', all = null, picked = {}, otherPicked = {}, otherQuery = '', group = 'done', sheet = 1;
   var state = h('div.imu-line'), waits = h('div'), sources = h('div.imu-list'), others = h('div');
   fill(box, h('div.imu-agent', {}, state, waits,
     h('div.imu-line.spread', {}, h('h5.imu-sub', {}, 'منابع'), button('+ منبع تازه', function () { editSource(null); }, 'g')), sources, others));
@@ -827,7 +877,7 @@ function agent(kind, box) {
     if (!track) return h('div.imu-row', {}, pick(one), h('div.imu-name', {}, h('b', {}, one.name), brainWhy(one)), h('div.imu-tags', {}, brainPill(one)), answers(one));
     return h('div.imu-row', {'data-item': String(one.id)}, pick(one), cover(track),
       h('div.imu-name', {}, h('b', {}, track.title), h('span', {}, bits([track.artist || 'خواننده نامشخص', length(track.duration), track.bitrate && num(track.bitrate) + ' kbps'])), brainWhy(one), one.note && h('em.imu-warn', {}, one.note)),
-      h('div.imu-tags', {}, brainPill(one), track.sections.map(function (id) { var s = data && section(id); return s && h('i', {}, s.name); }), !track.sections.length && h('i.off', {}, 'بدون بخش'), link(one.url, 'صفحهٔ آهنگ')),
+      h('div.imu-tags', {}, (track.external || track.stream_url) && h('i.imu-ai.hi', {}, '🌐 پخش آنلاین'), brainPill(one), track.sections.map(function (id) { var s = data && section(id); return s && h('i', {}, s.name); }), !track.sections.length && h('i.off', {}, 'بدون بخش'), link(one.url, 'صفحهٔ آهنگ')),
       answers(one, button('ویرایش', function () { editSong(track, function () { again(); }); }, 'l')));
   }
   function appItem(one) {
@@ -838,22 +888,29 @@ function agent(kind, box) {
         one.replaces && h('span', {}, 'جای نسخهٔ ' + one.replaces + ' را می‌گیرد'), one.note && h('em.imu-warn', {}, one.note),
         app && h('details', {}, h('summary', {}, 'مشخصات فایل'), h('div.imu-facts', {}, app.package && h('div', {}, 'شناسه: ', h('code', {}, app.package)), h('div', {}, 'امضا: ', h('code', {}, app.signer ? app.signer.slice(0, 60) : 'ندارد')),
           h('div', {}, 'SHA-256: ', h('code', {}, app.hash)), h('div', {}, link(app.address, 'دانلود و آزمایش فایل'), ' · ', link('https://www.virustotal.com/gui/file/' + app.hash, 'جست‌وجو در VirusTotal'))))),
-      h('div.imu-tags', {}, brainPill(one), link(one.url, 'صفحهٔ برنامه')),
+      h('div.imu-tags', {}, app && app.external && h('i.imu-ai.hi', {}, '🌐 لینک مستقیم'), brainPill(one), link(one.url, 'صفحهٔ برنامه')),
       answers(one, app && button('ویرایش و تأیید', function () { editApp(one); }, 'l')));
   }
   function editApp(one) {
-    var name = h('input', {value: one.name, maxlength: '120'}), about = h('textarea', {rows: '3', maxlength: '300'}, one.about || '');
-    dialog('ویرایش و تأیید', h('div', {}, field('نام در فروشگاه', name), field('توضیح کوتاه', about)), [['تأیید', function (d) { return accept([one.id], {name: name.value, description: about.value}).then(d.close); }, 'g']]);
+    var origVer = (one.app && one.app.version) ? String(one.app.version) : '';
+    var name = h('input', {value: one.name, maxlength: '120'});
+    var ver = h('input', {value: origVer, maxlength: '32', style: 'direction:ltr', placeholder: 'مثلاً 2.4.1'});
+    var about = h('textarea', {rows: '3', maxlength: '300'}, one.about || '');
+    dialog('ویرایش و تأیید', h('div', {}, field('نام در فروشگاه', name), field('نسخه در فروشگاه', ver), field('توضیح کوتاه', about)), [['تأیید', function (d) {
+      var payload = {name: name.value, description: about.value};
+      if (ver.value.trim() !== origVer) payload.version = ver.value.trim();
+      return accept([one.id], payload).then(d.close);
+    }, 'g']]);
   }
 
   // Where it looks.
   function sourceRow(one) {
-    var last = one.last, counts = one.counts, seconds = one.next_at - Date.now() / 1000, health = one.health || {};
+    var last = one.last, counts = one.counts, seconds = one.next_at - Date.now() / 1000, health = one.health || {}, opts = one.options || {};
     var told = [one.auto ? 'انتشار خودکار' : 'با تأیید شما', (EVERY.filter(function (e) { return e[0] === one.every; })[0] || [0, 'هر ' + num(one.every) + ' دقیقه'])[1], one.per_day ? 'روزی ' + num(one.per_day) + ' مورد' : 'بی‌حد'];
     return h('div.imu-row' + (one.enabled ? '' : '.hidden'), {'data-source': String(one.id)}, h('div.imu-tile', {}, one.address ? '🌐' : '📝'),
       h('div.imu-name', {}, h('b', {}, one.name), one.address && h('span.ltr', {}, readable(one.address)), h('span', {}, bits(told)),
         last && last.trouble ? h('em.imu-warn', {}, last.trouble + ' (' + ago(last.at) + ')') : h('span', {}, !one.enabled ? 'خاموش' : seconds <= 0 ? 'همین حالا نوبت آن است' : last ? 'آخرین نگاه ' + ago(last.at) + '؛ ' + (last['new'] ? num(last['new']) + ' مورد تازه' : 'چیز تازه‌ای نبود') : '')),
-      h('div.imu-tags', {}, health.quiet >= 3 && h('i.imu-ai.mid', {}, 'بازهٔ هوشمند'), ['added', 'waiting', 'offered', 'new', 'failed', 'missing'].map(function (key) { return counts[key] ? h('i' + (key === 'failed' ? '.off' : ''), {}, num(counts[key]) + ' ' + STATES[key]) : null; })),
+      h('div.imu-tags', {}, opts.link_only && h('i.imu-ai.hi', {}, song ? '🌐 پخش آنلاین' : '🌐 لینک مستقیم'), health.quiet >= 3 && h('i.imu-ai.mid', {}, 'بازهٔ هوشمند'), ['added', 'waiting', 'offered', 'new', 'failed', 'missing'].map(function (key) { return counts[key] ? h('i' + (key === 'failed' ? '.off' : ''), {}, num(counts[key]) + ' ' + STATES[key]) : null; })),
       h('div.imu-acts', {}, one.enabled && button('اکنون نگاه کن', function (e) { busy(e, function () { return ask('/agent/source/run', {id: one.id}).then(function () { say('تا یک دقیقهٔ دیگر شروع می‌کند'); return again(); }); }); }, 'l'),
         button('ویرایش', function () { editSource(one); }, 'l'),
         button('حذف', function () { sure('منبع «' + one.name + '» حذف شود؟ آنچه اضافه شده می‌ماند و آنچه منتظر تأیید است می‌رود.' + (song ? '' : ' نسخه‌های تازهٔ برنامه‌هایش هم دیگر دنبال نمی‌شود.'), 'حذف', function () { return ask('/agent/source/drop', {id: one.id}).then(again); }); }, 'r')));
@@ -877,27 +934,34 @@ function agent(kind, box) {
     var inc = h('input', {value: options.include || '', placeholder: song ? 'مثلاً: محسن چاوشی، پاپ' : 'مثلاً: تلگرام، واتساپ، فیلترشکن', maxlength: '500'});
     var exc = h('input', {value: options.exclude || '', placeholder: song ? 'مثلاً: مداحی، ریمیکس، دمو' : 'مثلاً: بازی، گیم، بتا', maxlength: '500'});
     var minScore = h('input', {type: 'number', min: '0', max: '95', value: String(options.min_score || 0)});
+    var maxAge = h('input', {type: 'number', min: '0', max: '3650', value: String(options.max_age_days || 0)});
+    var linkOnly = toggle(song ? '🌐 پخش آنلاین بدون بارگذاری روی سرور (فقط لینک پخش)' : '🌐 لینک مستقیم بدون ذخیره فایل نصبی روی سرور', !!options.link_only, null,
+      song ? 'فایل صوتی روی سرور شما ذخیره نمی‌شود و مستقیماً از لینک سایت مبدا پخش می‌شود.' : 'فایل نصبی روی سرور شما ذخیره نمی‌شود؛ لینک مستقیم سایت مبدا به همراه نسخهٔ جدید در فروشگاه ثبت می‌شود.');
     var lang = song && select([['any', 'همه زبان‌ها'], ['fa', 'فقط فارسی'], ['foreign', 'فقط خارجی']], options.lang || 'any');
     var minDur = song && h('input', {type: 'number', min: '15', max: '600', value: String(options.min_duration || 45)});
     var maxDur = song && h('input', {type: 'number', min: '0', max: '7200', value: String(options.max_duration || 0)});
     var minBitrate = song && select([[0, 'بدون محدودیت'], [96, '۹۶ kbps'], [128, '۱۲۸ kbps'], [192, '۱۹۲ kbps'], [256, '۲۵۶ kbps'], [320, '۳۲۰ kbps']], options.min_bitrate || 0);
     var skipRemix = song && toggle('ریمیکس، کاور و اجرای زنده را رد کن', !!options.skip_remix);
+    var fetchLyrics = song && toggle('استخراج خودکار متن آهنگ از صفحه', options.fetch_lyrics !== false);
+    var preferPersian = song && toggle('ترجیح نام فارسی صفحه نسبت به تگ انگلیسی فایل', options.prefer_persian !== false);
     var maxMb = !song && h('input', {type: 'number', min: '5', max: '1024', value: String(options.max_mb || 400)});
+    var preferArch = !song && select([['universal', 'همگانی (Universal)'], ['arm64-v8a', '۶۴ بیتی (arm64-v8a)'], ['armeabi-v7a', '۳۲ بیتی (armeabi-v7a)']], options.prefer_arch || 'universal');
     var reqSigned = !song && toggle('فقط فایل‌های دارای امضای دیجیتال را قبول کن', !!options.require_signed);
     var allowBeta = !song && toggle('نسخه‌های آزمایشی (Beta / Pre-release) را هم بگیر', !!options.allow_beta);
     var keepBuilds = !song && toggle('نسخهٔ جداگانهٔ پردازنده‌ها (arm64 / v7a) را هم نگه دار', options.keep_builds !== false);
 
-    var hasAdv = !!(options.include || options.exclude || options.min_score || (song
-      ? ((options.lang && options.lang !== 'any') || (options.min_duration && options.min_duration !== 45) || options.max_duration || options.min_bitrate || options.skip_remix)
-      : ((options.max_mb && options.max_mb !== 400) || options.require_signed || options.allow_beta || options.keep_builds === false)));
+    var hasAdv = !!(options.include || options.exclude || options.min_score || options.link_only || options.max_age_days || (song
+      ? ((options.lang && options.lang !== 'any') || (options.min_duration && options.min_duration !== 45) || options.max_duration || options.min_bitrate || options.skip_remix || options.fetch_lyrics === false || options.prefer_persian === false)
+      : ((options.max_mb && options.max_mb !== 400) || (options.prefer_arch && options.prefer_arch !== 'universal') || options.require_signed || options.allow_beta || options.keep_builds === false)));
     var adv = h('details.imu-adv', hasAdv ? {open: ''} : {},
       h('summary', {}, '⚙️ فیلترهای هوشمند و پارامترهای پیشرفته'),
+      linkOnly,
       h('div.imu-grid', {}, field('کلمات اجباری (جداشده با ویرگول)', inc), field('کلمات ممنوعه', exc)),
       song ? h('div', {},
-        h('div.imu-grid', {}, field('زبان آهنگ', lang), field('حداقل کیفیت (kbps)', minBitrate), field('حداقل مدت (ثانیه)', minDur), field('حداکثر مدت (ثانیه؛ ۰ نامحدود)', maxDur), field('حداقل امتیاز هوش مصنوعی (۰=پیش‌فرض)', minScore)),
-        skipRemix)
+        h('div.imu-grid', {}, field('زبان آهنگ', lang), field('حداقل کیفیت (kbps)', minBitrate), field('حداقل مدت (ثانیه)', minDur), field('حداکثر مدت (ثانیه؛ ۰ نامحدود)', maxDur), field('حداقل امتیاز هوش مصنوعی (۰=پیش‌فرض)', minScore), field('حداکثر سن مطالب (روز؛ ۰ نامحدود)', maxAge)),
+        skipRemix, fetchLyrics, preferPersian)
       : h('div', {},
-        h('div.imu-grid', {}, field('حداکثر حجم فایل (مگابایت)', maxMb), field('حداقل امتیاز هوش مصنوعی (۰=پیش‌فرض)', minScore)),
+        h('div.imu-grid', {}, field('حداکثر حجم فایل (مگابایت)', maxMb), field('معماری ترجیحی اندروید', preferArch), field('حداقل امتیاز هوش مصنوعی (۰=پیش‌فرض)', minScore), field('حداکثر سن مطالب (روز؛ ۰ نامحدود)', maxAge)),
         reqSigned, allowBeta, keepBuilds));
 
     function chosen() {
@@ -905,10 +969,12 @@ function agent(kind, box) {
       var out = song
         ? {sections: inside.value(), quality: intOf(quality, 128), old: old.input.checked, search: search.input.checked}
         : {platforms: platforms.value(), search: search.input.checked};
-      var ms = intOf(minScore, 0);
+      var ms = intOf(minScore, 0), ma = intOf(maxAge, 0);
       if (inc.value.trim() !== '' || options.include) out.include = inc.value.trim();
       if (exc.value.trim() !== '' || options.exclude) out.exclude = exc.value.trim();
       if (ms > 0 || options.min_score) out.min_score = ms;
+      if (ma > 0 || options.max_age_days) out.max_age_days = ma;
+      if (linkOnly.input.checked || options.link_only) out.link_only = linkOnly.input.checked;
       if (song) {
         var dMin = intOf(minDur, 45), dMax = intOf(maxDur, 0), bMin = intOf(minBitrate, 0);
         if (lang.value !== 'any' || (options.lang && options.lang !== 'any')) out.lang = lang.value;
@@ -916,9 +982,12 @@ function agent(kind, box) {
         if (dMax > 0 || options.max_duration) out.max_duration = dMax;
         if (bMin > 0 || options.min_bitrate) out.min_bitrate = bMin;
         if (skipRemix.input.checked || options.skip_remix) out.skip_remix = skipRemix.input.checked;
+        if (!fetchLyrics.input.checked || options.fetch_lyrics === false) out.fetch_lyrics = fetchLyrics.input.checked;
+        if (!preferPersian.input.checked || options.prefer_persian === false) out.prefer_persian = preferPersian.input.checked;
       } else {
         var mb = intOf(maxMb, 400);
         if (mb !== 400 || (options.max_mb && options.max_mb !== 400)) out.max_mb = mb;
+        if (preferArch.value !== 'universal' || (options.prefer_arch && options.prefer_arch !== 'universal')) out.prefer_arch = preferArch.value;
         if (reqSigned.input.checked || options.require_signed) out.require_signed = reqSigned.input.checked;
         if (allowBeta.input.checked || options.allow_beta) out.allow_beta = allowBeta.input.checked;
         if (!keepBuilds.input.checked || options.keep_builds === false) out.keep_builds = keepBuilds.input.checked;
@@ -944,25 +1013,75 @@ function agent(kind, box) {
     }, 'g']], true);
   }
 
-  // What became of everything else.
+  // What became of everything else (including manual add for skipped/old/over-quota items).
   function paintOthers() {
     var counts = all.counts, of = function (keys) { return keys.reduce(function (sum, key) { return sum + (counts[key] || 0); }, 0); };
     var groups = [['done', 'اضافه‌شده', of(['added'])], ['trouble', 'مشکل‌دار', of(['failed', 'missing'])], ['left', 'کنار گذاشته', of(['duplicate', 'old', 'rejected'])]];
     if (!groups.some(function (one) { return one[2]; })) return fill(others);
-    if (!groups.some(function (one) { return one[0] === group && one[2]; })) group = groups.filter(function (one) { return one[2]; })[0][0];
-    var list = h('div.imu-list.quiet', {}, h('div.imu-empty', {}, 'در حال بارگذاری…')), foot = h('div.imu-more');
-    fill(others, h('div.imu-tabs.inner', {}, groups.map(function (one) { return h('button.imu-tab' + (one[0] === group ? '.on' : ''), {type: 'button', onclick: function () { group = one[0]; sheet = 1; paintOthers(); }}, one[1] + ' (' + num(one[2]) + ')'); })), list, foot);
-    ask('/agent/items?kind=' + kind + '&state=' + group + '&size=25&page=' + sheet).then(function (got) {
-      if (!list.isConnected) return;
-      fill(list, got.items.map(function (one) {
-        var name = one.track ? one.track.title + (one.track.artist ? ' – ' + one.track.artist : '') : one.name;
-        return h('div.imu-row.small', {}, h('div.imu-name', {}, h('b', {}, name + (one.platform ? ' (' + PLATFORMS[one.platform].slice(3) + ')' : '')), one.note && h('em.imu-warn', {}, one.note)),
-          h('div.imu-tags', {}, brainPill(one), h('i' + (group === 'done' ? '' : '.off'), {}, STATES[one.state] || one.state), one.app && one.app.version && h('i', {}, one.app.version), h('span', {}, ago(one.at)), link(one.url, 'صفحه')),
-          group !== 'done' && h('div.imu-acts', {}, button('دوباره', function (e) { busy(e, function () { return ask('/agent/item/again', {ids: [one.id]}).then(function () { say('تا یک دقیقهٔ دیگر دوباره امتحان می‌شود'); return again(); }); }); }, 'l')));
-      }));
-      var pages = Math.ceil(got.total / 25);
-      fill(foot, pages > 1 && [button('قبلی', function () { sheet--; paintOthers(); }, 'l', {disabled: sheet <= 1}), ' ' + num(sheet) + ' از ' + num(pages) + ' ', button('بعدی', function () { sheet++; paintOthers(); }, 'l', {disabled: sheet >= pages})]);
-    }).catch(function (error) { fill(list, h('div.imu-empty', {}, error.message)); });
+    if (!groups.some(function (one) { return one[0] === group && one[2]; })) { group = groups.filter(function (one) { return one[2]; })[0][0]; otherPicked = {}; otherQuery = ''; }
+    var tools = h('div'), bulk = h('div.imu-bulk'), list = h('div.imu-list.quiet', {}, h('div.imu-empty', {}, 'در حال بارگذاری…')), foot = h('div.imu-more');
+    var searchTimer = 0;
+    if (group === 'left') {
+      fill(tools, h('div.imu-line.tools', {},
+        h('span', {}, 'موارد کنارگذاشته‌شده (از قبل در سایت بوده یا بیشتر از سقف روزانه) را می‌توانید دستی اضافه کنید:'),
+        h('input', {type: 'search', placeholder: 'جست‌وجو در کنارگذاشته‌ها…', value: otherQuery, oninput: function (event) {
+          otherQuery = event.target.value; sheet = 1;
+          clearTimeout(searchTimer); searchTimer = setTimeout(loadOtherPage, 250);
+        }})));
+    }
+    fill(others, h('div.imu-tabs.inner', {}, groups.map(function (one) { return h('button.imu-tab' + (one[0] === group ? '.on' : ''), {type: 'button', onclick: function () { group = one[0]; sheet = 1; otherPicked = {}; otherQuery = ''; paintOthers(); }}, one[1] + ' (' + num(one[2]) + ')'); })), tools, bulk, list, foot);
+
+    function bringManual(ids, publishNow) {
+      var payload = publishNow ? {ids: ids, publish: true} : {ids: ids};
+      return ask('/agent/item/again', payload).then(function (n) {
+        otherPicked = {};
+        say(publishNow ? num(n) + ' مورد برای افزودن و انتشار فوری در صف قرار گرفت' : (group === 'left' ? num(n) + ' مورد برای افزودن دستی در صف قرار گرفت' : 'تا یک دقیقهٔ دیگر دوباره امتحان می‌شود'));
+        return again();
+      });
+    }
+
+    function loadOtherPage() {
+      var qs = '/agent/items?kind=' + kind + '&state=' + group + '&size=25&page=' + sheet + (otherQuery.trim() ? '&q=' + encodeURIComponent(otherQuery.trim()) : '');
+      ask(qs).then(function (got) {
+        if (!list.isConnected) return;
+        function drawOtherRows() {
+          var selectable = group !== 'done';
+          var chosen = got.items.filter(function (one) { return otherPicked[one.id]; }).map(function (one) { return one.id; });
+          fill(bulk, selectable && chosen.length > 0 && h('div', {},
+            h('b', {}, num(chosen.length) + ' مورد انتخاب شده'),
+            button('افزودن دستی انتخاب‌شده‌ها', function (e) { busy(e, function () { return bringManual(chosen, false); }); }, 'g'),
+            button('افزودن و انتشار فوری', function (e) { busy(e, function () { return bringManual(chosen, true); }); }, 'l'),
+            button('هیچ‌کدام', function () { otherPicked = {}; drawOtherRows(); }, 'l')));
+          var allChecked = got.items.length > 0 && got.items.every(function (one) { return otherPicked[one.id]; });
+          fill(list,
+            selectable && got.items.length > 1 && h('div.imu-count', {},
+              h('label', {}, h('input', {type: 'checkbox', checked: allChecked, onchange: function (event) {
+                got.items.forEach(function (one) { if (event.target.checked) otherPicked[one.id] = true; else delete otherPicked[one.id]; });
+                drawOtherRows();
+              }}), ' انتخاب همهٔ این صفحه (' + num(got.items.length) + ' مورد)')),
+            got.items.map(function (one) {
+              var name = one.track ? one.track.title + (one.track.artist ? ' – ' + one.track.artist : '') : one.name;
+              return h('div.imu-row.small', {'data-other-item': String(one.id)},
+                selectable && h('input', {type: 'checkbox', checked: !!otherPicked[one.id], 'aria-label': 'انتخاب ' + name, onchange: function (event) {
+                  if (event.target.checked) otherPicked[one.id] = true; else delete otherPicked[one.id];
+                  drawOtherRows();
+                }}),
+                h('div.imu-name', {}, h('b', {}, name + (one.platform ? ' (' + PLATFORMS[one.platform].slice(3) + ')' : '')), one.note && h('em.imu-warn', {}, one.note)),
+                h('div.imu-tags', {}, (one.track && (one.track.external || one.track.stream_url) || one.app && one.app.external) && h('i.imu-ai.hi', {}, song ? '🌐 پخش آنلاین' : '🌐 لینک مستقیم'), brainPill(one), h('i' + (group === 'done' ? '' : '.off'), {}, STATES[one.state] || one.state), one.app && one.app.version && h('i', {}, one.app.version), h('span', {}, ago(one.at)), link(one.url, 'صفحه')),
+                group === 'left'
+                  ? h('div.imu-acts', {},
+                      button('افزودن دستی', function (e) { busy(e, function () { return bringManual([one.id], false); }); }, 'g'),
+                      button('افزودن و انتشار', function (e) { busy(e, function () { return bringManual([one.id], true); }); }, 'l'))
+                  : group === 'trouble' && h('div.imu-acts', {}, button('دوباره', function (e) { busy(e, function () { return bringManual([one.id], false); }); }, 'l')));
+            }),
+            !got.items.length && h('div.imu-empty', {}, 'موردی پیدا نشد.'));
+        }
+        drawOtherRows();
+        var pages = Math.ceil(got.total / 25);
+        fill(foot, pages > 1 && [button('قبلی', function () { sheet--; otherPicked = {}; paintOthers(); }, 'l', {disabled: sheet <= 1}), ' ' + num(sheet) + ' از ' + num(pages) + ' ', button('بعدی', function () { sheet++; otherPicked = {}; paintOthers(); }, 'l', {disabled: sheet >= pages})]);
+      }).catch(function (error) { fill(list, h('div.imu-empty', {}, error.message)); });
+    }
+    loadOtherPage();
   }
 }
 /** For the store page: the agent that brings apps, drawn into [box]. */
