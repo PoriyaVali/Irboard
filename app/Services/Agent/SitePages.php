@@ -94,11 +94,11 @@ final class SitePages
     /**
      * The shapes of [groups], the one most likely to be what the page lists
      * first: many links with pictures or names, in the page's body, that speak
-     * of what [telling] names.
+     * of what [telling] names, adjusted by AgentBrain's link classifier.
      *
      * @return string[]
      */
-    public static function likely(array $groups, string $telling): array
+    public static function likely(array $groups, string $telling, string $kind = ''): array
     {
         $likely = [];
         foreach ($groups as $shape => $links) {
@@ -107,7 +107,13 @@ final class SitePages
             $named = count(array_filter($links, fn ($l) => $l['picture'] || count(SongNames::words($l['text'], false)) >= 2));
             if ($named) {
                 $boost = $shape === '@cards' ? 2.5 : 1.0;
-                $likely[$shape] = $named * ($body ? 3 : 1) * (preg_match($telling, implode(' ', array_column($links, 'text')) . $shape) ? 2 : 1) * $boost;
+                $quality = 1.0;
+                if ($kind !== '' && AgentBrain::enabled()) {
+                    $sample = array_slice($links, 0, 8);
+                    $avg = array_sum(array_map(fn ($l) => AgentBrain::scoreLink($l, $kind), $sample)) / max(1, count($sample));
+                    $quality = max(0.15, min(2.0, ($avg + 30.0) / 50.0));
+                }
+                $likely[$shape] = $named * ($body ? 3 : 1) * (preg_match($telling, implode(' ', array_column($links, 'text')) . $shape) ? 2 : 1) * $boost * $quality;
             }
         }
         arsort($likely);
@@ -125,38 +131,45 @@ final class SitePages
 
     /**
      * Pages of the site at [address] that may be the [wanted] one, the
-     * likeliest first. Which way of asking works is remembered in [state].
+     * likeliest first. Which way of asking works is remembered in [state], and
+     * repeatedly dead search endpoints are skipped to save requests on weak hosts.
      *
      * @return array<int, array{url: string, name: string, score: float}>
      */
-    public static function search(string $address, string $wanted, array &$state): array
+    public static function search(string $address, string $wanted, array &$state, string $kind = ''): array
     {
         $root = WebReader::root($address);
         $site = WebReader::site($address);
-        $queries = array_values(array_unique(array_filter([
-            implode(' ', SongNames::words($wanted)) ?: $wanted,
-            SongNames::searchFallback($wanted),
-        ])));
+        $queries = AgentBrain::enabled()
+            ? AgentBrain::expandQueries($wanted, $kind ?: Agent::MUSIC)
+            : array_values(array_unique(array_filter([implode(' ', SongNames::words($wanted)) ?: $wanted, SongNames::searchFallback($wanted)])));
+        $dead = is_array($state['dead_search'] ?? null) ? $state['dead_search'] : [];
         $last = null;
         foreach ($queries as $rawQuery) {
             $query = rawurlencode($rawQuery);
             $ways = self::searchWays($root, $site, $query, $state);
             foreach (array_unique(array_merge(isset($state['search']) ? [$state['search']] : [], array_keys($ways))) as $way) {
                 if (!isset($ways[$way])) continue;
+                if (($dead[$way] ?? 0) >= 2 && ($state['search'] ?? '') !== $way) continue;
                 try {
                     $found = $ways[$way]();
                 } catch (WebTrouble $e) {
                     $last = $e;
+                    if (!$e->passing) $dead[$way] = ($dead[$way] ?? 0) + 1;
                     continue;
                 }
                 if (!$found) continue;
-                $good = self::rankSearch($found, $wanted);
+                $good = self::rankSearch($found, $wanted, $kind);
                 if ($good) {
                     $state['search'] = $way;
+                    unset($dead[$way]);
+                    if ($dead) $state['dead_search'] = $dead;
+                    else unset($state['dead_search']);
                     return array_slice($good, 0, self::ANSWERS);
                 }
             }
         }
+        if ($dead) $state['dead_search'] = $dead;
         if ($last && $last->passing) throw $last;
         return [];
     }
@@ -213,14 +226,15 @@ final class SitePages
     }
 
     /** @return array<int, array{url: string, name: string, score: float, more: int}> */
-    private static function rankSearch(array $found, string $wanted): array
+    private static function rankSearch(array $found, string $wanted, string $kind = ''): array
     {
         $good = [];
+        $useAi = AgentBrain::enabled();
         foreach ($found as [$url, $title]) {
             if ($url === '' || preg_match(self::ELSEWHERE, $url)) continue;
             $title = WebPage::line($title);
             $words = $title . ' ' . strtr(rawurldecode((string)parse_url($url, PHP_URL_PATH)), '-_/.', '    ');
-            $score = SongNames::answers($wanted, $words);
+            $score = $useAi ? AgentBrain::fuzzyScore($wanted, $words, $kind) : SongNames::answers($wanted, $words);
             // Of two that have every word the plainer one is meant: "Telegram", not "Telegram X".
             if ($score >= 0.6 && !isset($good[$url])) {
                 $good[$url] = ['url' => $url, 'name' => $title, 'score' => $score, 'more' => count(SongNames::words($title))];

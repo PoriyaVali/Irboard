@@ -149,9 +149,10 @@ before saying yes.
 
 ## Lightweight local AI (`AgentBrain`)
 
-Both agents include a zero-dependency, offline preference and scoring engine
-persisted in `v2_agent_setting` (`brain_music`, `brain_app`, auto-pruned to stay
-compact with no schema migration):
+Both agents include a zero-dependency, offline intelligence engine designed to run
+fast on low-spec/low-RAM hardware (pure PHP + tiny 9×8 GD buffers, persisted in
+`v2_agent_setting` as `brain_music` and `brain_app` with automatic pruning and no
+schema migration):
 
 - **Online taste learning:** Every human admin approval, refusal, or section
   assignment updates a smoothed log-likelihood-ratio Naive Bayes model (auto-publishes
@@ -162,14 +163,24 @@ compact with no schema migration):
   (default `65`, overridable per source via `options.min_score`) wait for admin review.
   Security checks (robots.txt, SSRF/DNS pinning, APK signer verification, mod/crack
   filtering) are never relaxed by AI scores.
-- **Custom section prediction:** For songs, `AgentBrain::predictSections()` learns
-  artist and keyword → section mappings from admin choices, automatically filling
-  custom section names unknown to `SongPlaces::KINDS`.
-- **Smart chart ordering, adaptive polling & search ranking:** On `auto = true` app
-  charts, offers are prioritized by AI score (manual lists keep natural chart order
-  with AI badges). Quiet sources with 3+ consecutive empty checks back off up to 4×
-  and immediately reset on new items, and wanted-name searches query historically
-  highest hit-rate sources first.
+- **Perceptual visual intelligence (`analyzeImage`, 64-bit dHash):** Pre-ranks page
+  image candidates (`WebPage::pictures`, including `srcset` and full-res WordPress
+  originals) before downloading, analyzes resolution, squareness, and contrast in a
+  9×8 GD buffer (<2 ms, ~20 KB RAM), rejects blank placeholders and wide banners, and
+  learns perceptual 64-bit dHash site-logo fingerprints (`logos_blocked`) so repeated
+  site logos are automatically skipped even across different URLs, sizes, or formats.
+- **Text, lyrics & mood intelligence:** Extracts clean song lyrics (`WebPage::lyrics`)
+  and inline metadata credits (`خواننده:`, `نام آهنگ:`, `آلبوم:`) from song pages,
+  strips `@channel`/URL/site watermarks from dirty ID3 tags, infers mood/genre tags
+  from lyrics (`inferMoodWords`) alongside custom section prediction (`predictSections`),
+  and builds clean 1–2 sentence extractive Persian/English app descriptions
+  (`cleanAppAbout`) free of SEO download boilerplate.
+- **Smart discovery, typo-tolerant search & resource efficiency:** Classifies and
+  ranks page links (`scoreLink`/`rankLinks`) to skip tutorials, news, biographies, and
+  music videos before probing; expands wanted queries (`expandQueries`) with Persian↔English
+  aliases and O(N) character-bigram fuzzy matching (`fuzzyScore`); skips repeatedly dead
+  search endpoints; prioritizes `auto = true` app charts by AI score; backs off quiet
+  sources up to 4×; and queries historically highest hit-rate search sources first.
 
 ## Admin API (secure path, `/agent`)
 

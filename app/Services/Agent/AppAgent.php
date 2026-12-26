@@ -272,11 +272,11 @@ final class AppAgent
         }
 
         self::drop($data['next'] ?? null);
+        $host = WebReader::site((string)($data['from'] ?? $item->url));
         $app['file'] = StoreFiles::keep($path, $app['hash'], self::fileName($app, $data));
-        $app['icon'] = self::picture($picture, $file);
+        $app['icon'] = self::picture($picture, $file, $app['name'], $host);
         $app['builds'] = $data['platform'] === 'android' && !empty($options['keep_builds']) ? self::builds($item, $app, $data, $file, $maxBytes) : [];
         $data['next'] = $app;
-        $host = WebReader::site((string)($data['from'] ?? $item->url));
         $minScore = AgentBrain::minScore($options);
         $brain = AgentBrain::enabled() ? AgentBrain::scoreApp([
             'name' => $app['name'],
@@ -362,24 +362,49 @@ final class AppAgent
         return self::plainName($app, $data) . ($version === '' ? '' : '-' . substr($version, 0, 24)) . ($build === '' ? '' : "-$build") . '.' . $app['type'];
     }
 
-    /** The app's picture: its own, else the page's, as long as it is no banner. */
-    private static function picture(?string $own, array $file): ?string
+    /** The app's picture: its own (if not blank), else the highest-quality non-logo square image on its page. */
+    private static function picture(?string $own, array $file, ?string $appName = null, ?string $host = null): ?string
     {
-        $kept = $own === null ? null : StoreFiles::picture($own);
-        if ($kept !== null) return $kept;
+        $useAi = AgentBrain::enabled();
+        if ($own !== null) {
+            $ownInfo = $useAi ? AgentBrain::analyzeImage($own, true) : null;
+            if (!$useAi || ($ownInfo !== null && !$ownInfo['blank'])) {
+                $kept = StoreFiles::picture($own);
+                if ($kept !== null) return $kept;
+            }
+        }
         $path = MusicFiles::incoming() . '/agent-picture-' . getmypid();
-        foreach (array_slice($file['pictures'], 0, 2) as $url) {
+        $bestBytes = null;
+        $bestScore = -1;
+        $bestHash = '';
+        foreach (array_slice($file['pictures'], 0, 3) as $url) {
             try {
                 WebReader::file($url, $path, 4 * 1048576, false, $file['from'], 40);
-                $kept = StoreFiles::picture((string)file_get_contents($path));
+                $bytes = (string)file_get_contents($path);
             } catch (WebTrouble $e) {
                 continue;
             } finally {
                 WebReader::forget($path);
             }
-            if ($kept !== null) return $kept;
+            $info = $useAi ? AgentBrain::analyzeImage($bytes, true) : null;
+            if ($useAi) {
+                if ($info === null || $info['blank'] || AgentBrain::isSiteLogo(Agent::APPS, $host, $info['dhash'])) continue;
+                if (min($info['width'], $info['height']) < 32 || max($info['width'], $info['height']) > 1.3 * min($info['width'], $info['height'])) continue;
+            }
+            $score = $info !== null ? $info['score'] : 50;
+            if ($score > $bestScore) {
+                $bestScore = $score;
+                $bestBytes = $bytes;
+                $bestHash = $info['dhash'] ?? '';
+            }
+            if ($bestScore >= 85) break;
         }
-        return null;
+        if ($bestBytes === null) return null;
+        $kept = StoreFiles::picture($bestBytes);
+        if ($kept !== null && $bestHash !== '' && $appName !== null) {
+            AgentBrain::rememberImage(Agent::APPS, $host, $bestHash, $appName);
+        }
+        return $kept;
     }
 
     /**

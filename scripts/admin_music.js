@@ -757,12 +757,12 @@ function agent(kind, box) {
   }
   function editBrain() {
     var brain = all.brain || {}, s = all.settings || {};
-    var ai = toggle('هوش مصنوعی سبک روشن باشد', s.ai !== false, null, 'امتیازدهی هوشمند به هر مورد، یادگیری سلیقهٔ شما، پیش‌بینی بخش‌های سفارشی و تنظیم هوشمند بازهٔ بررسی منابع.');
-    var learn = toggle('یادگیری خودکار از تأیید و رد شما', s.ai_learn !== false, null, 'هر تأیید یا رد شما مدل محلی را دقیق‌تر می‌کند؛ بدون نیاز به سرویس خارجی.');
+    var ai = toggle('هوش مصنوعی سبک روشن باشد', s.ai !== false, null, 'امتیازدهی هوشمند، یادگیری سلیقه، استخراج خودکار متن آهنگ و توضیحات تمیز، انتخاب هوشمند کاور/آیکون، حذف لوگوی تکراری سایت‌ها و جست‌وجوی هوشمند کم‌مصرف.');
+    var learn = toggle('یادگیری خودکار از تأیید و رد شما', s.ai_learn !== false, null, 'هر تأیید یا رد شما مدل محلی را دقیق‌تر می‌کند؛ بدون نیاز به سرویس خارجی یا سخت‌افزار قوی.');
     var minScore = h('input', {type: 'number', min: '0', max: '95', value: String(s.ai_min_score != null ? s.ai_min_score : 65)});
     var favs = (brain.favorites || []), avoid = (brain.avoided || []);
     var stats = h('div.imu-brain-box', {},
-      h('div', {}, 'تجربهٔ یادگرفته‌شده: ', h('b', {}, num(brain.samples || 0)), ' تصمیم (', num(brain.accepted || 0), ' تأیید · ', num(brain.refused || 0), ' رد)', song && brain.sections_learned ? ' · ' + num(brain.sections_learned) + ' الگوی بخش' : ''),
+      h('div', {}, 'تجربهٔ یادگرفته‌شده: ', h('b', {}, num(brain.samples || 0)), ' تصمیم (', num(brain.accepted || 0), ' تأیید · ', num(brain.refused || 0), ' رد)', song && brain.sections_learned ? ' · ' + num(brain.sections_learned) + ' الگوی بخش' : '', brain.logos_blocked ? ' · ' + num(brain.logos_blocked) + ' لوگوی سایت مسدودشده' : ''),
       favs.length > 0 && h('div.imu-tags', {}, h('span', {}, 'علاقه‌مندی‌ها:'), favs.map(function (w) { return h('i.imu-ai.hi', {}, w); })),
       avoid.length > 0 && h('div.imu-tags', {}, h('span', {}, 'کم‌اولویت‌ها:'), avoid.map(function (w) { return h('i.imu-ai.lo', {}, w); })));
     dialog('🧠 هوش مصنوعی سبک (' + (song ? 'موزیک' : 'برنامه‌ها') + ')', h('div', {},
@@ -774,7 +774,7 @@ function agent(kind, box) {
         if (isNaN(score)) score = 65;
         return ask('/agent/settings', {ai: ai.input.checked, ai_learn: learn.input.checked, ai_min_score: Math.max(0, Math.min(95, Math.round(score)))}).then(function () { d.close(); say('تنظیمات هوش مصنوعی ذخیره شد'); return again(); });
       }, 'g'],
-      brain.samples > 0 && ['بازنشانی حافظه', function (d) {
+      (brain.samples > 0 || brain.logos_blocked > 0) && ['بازنشانی حافظه', function (d) {
         sure('حافظهٔ یادگیری هوش مصنوعی این بخش پاک شود؟ تنظیمات منابع تغییر نمی‌کند.', 'پاک کن', function () {
           return ask('/agent/settings', {reset_brain: kind}).then(function () { d.close(); say('حافظهٔ هوش مصنوعی بازنشانی شد'); return again(); });
         });

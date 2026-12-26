@@ -39,6 +39,16 @@ final class SongNames
         'تیک تاک' => 'tiktok', 'پینترست' => 'pinterest', 'ردیت' => 'reddit', 'اسنپ چت' => 'snapchat',
         'نتفلیکس' => 'netflix', 'وین رر' => 'winrar', 'فتوشاپ' => 'photoshop', 'کلش آف کلنز' => 'clash of clans',
         'پابجی' => 'pubg', 'ماینکرافت' => 'minecraft', 'تلگرام ایکس' => 'telegram x', 'وی ال سی' => 'vlc',
+        'فیلترشکن' => 'vpn', 'وی پی ان' => 'vpn', 'مکس پلیر' => 'mx player', 'اینشات' => 'inshot',
+        'کپ کات' => 'capcut', 'پیکس آرت' => 'picsart', 'شریت' => 'shareit', 'زاپیا' => 'zapya',
+        'ادگارد' => 'adguard', 'وی تو ری' => 'v2ray', 'اپرا' => 'opera', 'بریو' => 'brave', 'اج' => 'edge',
+        'محسن چاوشی' => 'mohsen chavoshi', 'چاوشی' => 'chavoshi', 'شادمهر' => 'shadmehr',
+        'شادمهر عقیلی' => 'shadmehr aghili', 'محسن یگانه' => 'mohsen yeganeh', 'یگانه' => 'yeganeh',
+        'همایون شجریان' => 'homayoun shajarian', 'شجریان' => 'shajarian', 'معین' => 'moein',
+        'هایده' => 'haydeh', 'ابی' => 'ebi', 'سیاوش قمیشی' => 'siavash ghomayshi', 'قمیشی' => 'ghomayshi',
+        'یاس' => 'yas', 'تتلو' => 'tataloo', 'سیروان خسروی' => 'sirvan khosravi', 'سیروان' => 'sirvan',
+        'رضا بهرام' => 'reza bahram', 'بهرام' => 'bahram', 'مهراد هیدن' => 'mehrad hidden', 'سوگند' => 'sogand',
+        'گوگوش' => 'googoosh', 'داریوش' => 'dariush', 'حمیرا' => 'homeyra', 'مهستی' => 'mahasti',
     ];
 
     /**

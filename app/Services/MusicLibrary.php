@@ -283,7 +283,7 @@ final class MusicLibrary
         $artist = $known['artist'] ?? $found['artist'] ?? ($found['title'] === null || $named['title'] === $found['title'] ? $named['artist'] : null);
         $found['album'] = $known['album'] ?? $found['album'];
         $picture = isset($known['picture']) ? MusicFiles::keepPicture($known['picture'], false) : null;
-        if ($picture === null && $found['picture'] !== null) $picture = MusicFiles::keepPicture($found['picture'], false);
+        if ($picture === null && empty($known['drop_picture']) && $found['picture'] !== null) $picture = MusicFiles::keepPicture($found['picture'], false);
         MusicFiles::keepSong($path, $hash, $found['format']);
         $track = new MusicTrack([
             'title' => $title ?? 'آهنگ بی‌نام',
@@ -296,7 +296,7 @@ final class MusicLibrary
             'bitrate' => $found['bitrate'],
             'cover' => $picture['name'] ?? null,
             'color' => $picture['color'] ?? null,
-            'lyrics' => $found['lyrics'],
+            'lyrics' => $found['lyrics'] ?? (isset($known['lyrics']) ? mb_substr((string)$known['lyrics'], 0, 60000) : null),
             'show' => $show,
         ]);
         DB::transaction(function () use ($track, $sectionIds) {

@@ -204,12 +204,17 @@ final class AppFinder
         $ld = $page->structuredApp();
         $files = self::onPage($page);
         $inside = array_values(array_filter($files, fn ($file) => !$file['frame'])) ?: self::behind($page, $robots);
-        $pictures = array_values(array_unique(array_filter([$page->picture(), $ld['picture'], $page->icon()])));
+        $title = $page->title() ?? $ld['name'];
+        $pictures = $page->pictures($title ?? '', true);
+        if ($ld['picture'] !== null && !in_array($ld['picture'], $pictures, true)) array_unshift($pictures, $ld['picture']);
+        $about = AgentBrain::enabled()
+            ? AgentBrain::cleanAppAbout($page->describes(), $ld['about'], $page->paragraphs(), $title ?? '')
+            : ($page->describes() ?? $ld['about']);
         return [
             'how' => 'page',
-            'title' => $page->title() ?? $ld['name'],
-            'about' => $page->describes() ?? $ld['about'],
-            'pictures' => $pictures,
+            'title' => $title,
+            'about' => $about,
+            'pictures' => array_slice(array_values(array_unique($pictures)), 0, 6),
             'framed' => !$inside && $files,
             'files' => $inside ?: $files,
             'page' => $page,
@@ -522,12 +527,14 @@ final class AppFinder
     {
         $groups = SitePages::groups($page);
         $budget = 8;
-        foreach (array_slice(SitePages::likely($groups, '/دانلود|برنامه|نرم|بازی|اندروید|ویندوز|android|windows|download|apps?\b|software|apk|packages/iu'), 0, self::PROBES) as $shape) {
+        foreach (array_slice(SitePages::likely($groups, '/دانلود|برنامه|نرم|بازی|اندروید|ویندوز|android|windows|download|apps?\b|software|apk|packages/iu', Agent::APPS), 0, self::PROBES) as $shape) {
             if ($budget <= 0) break;
-            $links = array_values(array_filter($groups[$shape], fn ($link) => !$link['frame'])) ?: $groups[$shape];
+            $raw = array_values(array_filter($groups[$shape], fn ($link) => !$link['frame'])) ?: $groups[$shape];
+            $filtered = AgentBrain::enabled() ? array_values(array_filter($raw, fn ($l) => AgentBrain::scoreLink($l, Agent::APPS) > -20.0)) : $raw;
+            $links = $filtered ?: $raw;
             // One link is no list.
             if (count($links) < 2) continue;
-            $picked = array_values(array_filter($links, fn ($l) => $l['picture'])) ?: $links;
+            $picked = AgentBrain::rankLinks(array_values(array_filter($links, fn ($l) => $l['picture'])) ?: $links, Agent::APPS);
             $indices = array_values(array_unique([0, min(1, count($picked) - 1), intdiv(count($picked), 2)]));
             foreach (array_slice($indices, 0, 3) as $idx) {
                 if ($budget <= 0) break;

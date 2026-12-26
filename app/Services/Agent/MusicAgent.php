@@ -85,7 +85,7 @@ final class MusicAgent
             'words' => $song['words'],
             'picture' => $song['picture'],
             'from' => $song['from'] ?? null,
-        ])];
+        ] + (is_array($song['extra'] ?? null) ? $song['extra'] : []))];
     }
 
     private static function noteWanted(object $source): int
@@ -186,14 +186,23 @@ final class MusicAgent
                         if (SongNames::answers($wanted, $songs[0]['name']) < 0.5) throw new WebTrouble('این صفحه چند آهنگ دارد و آهنگ خواسته‌شده میان آن‌ها مشخص نیست');
                     }
                     $music = $page->structuredMusic();
+                    $credits = $page->musicCredits();
                     $files = $songs[0]['files'];
                     $data['title'] = $page->title() ?? $music['title'] ?? $data['title'] ?? null;
-                    $data['words'] = array_values(array_unique(array_merge($data['words'] ?? [], $page->words())));
-                    $data['artists'] = array_values(array_unique(array_merge($data['artists'] ?? [], $page->artists())));
+                    $data['words'] = array_values(array_unique(array_merge($data['words'] ?? [], $page->words(), array_filter([$credits['genre']]))));
+                    $data['artists'] = array_values(array_unique(array_merge($data['artists'] ?? [], $page->artists(), array_filter([$credits['artist']]))));
                     if ($music['title'] !== null) $data['ld_title'] = $music['title'];
                     if ($music['artist'] !== null) $data['ld_artist'] = $music['artist'];
                     if ($music['album'] !== null) $data['ld_album'] = $music['album'];
-                    $data['picture'] = $page->picture() ?? $data['picture'] ?? null;
+                    if (array_filter($credits)) $data['credits'] = array_filter($credits);
+                    $lyrics = $page->lyrics();
+                    if ($lyrics !== null) $data['lyrics'] = $lyrics;
+                    $pictures = $page->pictures((string)($data['title'] ?? ''), true);
+                    if (!empty($data['picture']) && !in_array($data['picture'], $pictures, true)) $pictures[] = $data['picture'];
+                    if ($pictures) {
+                        $data['pictures'] = array_slice($pictures, 0, 5);
+                        $data['picture'] = $pictures[0];
+                    }
                     $data['from'] = $page->url;
                 }
             }
@@ -295,12 +304,20 @@ final class MusicAgent
             }
         }
 
-        if ($wanted !== null && SongNames::answers($wanted, $called . ' ' . ($data['title'] ?? '')) < 0.6) $doubt = 'نام فایل با چیزی که خواستید یکی نیست';
+        $wantedScore = $wanted === null ? 1.0 : (AgentBrain::enabled()
+            ? AgentBrain::fuzzyScore($wanted, $called . ' ' . ($data['title'] ?? ''), Agent::MUSIC)
+            : SongNames::answers($wanted, $called . ' ' . ($data['title'] ?? '')));
+        if ($wanted !== null && $wantedScore < 0.6) $doubt = 'نام فایل با چیزی که خواستید یکی نیست';
 
-        $picture = self::picture($tags, $data);
+        $host = ($data['from'] ?? $source->address ?? $item->url) ? WebReader::site((string)($data['from'] ?? $source->address ?? $item->url)) : null;
+        [$picture, $dropPicture] = self::picture($tags, $data, $known['artist'] ?? null, $host);
         if ($picture !== null) $known['picture'] = $picture;
+        elseif ($dropPicture) $known['drop_picture'] = true;
+        if ($tags['lyrics'] === null && !empty($data['lyrics'])) $known['lyrics'] = (string)$data['lyrics'];
+        $lyrics = $tags['lyrics'] ?? ($known['lyrics'] ?? null);
+
         $allSections = MusicSection::orderBy('sort')->pluck('name', 'id')->all();
-        $sections = self::sections($options, $tags, $data, $known['artist'] ?? null, Agent::unpack($source->state)['title'] ?? null, $allSections, $known['title'] ?? null);
+        $sections = self::sections($options, $tags, $data, $known['artist'] ?? null, Agent::unpack($source->state)['title'] ?? null, $allSections, $known['title'] ?? null, $lyrics);
         $minScore = AgentBrain::minScore($options);
         $brain = AgentBrain::enabled() ? AgentBrain::scoreMusic([
             'title' => $known['title'] ?? null,
@@ -309,12 +326,12 @@ final class MusicAgent
             'duration' => (int)($tags['duration'] ?? 0),
             'bitrate' => (int)($tags['bitrate'] ?? 0),
             'quality' => (int)($options['quality'] ?? 128),
-            'has_cover' => $picture !== null || $tags['picture'] !== null,
+            'has_cover' => $picture !== null || (!$dropPicture && $tags['picture'] !== null),
             'sections' => $sections,
             'has_sections' => !empty($allSections),
             'words' => array_merge($data['words'] ?? [], array_filter([$tags['genre'] ?? null])),
             'source_id' => (int)$source->id,
-            'host' => $source->address ? WebReader::site($source->address) : null,
+            'host' => $host,
             'doubt' => $doubt,
             'wanted' => $wanted,
             'min_score' => $minScore,
@@ -324,7 +341,7 @@ final class MusicAgent
             $show = false;
             $doubt = "امتیاز هوش مصنوعی ({$brain['score']}٪) کمتر از حد مجاز ({$minScore}٪) است";
         }
-        $track = MusicLibrary::addTrack($path, $hash, $got['name'], $sections, (bool)$show, array_filter($known));
+        $track = MusicLibrary::addTrack($path, $hash, $got['name'], $sections, (bool)$show, array_filter($known, fn ($v) => $v !== null && $v !== ''));
         self::$library = null;
         Agent::change($item, [
             'state' => $show ? Agent::ADDED : Agent::WAITS,
@@ -390,55 +407,108 @@ final class MusicAgent
      */
     private static function names(array $tags, array $data, string $file): array
     {
+        $credits = is_array($data['credits'] ?? null) ? $data['credits'] : [];
+        $tagTitle = AudioTags::name(AgentBrain::cleanWatermark($tags['title']));
+        $tagArtist = AudioTags::name(AgentBrain::cleanWatermark($tags['artist']));
+        $tagAlbum = AudioTags::name(AgentBrain::cleanWatermark($tags['album']));
+        $credTitle = isset($credits['title']) ? AudioTags::name(AgentBrain::cleanWatermark((string)$credits['title'])) : null;
+        $credArtist = isset($credits['artist']) ? AudioTags::name(AgentBrain::cleanWatermark((string)$credits['artist'])) : null;
+        $credAlbum = isset($credits['album']) ? AudioTags::name(AgentBrain::cleanWatermark((string)$credits['album'])) : null;
+
         $singers = array_values(array_unique(array_filter(array_merge(
             array_map(fn ($s) => $s->artist, self::library()),
             $data['artists'] ?? [],
             $data['words'] ?? [],
-            [$data['ld_artist'] ?? null, $tags['artist'], $tags['album']]
+            [$data['ld_artist'] ?? null, $credArtist, $tagArtist, $tagAlbum]
         ))));
         $page = SongNames::fromTitle((string)($data['title'] ?? ''), $singers);
         $named = AudioTags::fromName($file);
-        $ldTitle = isset($data['ld_title']) ? AudioTags::name((string)$data['ld_title']) : null;
-        $ldArtist = isset($data['ld_artist']) ? AudioTags::name((string)$data['ld_artist']) : null;
-        $album = $tags['album'] ?? (isset($data['ld_album']) ? AudioTags::name((string)$data['ld_album']) : null);
+        $ldTitle = isset($data['ld_title']) ? AudioTags::name(AgentBrain::cleanWatermark((string)$data['ld_title'])) : null;
+        $ldArtist = isset($data['ld_artist']) ? AudioTags::name(AgentBrain::cleanWatermark((string)$data['ld_artist'])) : null;
+        $album = $tagAlbum ?? $credAlbum ?? (isset($data['ld_album']) ? AudioTags::name(AgentBrain::cleanWatermark((string)$data['ld_album'])) : null);
         $persian = fn (?string $s) => $s !== null && preg_match('/\p{Arabic}/u', $s);
-        $whole = $tags['title'] !== null && $tags['artist'] !== null;
-        if ($page['sure'] && (!$whole || ($persian($page['title']) && !$persian($tags['title']) && !$persian($tags['artist'])))) {
+        $whole = $tagTitle !== null && $tagArtist !== null;
+        if ($page['sure'] && (!$whole || ($persian($page['title']) && !$persian($tagTitle) && !$persian($tagArtist)))) {
             return [['title' => $page['title'], 'artist' => $page['artist'], 'album' => $album], null];
         }
-        if ($ldTitle !== null && $ldArtist !== null && (!$whole || ($persian($ldTitle) && !$persian($tags['title']) && !$persian($tags['artist'])))) {
+        if ($credTitle !== null && $credArtist !== null && (!$whole || ($persian($credTitle) && !$persian($tagTitle) && !$persian($tagArtist)))) {
+            return [['title' => $credTitle, 'artist' => $credArtist, 'album' => $album], null];
+        }
+        if ($ldTitle !== null && $ldArtist !== null && (!$whole || ($persian($ldTitle) && !$persian($tagTitle) && !$persian($tagArtist)))) {
             return [['title' => $ldTitle, 'artist' => $ldArtist, 'album' => $album], null];
         }
         // "Singer - Song" in the title field, with nothing in the singer's.
-        $inside = $tags['title'] !== null && $tags['artist'] === null ? AudioTags::fromName($tags['title']) : ['title' => null, 'artist' => null];
-        $title = $inside['artist'] !== null ? $inside['title'] : ($tags['title'] ?? $ldTitle ?? $page['title'] ?? $named['title']);
-        $artist = $tags['artist'] ?? $inside['artist'] ?? $ldArtist ?? ($tags['title'] === null || $page['sure'] ? ($page['artist'] ?? $named['artist']) : $named['artist']);
+        $inside = $tagTitle !== null && $tagArtist === null ? AudioTags::fromName($tagTitle) : ['title' => null, 'artist' => null];
+        $title = $inside['artist'] !== null ? $inside['title'] : ($tagTitle ?? $credTitle ?? $ldTitle ?? $page['title'] ?? $named['title']);
+        $artist = $tagArtist ?? $inside['artist'] ?? $credArtist ?? $ldArtist ?? ($tagTitle === null || $page['sure'] ? ($page['artist'] ?? $named['artist']) : $named['artist']);
         $doubt = $title === null ? 'نام آهنگ پیدا نشد' : ($artist === null ? 'نام خواننده پیدا نشد' : null);
         return [['title' => $title, 'artist' => $artist, 'album' => $album], $doubt];
     }
 
-    /** The page's picture, when the file has none or only the site's own. */
-    private static function picture(array $tags, array $data): ?string
+    /**
+     * Picks the highest-quality non-logo cover: checks embedded ID3 art first
+     * (zero HTTP overhead when crisp & unique), otherwise evaluates up to 3
+     * ranked page candidates with perceptual dHash site-logo detection.
+     *
+     * @return array{0: ?string, 1: bool} [replacement bytes or null, whether to drop embedded art]
+     */
+    private static function picture(array $tags, array $data, ?string $artist = null, ?string $host = null): array
     {
-        $site = function (string $bytes): bool {
+        $exactSite = function (string $bytes): bool {
             $kept = MusicFiles::keepPicture($bytes, false);
             return $kept === null || MusicTrack::where('cover', $kept['name'])->whereNotNull('artist')->distinct()->count('artist') >= self::SITE_PICTURE;
         };
-        if ($tags['picture'] !== null && !$site($tags['picture'])) return null;
-        if (empty($data['picture'])) return null;
-        $path = MusicFiles::incoming() . '/agent-picture-' . getmypid();
-        try {
-            WebReader::file($data['picture'], $path, 8 * 1048576, false, $data['from'] ?? null, 40);
-            $bytes = (string)file_get_contents($path);
-            return $site($bytes) ? null : $bytes;
-        } catch (WebTrouble $e) {
-            return null;
-        } finally {
-            WebReader::forget($path);
+        $useAi = AgentBrain::enabled();
+        $dropEmbedded = false;
+        if ($tags['picture'] !== null) {
+            $info = $useAi ? AgentBrain::analyzeImage($tags['picture'], true) : null;
+            $isLogo = $exactSite($tags['picture']) || ($info !== null && ($info['blank'] || AgentBrain::isSiteLogo(Agent::MUSIC, $host, $info['dhash'])));
+            if (!$isLogo) {
+                if ($info !== null && $artist !== null) AgentBrain::rememberImage(Agent::MUSIC, $host, $info['dhash'], $artist);
+                return [null, false];
+            }
+            $dropEmbedded = true;
         }
+        $candidates = array_values(array_unique(array_filter(array_merge(
+            is_array($data['pictures'] ?? null) ? $data['pictures'] : [],
+            !empty($data['picture']) ? [(string)$data['picture']] : []
+        ))));
+        if (!$candidates) return [null, $dropEmbedded];
+
+        $path = MusicFiles::incoming() . '/agent-picture-' . getmypid();
+        $bestBytes = null;
+        $bestScore = -1;
+        $bestHash = '';
+        foreach (array_slice($candidates, 0, 3) as $url) {
+            try {
+                WebReader::file($url, $path, 8 * 1048576, false, $data['from'] ?? null, 40);
+                $bytes = (string)file_get_contents($path);
+            } catch (WebTrouble $e) {
+                continue;
+            } finally {
+                WebReader::forget($path);
+            }
+            $info = $useAi ? AgentBrain::analyzeImage($bytes, true) : null;
+            if ($useAi && ($info === null || $info['blank'] || AgentBrain::isSiteLogo(Agent::MUSIC, $host, $info['dhash']))) {
+                continue;
+            }
+            if ($exactSite($bytes)) continue;
+            $score = $info !== null ? $info['score'] : 50;
+            if ($score > $bestScore) {
+                $bestScore = $score;
+                $bestBytes = $bytes;
+                $bestHash = $info['dhash'] ?? '';
+            }
+            // Stop early on weak hardware once we have a crisp high-resolution square cover.
+            if ($bestScore >= 85) break;
+        }
+        if ($bestBytes !== null && $bestHash !== '' && $artist !== null) {
+            AgentBrain::rememberImage(Agent::MUSIC, $host, $bestHash, $artist);
+        }
+        return [$bestBytes, $bestBytes === null && $dropEmbedded];
     }
 
-    private static function sections(array $options, array $tags, array $data, ?string $artist, ?string $about, ?array $sections = null, ?string $title = null): array
+    private static function sections(array $options, array $tags, array $data, ?string $artist, ?string $about, ?array $sections = null, ?string $title = null, ?string $lyrics = null): array
     {
         if ($options['sections']) return $options['sections'];
         $sections = $sections ?? MusicSection::orderBy('sort')->pluck('name', 'id')->all();
@@ -454,7 +524,14 @@ final class MusicAgent
         }
         $words = array_merge($data['words'] ?? [], array_filter([$tags['genre'], $about]));
         $picked = SongPlaces::choose($sections, $words, $singers, $songs);
-        return $picked ?: AgentBrain::predictSections($sections, $artist, array_merge($words, array_filter([$title])));
+        if ($picked) return $picked;
+        $predicted = AgentBrain::predictSections($sections, $artist, array_merge($words, array_filter([$title])));
+        if ($predicted) return $predicted;
+        if (AgentBrain::enabled()) {
+            $mood = AgentBrain::inferMoodWords((string)($title ?? ''), $lyrics, $words);
+            if ($mood) return SongPlaces::choose($sections, $mood);
+        }
+        return [];
     }
 
     // ── What Agent asks of a worker ────────────────────────────────────────

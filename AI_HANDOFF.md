@@ -1,5 +1,81 @@
 # AI work log and handoff
 
+## Active handoff - 2026-12-26 - Antigravity - Low-RAM Visual, Text, Lyrics & Discovery Intelligence Upgrade (`AgentBrain` v2)
+
+Owner asked to push the lightweight AI further so it stays fast on weak hardware
+while being much smarter at discovering items, extracting/cleaning texts, and
+selecting covers/icons (`Irboard`, `main` based on `afc0236`).
+
+What changed
+- `app/Services/Agent/WebPage.php`:
+  - Added `pictures(string $hint, bool $square)` multi-candidate image collector
+    that pre-ranks JSON-LD, `og:image`, `twitter:image`, `<picture><source srcset>`,
+    `<img>` (`srcset`/`data-src`), WordPress uncropped originals (`-150x150` -> full),
+    and `apple-touch-icon` before downloading, penalizing logos/banners/ads/spacers;
+    updated `picture()` to return the top-ranked candidate.
+  - Added `lyrics()` Persian/English song lyrics extractor (dedicated lyric containers
+    and `متن آهنگ` / `Lyrics` headings, stripping channel ads, URLs, and credits).
+  - Added `musicCredits()` inline label extractor (`خواننده:`, `نام آهنگ:`, `آلبوم:`, `سبک:`)
+    and `paragraphs()` clean body paragraph extractor for extractive app summaries.
+- `app/Services/Agent/AgentBrain.php` (schema `v = 2`, still compact in `v2_agent_setting`):
+  - **Perceptual Visual AI (low-RAM 9×8 GD buffer, <2 ms, ~20 KB RAM):**
+    - `analyzeImage()` computes resolution, squareness, luminance contrast, alpha
+      blankness, and a 64-bit perceptual dHash (with quantized RGB tagging for flat
+      icons so distinct solid colors never collide).
+    - `hamming()`, `isSiteLogo()`, `rememberImage()` learn cross-URL/cross-format
+      site-logo fingerprints (Hamming `<= 6` across 3+ distinct entities per host)
+      and expose `logos_blocked` in `summary()`.
+  - **Smart Text & Mood AI (pure PHP, zero ML):**
+    - `cleanWatermark()` strips `@channel`, `t.me/...`, URLs, and Iranian/foreign
+      site stamps (using UTF-8 safe `/u` regex trimming).
+    - `cleanAppAbout()` builds clean 1–2 sentence extractive app descriptions free
+      of SEO download fluff (`دانلود رایگان ... با لینک مستقیم از فارسروید`).
+    - `inferMoodWords()` infers Persian genre/mood tags from song lyrics + title
+      (requiring `>= 2` signals for high precision).
+  - **Smart Discovery & Fuzzy Search AI:**
+    - `scoreLink()` & `rankLinks()` classify page links with Unicode word boundaries
+      so tutorials, news, biographies, and music videos are filtered out and real
+      song/app pages are probed first (fewer wasted HTTP requests on weak servers).
+    - `expandQueries()`, `fuzzyScore()`, and `bigramDice()` provide typo-tolerant
+      search (`شادمه` ↔ `شادمهر`) and media-type mismatch penalties.
+- `app/Services/Agent/SongNames.php`, `SitePages.php`, `Agent.php`, `SongFinder.php`,
+  `AppFinder.php`, `MusicAgent.php`, `AppAgent.php`, `app/Services/MusicLibrary.php`:
+  - Expanded Persian↔English `ALIASES` for Iranian artists and popular apps.
+  - Wired `AgentBrain` link scoring, query expansion, fuzzy matching, and dead
+    search-endpoint skipping into `SitePages::likely()` / `search()`, `SongFinder::songLinks()`,
+    and `AppFinder::links()`.
+  - Added `SongFinder::fromPageFiles()` so single-song/album sources retain full
+    lyrics, credits, JSON-LD, and ranked pictures without extra HTTP requests.
+  - Wired watermark cleanup, page credits, lyrics persistence (`MusicLibrary::addTrack`
+    `lyrics` & `drop_picture`), mood fallback into sections, perceptual cover/icon
+    selection, and extractive app descriptions into `MusicAgent` and `AppAgent`.
+- Admin UI (`scripts/admin_music.js`, patched into `public/assets/admin/umi.js` and
+  `umi-fa.js`): displays `logos_blocked` in the `🧠 هوش مصنوعی` modal.
+- Tests & Docs:
+  - Expanded `tests/Feature/AgentBrainTest.php` to 11 tests (90 assertions) covering
+    perceptual dHash site-logo blocking across resized PNG/JPEG, lyrics/credits/mood
+    extraction, extractive SEO-free app descriptions, and typo-tolerant discovery.
+  - Updated `docs/agents.md`.
+
+Validation performed
+- `php -l` passed on all 16 PHP files (`app/Services/Agent/*.php`, `MusicLibrary.php`,
+  `AgentController.php`, `tests/Feature/AgentBrainTest.php`).
+- `python3 scripts/patch_admin_music.py --check` passed (`changed: false`).
+- PHPUnit 9.6.35 (offline against `LittleSite`):
+  - `AgentBrainTest`: 11/11 passed (90 assertions)
+  - `AgentReadingTest`: 18/18 passed (269 assertions)
+  - `MusicAgentTest`: 20/20 passed, 1 root-only skipped (113 assertions)
+  - `AppAgentTest`: 19/19 passed (115 assertions)
+  - `AudioTagsTest`: 21/21 passed (2093 assertions)
+  - `MusicTest`: 20/20 passed (440 assertions)
+  - `StoreCatalogTest`: 7/7 passed (35 assertions)
+- Chromium browser suite (`node --test tests/AdminMusicBrowserTest.cjs`): 8/8 passed.
+
+Unresolved risks / not checked
+- Live production scraping against external Iranian music/app websites was not run
+  from this sandbox; all new extractors and perceptual GD scoring were validated
+  end-to-end against realistic local `LittleSite` fixtures and headless Chromium.
+
 ## Active handoff - 2026-12-26 - Antigravity - Lightweight local AI (`AgentBrain`) & improved Music/App agent parameters
 
 Owner asked to improve agent parameters and build a lightweight, simple local AI

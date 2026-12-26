@@ -404,19 +404,107 @@ final class WebPage
         return $this->meta('og:description', 'description', 'twitter:description') ?? $this->structuredApp()['about'];
     }
 
-    /** The picture the page shows for itself. */
-    public function picture(): ?string
+    /**
+     * Ranked candidate cover/icon image URLs on the page (best first, up to 6),
+     * pre-scored before download so logos, banners, ads and tiny thumbnails drop
+     * behind real square covers and app icons.
+     *
+     * @return string[]
+     */
+    public function pictures(string $hint = '', bool $square = true): array
     {
-        $url = $this->meta('og:image:secure_url', 'og:image', 'twitter:image', 'twitter:image:src', 'image');
-        if ($url !== null) return WebReader::join($this->url, $url);
+        $candidates = [];
+        $hintWords = $hint !== '' ? array_filter(SongNames::words($hint), fn ($w) => mb_strlen($w) >= 3) : [];
+        $add = function (?string $url, float $base, string $context = '', int $w = 0, int $h = 0) use (&$candidates, $hintWords, $square) {
+            if ($url === null || $url === '' || preg_match('/\.(?:ico|svg|gif)(?:$|\?)/i', $url)) return;
+            $lower = strtolower(rawurldecode($url) . ' ' . $context);
+            if (preg_match('/(?:1x1|spacer|blank|pixel|spinner|loading|loader|placeholder|no[-_]?image|default[-_]?(?:thumb|cover|avatar|image)|gravatar)/i', $lower)) return;
+            $score = $base;
+            if (preg_match('/(?:\/logo|site[-_]?logo|brand[-_]?logo|header[-_]?logo|footer[-_]?logo|watermark|banner|advert|ads\/|promo|telegram|instagram|whatsapp[-_]?channel|subscribe|share[-_]?img|avatar|author)/i', $lower)) {
+                $score -= 45;
+            }
+            if (preg_match('/(?:cover|artwork|album|poster|app[-_]?icon|wp-post-image|featured|thumbnail|icon)/i', $lower)) {
+                $score += 12;
+            }
+            if ($hintWords) {
+                $plainCtx = SongNames::plain($context . ' ' . basename((string)parse_url($url, PHP_URL_PATH)));
+                $matched = 0;
+                foreach (array_slice($hintWords, 0, 5) as $word) {
+                    if ($plainCtx !== '' && strpos($plainCtx, $word) !== false) $matched++;
+                }
+                if ($matched > 0) $score += min(18, $matched * 8);
+            }
+            // Infer dimensions from explicit attributes or WordPress -WxH suffix.
+            if (($w <= 0 || $h <= 0) && preg_match('/-(\d{2,4})x(\d{2,4})\.(?:jpe?g|png|webp)(?:$|\?)/i', $url, $dm)) {
+                $w = (int)$dm[1];
+                $h = (int)$dm[2];
+            }
+            if ($w > 0 && $h > 0) {
+                $minSide = min($w, $h);
+                $ratio = $minSide / max($w, $h);
+                if ($minSide < 64) $score -= 35;
+                elseif ($minSide >= 240) $score += 8;
+                if ($square) {
+                    if ($ratio >= 0.82) $score += 14;
+                    elseif ($ratio < 0.62) $score -= 22;
+                }
+            }
+            if (!isset($candidates[$url]) || $score > $candidates[$url]) $candidates[$url] = $score;
+
+            // WordPress cropped thumbnail (-150x150.jpg): also consider its uncropped full-res sibling.
+            if (preg_match('/^(.+)-\d{2,4}x\d{2,4}(\.(?:jpe?g|png|webp))(\?.*)?$/i', $url, $wm)) {
+                $full = $wm[1] . $wm[2] . ($wm[3] ?? '');
+                $fullScore = $score + (($w > 0 && min($w, $h) <= 220) ? 10 : 4);
+                if (!isset($candidates[$full]) || $fullScore > $candidates[$full]) $candidates[$full] = $fullScore;
+            }
+        };
+
         $fromLd = $this->structuredMusic()['picture'] ?? $this->structuredApp()['picture'];
-        if ($fromLd !== null) return $fromLd;
-        foreach ($this->dom()->query("//article//img | //main//img | //img[contains(@class,'wp-post-image') or contains(@class,'cover') or contains(@class,'artwork') or contains(@class,'app-icon')]") as $img) {
+        if ($fromLd !== null) $add($fromLd, 72, 'jsonld cover');
+        foreach (['og:image:secure_url' => 70, 'og:image' => 70, 'twitter:image' => 64, 'twitter:image:src' => 62, 'image' => 60] as $meta => $base) {
+            $u = $this->meta($meta);
+            if ($u !== null) {
+                $w = (int)($this->meta('og:image:width') ?? 0);
+                $h = (int)($this->meta('og:image:height') ?? 0);
+                $add(WebReader::join($this->url, $u), $base, $meta, $w, $h);
+            }
+        }
+        $seen = 0;
+        $imgQuery = "//article//img | //main//img | //img[contains(@class,'wp-post-image') or contains(@class,'cover') or contains(@class,'artwork') or contains(@class,'app-icon') or contains(@class,'icon')]";
+        foreach ($this->dom()->query($imgQuery) as $img) {
             if (!$img instanceof DOMElement || $this->inFrame($img)) continue;
             $src = $this->source($img);
-            if ($src !== null && !preg_match('/\.(?:ico|svg|gif)(?:$|\?)/i', $src)) return $src;
+            if ($src === null) continue;
+            $ctx = trim($img->getAttribute('class') . ' ' . $img->getAttribute('id') . ' ' . $img->getAttribute('alt'));
+            $w = (int)$img->getAttribute('width');
+            $h = (int)$img->getAttribute('height');
+            // Check parent <picture><source srcset> and img's own srcset for higher-res variants.
+            if ($img->parentNode instanceof DOMElement && strtolower($img->parentNode->nodeName) === 'picture') {
+                foreach ($this->dom()->query('./source[@srcset]', $img->parentNode) as $source) {
+                    if ($source instanceof DOMElement && ($hi = $this->bestSrcset($source->getAttribute('srcset'))) !== null) {
+                        $add(WebReader::join($this->url, $hi), 68, $ctx, $w, $h);
+                    }
+                }
+            }
+            foreach (['data-lazy-srcset', 'data-srcset', 'srcset'] as $attr) {
+                if (($hi = $this->bestSrcset($img->getAttribute($attr))) !== null) {
+                    $add(WebReader::join($this->url, $hi), 67, $ctx, $w, $h);
+                }
+            }
+            $base = $seen === 0 ? 64 : max(44, 60 - $seen * 4);
+            $add($src, $base, $ctx, $w, $h);
+            if (++$seen >= 8) break;
         }
-        return null;
+        if (($icon = $this->icon()) !== null) $add($icon, 42, 'apple-touch-icon');
+        if (!$candidates) return [];
+        arsort($candidates);
+        return array_slice(array_keys($candidates), 0, 6);
+    }
+
+    /** The best picture the page shows for itself. */
+    public function picture(): ?string
+    {
+        return $this->pictures($this->title() ?? '', true)[0] ?? null;
     }
 
     /** The page's icon, the largest it names. */
@@ -430,6 +518,137 @@ final class WebPage
             if ($url !== null && $side > $most && !preg_match('/\.(?:ico|svg)(?:$|\?)/i', $url)) [$best, $most] = [$url, $side];
         }
         return $best;
+    }
+
+    /**
+     * Extracts clean Persian or English song lyrics from dedicated lyric boxes
+     * or "متن آهنگ / Lyrics" headings, stripping ads, watermarks and credits.
+     */
+    public function lyrics(): ?string
+    {
+        $blocks = [];
+        // 1. Explicit lyric containers.
+        $query = "//*[contains(translate(@class,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz'),'lyric')"
+            . " or contains(translate(@id,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz'),'lyric')"
+            . " or contains(translate(@class,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz'),'matn')"
+            . " or contains(translate(@id,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz'),'matn')"
+            . " or contains(translate(@class,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz'),'song-text')"
+            . " or contains(translate(@class,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz'),'poetry')]";
+        foreach ($this->dom()->query($query) as $node) {
+            if (!$node instanceof DOMElement || $this->inFrame($node)) continue;
+            $text = $this->nodeLines($node);
+            if ($text !== '') $blocks[] = $text;
+            if (count($blocks) >= 4) break;
+        }
+        // 2. Headings declaring "متن آهنگ / متن ترانه / تکست آهنگ / Lyrics" followed by sibling paragraphs.
+        if (!$blocks) {
+            foreach ($this->dom()->query('//article//*[self::h2 or self::h3 or self::h4 or self::strong or self::p] | //main//*[self::h2 or self::h3 or self::h4 or self::strong or self::p]') as $tag) {
+                if (!$tag instanceof DOMElement || $this->inFrame($tag)) continue;
+                $head = self::line($tag->textContent);
+                if (mb_strlen($head) > 90 || !preg_match('/^(?:متن\s*(?:کامل\s*)?(?:آهنگ|اهنگ|ترانه|موزیک|شعر)|تکست\s*(?:آهنگ|ترانه)|lyrics?\b)/iu', $head)) continue;
+                $parts = [];
+                $anchor = in_array(strtolower($tag->nodeName), ['strong', 'b', 'span'], true) && $tag->parentNode instanceof DOMElement ? $tag->parentNode : $tag;
+                for ($sib = $anchor->nextSibling, $n = 0; $sib !== null && $n < 24; $sib = $sib->nextSibling) {
+                    if (!$sib instanceof DOMElement) continue;
+                    $name = strtolower($sib->nodeName);
+                    if (in_array($name, ['h1', 'h2', 'h3', 'h4', 'form', 'nav', 'aside', 'footer', 'section', 'audio', 'video'], true)) break;
+                    $line = $this->nodeLines($sib);
+                    if ($line === '') continue;
+                    if (preg_match('/^(?:دانلود\s+آهنگ|پخش\s+آنلاین|لینک\s*های\s+دانلود|دیدگاه|نظرات|مطالب\s+مرتبط|آهنگ\s*های\s+مشابه)/iu', $line)) break;
+                    $parts[] = $line;
+                    $n++;
+                }
+                if ($parts) {
+                    $blocks[] = implode("\n", $parts);
+                    break;
+                }
+            }
+        }
+        foreach ($blocks as $raw) {
+            $clean = self::cleanLyrics($raw);
+            if ($clean !== null) return $clean;
+        }
+        return null;
+    }
+
+    /**
+     * Inline Persian/English music metadata labels on a song page
+     * (e.g. "خواننده: محسن چاوشی", "نام آهنگ: باران", "آلبوم: امیر بی‌گزند").
+     *
+     * @return array{artist: ?string, title: ?string, album: ?string, genre: ?string}
+     */
+    public function musicCredits(): array
+    {
+        $out = ['artist' => null, 'title' => null, 'album' => null, 'genre' => null];
+        $checked = 0;
+        foreach ($this->dom()->query('//article//*[self::p or self::li or self::div or self::tr or self::span] | //main//*[self::p or self::li or self::div or self::tr or self::span]') as $node) {
+            if (!$node instanceof DOMElement || $this->inFrame($node)) continue;
+            $text = self::line($node->textContent);
+            if ($text === '' || mb_strlen($text) > 160 || strpos($text, ':') === false && strpos($text, '：') === false) continue;
+            if (++$checked > 80) break;
+            if ($out['artist'] === null && preg_match('/^(?:خواننده|هنرمند|با\s*صدای|artist|singer)\s*[:：]\s*(.+)$/iu', $text, $m)) {
+                $out['artist'] = mb_substr(trim($m[1]), 0, 80);
+            } elseif ($out['title'] === null && preg_match('/^(?:نام\s*(?:آهنگ|اهنگ|ترانه|قطعه)|عنوان|track|song|title)\s*[:：]\s*(.+)$/iu', $text, $m)) {
+                $out['title'] = mb_substr(trim($m[1]), 0, 100);
+            } elseif ($out['album'] === null && preg_match('/^(?:آلبوم|البوم|album)\s*[:：]\s*(.+)$/iu', $text, $m)) {
+                $out['album'] = mb_substr(trim($m[1]), 0, 80);
+            } elseif ($out['genre'] === null && preg_match('/^(?:سبک|ژانر|genre|style)\s*[:：]\s*(.+)$/iu', $text, $m)) {
+                $out['genre'] = mb_substr(trim($m[1]), 0, 50);
+            }
+        }
+        return $out;
+    }
+
+    /** Clean body paragraphs (excluding nav/footer/comments/download boxes) for extractive summaries. */
+    public function paragraphs(int $limit = 6): array
+    {
+        $out = [];
+        foreach ($this->dom()->query('//article//p | //main//p | //div[contains(@class,"content") or contains(@class,"description") or contains(@class,"entry")]//p') as $p) {
+            if (!$p instanceof DOMElement || $this->inFrame($p)) continue;
+            $text = self::line($p->textContent);
+            if (mb_strlen($text) < 35 || mb_strlen($text) > 900) continue;
+            if (preg_match('/^(?:دانلود\s+با\s+کیفیت|لینک\s+مستقیم|حجم\s+فایل|نسخه\s+اندروید|پسورد\s+فایل|کد\s+مخفی|برای\s+نصب)/iu', $text)) continue;
+            $out[] = $text;
+            if (count($out) >= $limit) break;
+        }
+        return array_values(array_unique($out));
+    }
+
+    /** Preserves visual line breaks (<br>, <p>, <div>) inside one DOM node without loading external entities. */
+    private function nodeLines(DOMElement $node): string
+    {
+        $html = $node->ownerDocument->saveHTML($node);
+        if (!is_string($html) || $html === '') return '';
+        $html = preg_replace('/<(?:script|style|noscript|audio|video|button|form)\b[^>]*>.*?<\/(?:script|style|noscript|audio|video|button|form)>/is', '', $html) ?? $html;
+        $html = preg_replace('/<br\s*\/?>|<\/(?:p|div|li|h[1-6])>/i', "\n", $html) ?? $html;
+        $text = html_entity_decode(strip_tags($html), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        return trim($text);
+    }
+
+    /** Filters site ads/credits out of raw lyrics text and verifies poetic multi-line structure. */
+    private static function cleanLyrics(string $raw): ?string
+    {
+        $lines = [];
+        foreach (preg_split('/\R/u', $raw) ?: [] as $line) {
+            $line = trim(preg_replace('/[\s\x{00A0}\x{200E}\x{200F}\x{FEFF}]+/u', ' ', $line) ?? '');
+            $line = trim(str_replace(['♬', '♪', '♫', '♩', '🎵', '🎶', '•••', '---'], ' ', $line));
+            if ($line === '') {
+                if ($lines && end($lines) !== '') $lines[] = '';
+                continue;
+            }
+            if (mb_strlen($line) > 130) continue;
+            if (preg_match('/(?:https?:\/\/|www\.|t\.me\/|@[a-z0-9_]{3,}|کانال\s+تلگرام|دانلود\s+آهنگ|پخش\s+آنلاین|لینک\s+مستقیم|تنظیم\s*[:：]|ترانه[\x{200C} ]?سرا\s*[:：]|آهنگساز\s*[:：]|میکس\s+و\s+مستر|منبع\s*[:：]|متن\s+(?:آهنگ|ترانه)|lyrics?\s*[:：]?$)/iu', $line)) {
+                continue;
+            }
+            $lines[] = $line;
+            if (count($lines) >= 140) break;
+        }
+        while ($lines && end($lines) === '') array_pop($lines);
+        $nonEmpty = array_values(array_filter($lines, fn ($l) => $l !== ''));
+        if (count($nonEmpty) < 4) return null;
+        $joined = implode("\n", $lines);
+        if (mb_strlen($joined) < 40) return null;
+        return mb_substr($joined, 0, 6000);
     }
 
     /** Artist or singer names mentioned explicitly by structured data or artist links on the page. */
@@ -638,19 +857,30 @@ final class WebPage
             }
         }
         foreach (['data-lazy-srcset', 'data-srcset', 'srcset'] as $name) {
-            $value = trim($image->getAttribute($name));
-            if ($value === '') continue;
-            $best = null;
-            $maxW = -1;
-            foreach (explode(',', $value) as $part) {
-                $tokens = preg_split('/\s+/', trim($part)) ?: [];
-                if (empty($tokens[0]) || strncmp($tokens[0], 'data:', 5) === 0) continue;
-                $w = isset($tokens[1]) && preg_match('/^(\d+)w$/', $tokens[1], $m) ? (int)$m[1] : 0;
-                if ($w >= $maxW) [$best, $maxW] = [$tokens[0], $w];
-            }
+            $best = $this->bestSrcset($image->getAttribute($name));
             if ($best !== null) return WebReader::join($this->url, $best);
         }
         return null;
+    }
+
+    /** Highest-resolution non-data URL from an HTML srcset attribute. */
+    private function bestSrcset(string $value): ?string
+    {
+        $value = trim($value);
+        if ($value === '') return null;
+        $best = null;
+        $maxW = -1.0;
+        foreach (explode(',', $value) as $part) {
+            $tokens = preg_split('/\s+/', trim($part)) ?: [];
+            if (empty($tokens[0]) || strncmp($tokens[0], 'data:', 5) === 0) continue;
+            $w = 0.0;
+            if (isset($tokens[1])) {
+                if (preg_match('/^(\d+)w$/i', $tokens[1], $m)) $w = (float)$m[1];
+                elseif (preg_match('/^(\d+(?:\.\d+)?)x$/i', $tokens[1], $m)) $w = (float)$m[1] * 100.0;
+            }
+            if ($w >= $maxW) [$best, $maxW] = [$tokens[0], $w];
+        }
+        return $best;
     }
 
     private function inFrame(DOMElement $tag): bool

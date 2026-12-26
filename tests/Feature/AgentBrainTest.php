@@ -507,4 +507,195 @@ class AgentBrainTest extends TestCase
         $this->assertSame(75, $fetch->json('data.sources.0.options.min_score'));
         $this->assertNull($fetch->json('data.sources.0.health'));
     }
+
+    // ── Visual Intelligence: Perceptual dHash Site-Logo Blocking & Quality ─
+
+    /** Generates a distinct textured image (PNG or JPEG) with resolution-independent gradients/shapes for real dHash testing. */
+    private function texturedImage(int $w, int $h, int $seed, bool $jpeg = false): string
+    {
+        $im = imagecreatetruecolor($w, $h);
+        $grid = 8;
+        for ($gy = 0; $gy < $grid; $gy++) {
+            for ($gx = 0; $gx < $grid; $gx++) {
+                $v = (($gx * 29 * ($seed + 1) + $gy * 43 * ($seed + 3)) ^ ($seed * 53)) & 0xFF;
+                $c = imagecolorallocate($im, $v, ($v * 3 + $seed * 41) & 0xFF, (255 - $v));
+                $x1 = (int)floor($gx * $w / $grid);
+                $y1 = (int)floor($gy * $h / $grid);
+                $x2 = (int)ceil(($gx + 1) * $w / $grid) - 1;
+                $y2 = (int)ceil(($gy + 1) * $h / $grid) - 1;
+                imagefilledrectangle($im, $x1, $y1, min($w - 1, $x2), min($h - 1, $y2), $c);
+            }
+        }
+        ob_start();
+        if ($jpeg) imagejpeg($im, null, 82);
+        else imagepng($im);
+        imagedestroy($im);
+        return (string)ob_get_clean();
+    }
+
+    public function testVisualAiBlocksCrossUrlPerceptualSiteLogosAndPicksCrispSquareCover()
+    {
+        // Same site logo rendered at two different sizes & formats (PNG 200x200 vs JPEG 240x240) -> different SHA-256, near-identical dHash!
+        $logoPng = $this->texturedImage(200, 200, 7, false);
+        $logoJpg = $this->texturedImage(240, 240, 7, true);
+        $realCover = $this->texturedImage(400, 400, 99, false);
+        $wideBanner = $this->texturedImage(600, 200, 31, true);
+        $blankWhite = $this->png(255, 255, 255, 200);
+
+        $infoLogoA = AgentBrain::analyzeImage($logoPng, true);
+        $infoLogoB = AgentBrain::analyzeImage($logoJpg, true);
+        $infoCover = AgentBrain::analyzeImage($realCover, true);
+        $infoBanner = AgentBrain::analyzeImage($wideBanner, true);
+        $infoBlank = AgentBrain::analyzeImage($blankWhite, true);
+
+        $this->assertNotNull($infoLogoA);
+        $this->assertNotNull($infoLogoB);
+        $this->assertLessThanOrEqual(6, AgentBrain::hamming($infoLogoA['dhash'], $infoLogoB['dhash']), 'resized/recompressed logo shares perceptual dHash');
+        $this->assertTrue($infoBlank['blank'], 'pure white placeholder is flagged blank');
+        $this->assertGreaterThan($infoBanner['score'], $infoCover['score'], 'crisp square cover beats wide banner');
+
+        // Teach the brain that 3 distinct artists on this host shared the same visual site logo.
+        $host = parse_url(self::$site, PHP_URL_HOST);
+        AgentBrain::rememberImage(Agent::MUSIC, $host, $infoLogoA['dhash'], 'خواننده اول');
+        AgentBrain::rememberImage(Agent::MUSIC, $host, $infoLogoB['dhash'], 'خواننده دوم');
+        AgentBrain::rememberImage(Agent::MUSIC, $host, $infoLogoA['dhash'], 'خواننده سوم');
+        $this->assertTrue(AgentBrain::isSiteLogo(Agent::MUSIC, $host, $infoLogoB['dhash']), 'perceptual logo blocked across different size/format');
+        $this->assertSame(1, AgentBrain::summary(Agent::MUSIC)['logos_blocked']);
+
+        // 4th song: MP3 embeds the site logo; page has blank og:image, wide banner, and a real square artwork inside <article>!
+        $uBlank = $this->serveFile('/img/blank.png', $blankWhite, 'image/png');
+        $uBanner = $this->serveFile('/img/banner-promo.jpg', $wideBanner, 'image/jpeg');
+        $uCover = $this->serveFile('/img/real-artwork.png', $realCover, 'image/png');
+        $mp3Url = $this->serveFile('/files/visual-test.mp3', $this->song('ماه و پلنگ', 'خواننده چهارم', 120, 128, 'vt', $logoJpg), 'audio/mpeg');
+        $page = $this->serve('/visual-song/', $this->html(
+            'خواننده چهارم – ماه و پلنگ',
+            "<article><h1>خواننده چهارم – ماه و پلنگ</h1>"
+            . "<img class=\"banner\" src=\"$uBanner\" width=\"600\" height=\"200\">"
+            . "<img class=\"artwork\" alt=\"ماه و پلنگ\" src=\"$uCover\" width=\"400\" height=\"400\">"
+            . "<a href=\"$mp3Url\">دانلود 128</a></article>",
+            "<meta property=\"og:image\" content=\"$uBlank\">"
+        ));
+        $this->musicSource(['address' => $page, 'auto' => true]);
+        Agent::work(60);
+
+        $track = DB::table('v2_music_track')->first();
+        $this->assertNotNull($track->cover, 'real artwork replaced the blocked site logo and blank og:image');
+        $expectedCover = \App\Services\MusicFiles::keepPicture($realCover, false)['name'];
+        $this->assertSame($expectedCover, $track->cover, 'AI picked the crisp square artwork over site logo, blank og:image, and wide banner');
+    }
+
+    // ── Text Intelligence: Lyrics, Credits, Watermarks & Mood Inference ────
+
+    public function testMusicTextAiExtractsLyricsCreditsStripsDirtyId3AndInfersMoodSection()
+    {
+        $sad = $this->section('غمگین');
+
+        // MP3 has NO embedded lyrics and dirty spam ID3 tags ("Track 1", "@SpamMusicChannel").
+        $mp3 = $this->song('Track 1', '@SpamMusicChannel', 120, 128, 'lyr1');
+        $mp3Url = $this->serveFile('/files/dirty-id3.mp3', $mp3, 'audio/mpeg');
+        $page = $this->serve('/sad-lyrics-song/', $this->html(
+            'دانلود آهنگ جدید',
+            '<article>'
+            . '<h1>دانلود آهنگ جدید</h1>'
+            . '<p>خواننده: محسن چاوشی</p>'
+            . '<p>نام آهنگ: باران دلتنگی</p>'
+            . '<p>آلبوم: امیر بی‌گزند</p>'
+            . "<a href=\"$mp3Url\">دانلود با کیفیت 128</a>"
+            . '<h2>متن آهنگ</h2>'
+            . '<p>تنظیم: فردین خلعتبری<br>'
+            . 'با دلتنگی و اشک شبانه در تنهایی ماندم<br>'
+            . 'بغض جدایی در گلویم شکست و رفتی<br>'
+            . 'افسوس و حسرت این زخم کهنه با من است<br>'
+            . 'در این شب تاریک جز غم چیزی نمانده<br>'
+            . 'کانال تلگرام @SpamMusicChannel</p>'
+            . '</article>'
+        ));
+
+        $this->musicSource(['address' => $page, 'auto' => true]);
+        Agent::work(60);
+
+        $track = DB::table('v2_music_track')->first();
+        $this->assertSame('محسن چاوشی', $track->artist, 'clean inline credit beat dirty @channel ID3');
+        $this->assertSame('باران دلتنگی', $track->title, 'clean inline credit beat generic Track 1 ID3');
+        $this->assertSame('امیر بی‌گزند', $track->album);
+        $this->assertNotNull($track->lyrics, 'lyrics extracted automatically from web page');
+        $this->assertStringContainsString('دلتنگی و اشک', $track->lyrics);
+        $this->assertStringNotContainsString('@SpamMusicChannel', $track->lyrics, 'telegram channel spam stripped from lyrics');
+        $this->assertStringNotContainsString('تنظیم:', $track->lyrics, 'production credits stripped from lyrics');
+
+        $assigned = DB::table('v2_music_section_track')->where('track_id', $track->id)->pluck('section_id')->all();
+        $this->assertSame([$sad], $assigned, 'mood AI inferred غمگین section from extracted lyrics without genre tags');
+    }
+
+    // ── App Text & Image Intelligence: Clean Description & Crisp Icon ──────
+
+    public function testAppTextAndImageAiCleansSeoDescriptionAndPicksSquareIcon()
+    {
+        $exeUrl = $this->offerFile('/dl/messenger-5.8.3.exe', 'messenger-5.8.3.exe');
+        $bannerUrl = $this->serveFile('/img/app-banner.jpg', $this->texturedImage(640, 220, 19, true), 'image/jpeg');
+        $iconBytes = $this->texturedImage(256, 256, 42, false);
+        $iconUrl = $this->serveFile('/img/messenger-icon.png', $iconBytes, 'image/png');
+
+        $page = $this->serve('/clean-app/', $this->html(
+            'دانلود پیام‌رسان تست 5.8.3 برای ویندوز – فارسروید',
+            '<article><h1>پیام‌رسان تست</h1>'
+            . "<img class=\"app-icon\" alt=\"پیام‌رسان تست\" src=\"$iconUrl\" width=\"256\" height=\"256\">"
+            . '<p>پیام‌رسانی سریع و امن با پشتیبانی از تماس صوتی، کانال‌ها و رمزنگاری سراسری است.</p>'
+            . '<p>همین حالا نسخه مود شده را از سایت فارسروید با لینک مستقیم دانلود کنید!</p>'
+            . "<a href=\"$exeUrl\">دانلود نسخه ویندوز</a></article>",
+            '<meta name="description" content="دانلود رایگان برنامه پیام‌رسان تست 5.8.3 برای ویندوز با لینک مستقیم از سایت فارسروید!">'
+            . "<meta property=\"og:image\" content=\"$bannerUrl\">"
+        ));
+
+        $this->appSource(['address' => $page, 'auto' => false, 'options' => ['platforms' => ['windows']]]);
+        Agent::work(60);
+
+        $item = DB::table('v2_agent_item')->first();
+        $shown = AppAgent::describe([$item])[0];
+        $this->assertStringContainsString('پیام‌رسانی سریع و امن', (string)$shown['about'], 'extractive summarizer picked informative sentence');
+        $this->assertStringNotContainsString('لینک مستقیم', (string)$shown['about'], 'SEO download fluff removed');
+        $this->assertStringNotContainsString('فارسروید', (string)$shown['about'], 'site watermark removed');
+        $this->assertNotNull($shown['picture'], 'square app icon chosen over wide og:image banner');
+    }
+
+    // ── Discovery & Fuzzy Search Intelligence ──────────────────────────────
+
+    public function testDiscoverySkipsNonItemArticlesAndFuzzySearchHandlesTypos()
+    {
+        // Mixed homepage with tutorial, music video, news, and 2 real songs in the same card list.
+        $s1 = $this->songPage('/p/chavoshi-baran/', 'محسن چاوشی – باران', 'cb1', $this->song('باران', 'محسن چاوشی', 120, 128, 'cb1'));
+        $s2 = $this->songPage('/p/shadmehr-taghdir/', 'شادمهر عقیلی – تقدیر', 'st2', $this->song('تقدیر', 'شادمهر عقیلی', 120, 128, 'st2'));
+        $tut = $this->serve('/p/how-to-install/', $this->html('آموزش نصب آهنگ روی آیفون', '<article><p>راهنمای کامل</p></article>'));
+        $vid = $this->serve('/p/shadmehr-video/', $this->html('موزیک ویدیو شادمهر عقیلی – تقدیر', '<article><p>تماشای ویدیو</p></article>'));
+        $news = $this->serve('/p/music-news/', $this->html('اخبار موسیقی و بیوگرافی خوانندگان', '<article><p>خبر تازه</p></article>'));
+
+        $home = $this->serve('/mixed-home/', $this->html('سایت موزیک', implode('', [
+            "<article><h2><a href=\"$tut\">آموزش نصب آهنگ روی آیفون</a></h2></article>",
+            "<article><h2><a href=\"$vid\">موزیک ویدیو شادمهر عقیلی – تقدیر</a></h2></article>",
+            "<article><h2><a href=\"$news\">اخبار موسیقی و بیوگرافی خوانندگان</a></h2></article>",
+            "<article><h2><a href=\"$s1\">دانلود آهنگ محسن چاوشی – باران</a></h2></article>",
+            "<article><h2><a href=\"$s2\">دانلود آهنگ شادمهر عقیلی – تقدیر</a></h2></article>",
+        ])));
+
+        $found = \App\Services\Agent\SongFinder::look($home, []);
+        $urls = array_column($found['songs'], 'url');
+        $this->assertContains($s1, $urls);
+        $this->assertContains($s2, $urls);
+        $this->assertNotContains($tut, $urls, 'tutorial filtered out by link classifier');
+        $this->assertNotContains($news, $urls, 'news/biography filtered out by link classifier');
+        $this->assertNotContains($vid, $urls, 'music video filtered out by link classifier');
+
+        // Typo-tolerant fuzzy search: "شادمه عقیلی تقدیر" (missing 'ر' in شادمهر) matches the real song ABOVE the music video!
+        $this->serve('/?s=' . rawurlencode('شادمه عقیلی تقدیر') . '&feed=rss2', [
+            'type' => 'application/rss+xml',
+            'body' => '<?xml version="1.0"?><rss version="2.0"><channel><title>Search</title>'
+                . '<item><title>موزیک ویدیو شادمهر عقیلی – تقدیر</title><link>' . $vid . '</link></item>'
+                . '<item><title>دانلود آهنگ شادمهر عقیلی – تقدیر</title><link>' . $s2 . '</link></item>'
+                . '</channel></rss>',
+        ]);
+        $state = [];
+        $hits = \App\Services\Agent\SitePages::search(self::$site . '/', 'شادمه عقیلی تقدیر', $state, Agent::MUSIC);
+        $this->assertNotEmpty($hits, 'typo-tolerant fuzzy search found the song despite typo');
+        $this->assertSame($s2, $hits[0]['url'], 'real audio song ranked above music video');
+    }
 }

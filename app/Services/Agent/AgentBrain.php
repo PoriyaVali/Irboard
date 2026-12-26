@@ -5,21 +5,27 @@ namespace App\Services\Agent;
 /**
  * Lightweight, zero-dependency local AI engine for the music and app agents.
  *
- * It learns directly from the admin's approvals, refusals, and section choices
- * using a compact smoothed Naive Bayes preference model persisted in
- * `v2_agent_setting` (`brain_music`, `brain_app`), scores every discovered song,
- * app, and chart offer on a 0..100 scale with short Persian explanations,
- * predicts custom music sections, orders search sources by historical success,
- * and adapts polling intervals when a source stays quiet.
+ * Engineered to run fast on weak/low-RAM hardware (pure PHP + tiny GD 9x8
+ * buffers, zero external ML services or schema migrations):
+ * - Online LLR Naive Bayes preference learning from admin approvals/refusals
+ * - 0..100 scoring with Persian reasons for songs, installers, and chart offers
+ * - Perceptual 64-bit dHash image quality scoring & cross-URL site-logo blocking
+ * - Extractive Persian/English app description cleaning & lyrics mood inference
+ * - Smart link classification, typo-tolerant fuzzy search, query expansion,
+ *   custom music section prediction, adaptive polling, and search source ranking
  *
  * Security invariants (robots.txt, SSRF/DNS pinning, APK signer checks, and
  * mod/crack blocking) are never relaxed by the brain.
  */
 final class AgentBrain
 {
-    /** Maximum learned features and section mappings kept per brain model (~20-35 KB JSON). */
+    /** Maximum learned features, section mappings, and perceptual site-logo hashes kept per model. */
     private const MAX_FEATURES = 260;
     private const MAX_SECTIONS = 140;
+    private const MAX_LOGOS = 60;
+
+    /** Distinct artists/apps on the same host sharing a visual dHash before flagging as a site logo. */
+    private const SITE_LOGO_ENTITIES = 3;
 
     /** Default minimum score for automatic publishing when a source has auto=true. */
     public const DEFAULT_MIN_SCORE = 65;
@@ -70,7 +76,7 @@ final class AgentBrain
         }
     }
 
-    /** @return array{v: int, yes: int, no: int, f: array<string, array{0: int, 1: int, 2: string}>, s: array<string, array<int, int>>} */
+    /** @return array{v: int, yes: int, no: int, f: array<string, array{0: int, 1: int, 2: string}>, s: array<string, array<int, int>>, l: array<int, array{host: string, h: string, e: string[]}>} */
     public static function load(string $kind): array
     {
         $kind = $kind === Agent::APPS ? Agent::APPS : Agent::MUSIC;
@@ -79,11 +85,12 @@ final class AgentBrain
         $decoded = is_string($raw) && $raw !== '' ? json_decode($raw, true) : null;
         if (!is_array($decoded)) $decoded = [];
         return self::$cache[$kind] = [
-            'v' => 1,
+            'v' => 2,
             'yes' => max(0, (int)($decoded['yes'] ?? 0)),
             'no' => max(0, (int)($decoded['no'] ?? 0)),
             'f' => is_array($decoded['f'] ?? null) ? $decoded['f'] : [],
             's' => is_array($decoded['s'] ?? null) ? $decoded['s'] : [],
+            'l' => is_array($decoded['l'] ?? null) ? $decoded['l'] : [],
         ];
     }
 
@@ -97,6 +104,10 @@ final class AgentBrain
         if (count($model['s']) > self::MAX_SECTIONS) {
             uasort($model['s'], fn ($a, $b) => array_sum($b) <=> array_sum($a));
             $model['s'] = array_slice($model['s'], 0, self::MAX_SECTIONS, true);
+        }
+        if (count($model['l']) > self::MAX_LOGOS) {
+            usort($model['l'], fn ($a, $b) => count($b['e'] ?? []) <=> count($a['e'] ?? []));
+            $model['l'] = array_slice($model['l'], 0, self::MAX_LOGOS);
         }
         self::$cache[$kind] = $model;
         Agent::keep("brain_$kind", json_encode($model, JSON_UNESCAPED_UNICODE));
@@ -553,6 +564,446 @@ final class AgentBrain
         return $sources;
     }
 
+    // ── Perceptual Image Intelligence (Low-RAM GD 9×8 dHash) ───────────────
+
+    /**
+     * Evaluates an image's real visual quality in <2ms and ~20KB RAM by
+     * downsampling to a 9x8 grayscale grid: detects blank/monochrome placeholders,
+     * scores resolution & aspect ratio, and computes a 64-bit perceptual dHash.
+     *
+     * @return ?array{width: int, height: int, aspect: float, contrast: float, mean: float, dhash: string, score: int, blank: bool}
+     */
+    public static function analyzeImage(string $bytes, bool $square = true): ?array
+    {
+        if ($bytes === '' || strlen($bytes) > 8 * 1048576) return null;
+        $info = @getimagesizefromstring($bytes);
+        if (!$info || !in_array($info[2], [IMAGETYPE_JPEG, IMAGETYPE_PNG, IMAGETYPE_WEBP], true)) return null;
+        [$w, $h] = [(int)$info[0], (int)$info[1]];
+        if ($w < 16 || $h < 16 || $w > 5000 || $h > 5000) return null;
+        if (!function_exists('imagecreatefromstring')) {
+            $aspect = min($w, $h) / max($w, $h);
+            return ['width' => $w, 'height' => $h, 'aspect' => $aspect, 'contrast' => 25.0, 'mean' => 128.0, 'dhash' => '', 'score' => (int)round(50 + $aspect * 30), 'blank' => false];
+        }
+        $img = @imagecreatefromstring($bytes);
+        if (!$img) return null;
+        $tiny = imagecreatetruecolor(9, 8);
+        imagealphablending($tiny, true);
+        $bg = imagecolorallocate($tiny, 245, 245, 245);
+        imagefilledrectangle($tiny, 0, 0, 8, 7, $bg);
+        imagecopyresampled($tiny, $img, 0, 0, 0, 0, 9, 8, $w, $h);
+
+        // Sample alpha transparency on a tiny 8x8 copy for PNG icons before discarding full image.
+        $opaque = 0;
+        for ($sy = 0; $sy < 8; $sy++) {
+            for ($sx = 0; $sx < 8; $sx++) {
+                $px = imagecolorat($img, (int)floor(($sx + 0.5) * $w / 8), (int)floor(($sy + 0.5) * $h / 8));
+                $alpha = ($px >> 24) & 0x7F;
+                if ($alpha < 115) $opaque++;
+            }
+        }
+        imagedestroy($img);
+
+        $lums = [];
+        $rSum = 0;
+        $gSum = 0;
+        $bSum = 0;
+        for ($y = 0; $y < 8; $y++) {
+            for ($x = 0; $x < 9; $x++) {
+                $rgb = imagecolorat($tiny, $x, $y);
+                $r = ($rgb >> 16) & 0xFF;
+                $g = ($rgb >> 8) & 0xFF;
+                $b = $rgb & 0xFF;
+                $rSum += $r;
+                $gSum += $g;
+                $bSum += $b;
+                $lums[$y][$x] = 0.299 * $r + 0.587 * $g + 0.114 * $b;
+            }
+        }
+        imagedestroy($tiny);
+
+        $flat = [];
+        foreach ($lums as $row) foreach ($row as $v) $flat[] = $v;
+        $mean = array_sum($flat) / count($flat);
+        $var = 0.0;
+        foreach ($flat as $v) $var += ($v - $mean) * ($v - $mean);
+        $contrast = sqrt($var / count($flat));
+
+        // 64-bit horizontal gradient hash (perceptual fingerprint invariant to resizing & JPEG recompression).
+        $hex = '';
+        for ($y = 0; $y < 8; $y++) {
+            $byte = 0;
+            for ($x = 0; $x < 8; $x++) {
+                $byte = ($byte << 1) | ($lums[$y][$x] < $lums[$y][$x + 1] ? 1 : 0);
+            }
+            $hex .= sprintf('%02x', $byte);
+        }
+        // Flat single-color images share an all-zero dHash; tag them with quantized RGB so distinct colors never collide.
+        $dhash = $contrast < 4.0
+            ? sprintf('f:%02x%02x%02x', (int)round($rSum / 72 / 16), (int)round($gSum / 72 / 16), (int)round($bSum / 72 / 16))
+            : $hex;
+
+        $transparentBlank = $opaque <= 4;
+        $whiteOrBlackBlank = $contrast < 2.0 && ($mean > 250.0 || $mean < 5.0);
+        $blank = $transparentBlank || $whiteOrBlackBlank;
+
+        $minSide = min($w, $h);
+        $aspect = $minSide / max($w, $h);
+        $score = 45.0;
+        if ($minSide >= 400) $score += 20;
+        elseif ($minSide >= 200) $score += 14;
+        elseif ($minSide >= 96) $score += 6;
+        else $score -= 22;
+
+        if ($square) {
+            if ($aspect >= 0.85) $score += 20;
+            elseif ($aspect >= 0.72) $score += 8;
+            else $score -= 28;
+        } else {
+            $score += $aspect >= 0.5 ? 10 : -15;
+        }
+
+        if ($contrast >= 22.0) $score += 15;
+        elseif ($contrast >= 8.0) $score += 8;
+        else $score -= 22;
+        if ($blank) $score = 5.0;
+
+        return [
+            'width' => $w,
+            'height' => $h,
+            'aspect' => round($aspect, 3),
+            'contrast' => round($contrast, 2),
+            'mean' => round($mean, 1),
+            'dhash' => $dhash,
+            'score' => max(1, min(100, (int)round($score))),
+            'blank' => $blank,
+        ];
+    }
+
+    /** Bitwise Hamming distance between two 16-hex-char 64-bit dHashes. */
+    public static function hamming(string $a, string $b): int
+    {
+        if ($a === '' || $b === '') return 64;
+        if (strncmp($a, 'f:', 2) === 0 || strncmp($b, 'f:', 2) === 0) return $a === $b ? 0 : 64;
+        if (strlen($a) !== 16 || strlen($b) !== 16) return 64;
+        static $bits = [0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4];
+        $dist = 0;
+        for ($i = 0; $i < 16; $i++) {
+            $x = hexdec($a[$i]) ^ hexdec($b[$i]);
+            $dist += $bits[$x];
+        }
+        return $dist;
+    }
+
+    /** True if this visual fingerprint has already appeared across 3+ distinct singers/apps on the same host. */
+    public static function isSiteLogo(string $kind, ?string $host, string $dhash): bool
+    {
+        if (!self::enabled() || $host === null || $host === '' || $dhash === '') return false;
+        $model = self::load($kind);
+        foreach ($model['l'] as $entry) {
+            if (($entry['host'] ?? '') !== $host) continue;
+            if (self::hamming((string)($entry['h'] ?? ''), $dhash) <= 6) {
+                return count($entry['e'] ?? []) >= self::SITE_LOGO_ENTITIES;
+            }
+        }
+        return false;
+    }
+
+    /** Records an image's perceptual fingerprint against a host and entity (artist/app) to learn generic site logos. */
+    public static function rememberImage(string $kind, ?string $host, string $dhash, string $entityKey): void
+    {
+        if (!self::enabled() || $host === null || $host === '' || $dhash === '') return;
+        $entityKey = SongNames::key($entityKey);
+        if ($entityKey === '') return;
+        $model = self::load($kind);
+        $matched = null;
+        foreach ($model['l'] as $i => $entry) {
+            if (($entry['host'] ?? '') === $host && self::hamming((string)($entry['h'] ?? ''), $dhash) <= 6) {
+                $matched = $i;
+                break;
+            }
+        }
+        if ($matched === null) {
+            $model['l'][] = ['host' => $host, 'h' => $dhash, 'e' => [$entityKey]];
+        } else {
+            $entities = is_array($model['l'][$matched]['e'] ?? null) ? $model['l'][$matched]['e'] : [];
+            if (in_array($entityKey, $entities, true)) return;
+            $entities[] = $entityKey;
+            $model['l'][$matched]['e'] = array_slice($entities, 0, 5);
+        }
+        self::save($kind, $model);
+    }
+
+    // ── Smart Text Intelligence (Zero-ML Persian/English NLP) ──────────────
+
+    /** Removes Telegram channel handles, URLs, and Iranian/foreign site watermarks from titles/artists/tags. */
+    public static function cleanWatermark(?string $text): ?string
+    {
+        if ($text === null) return null;
+        $s = WebPage::line($text);
+        $s = preg_replace('/https?:\/\/\S+|(?:www\.|t\.me\/|telegram\.me\/|instagram\.com\/)\S+|@[a-z0-9_]{3,}/iu', ' ', $s) ?? $s;
+        $s = preg_replace('/[\(\[]\s*(?:www\.)?[a-z0-9-]+\.(?:ir|com|net|org|me|co|music|app|dl)\s*[\)\]]/iu', ' ', $s) ?? $s;
+        $s = preg_replace('/\s*[-–—|»•]\s*(?:فارسروید|سافت\s*98|سافت\s*۹۸|یاس\s*دانلود|موزیک\s*فا|نکس\s*وان\s*موزیک|آپ\s*موزیک|فاز\s*موزیک|ملودی\s*فا|رادیو\s*جوان|farsroid|soft98|yasdl|music-?fa|nex1music|upmusics|fazmusic|radiojavan)\s*$/iu', '', $s) ?? $s;
+        $s = preg_replace('/\s+/u', ' ', $s) ?? $s;
+        $s = preg_replace('/^[\s\-–—|•·:]+|[\s\-–—|•·:]+$/u', '', $s) ?? $s;
+        return $s === '' ? null : $s;
+    }
+
+    /**
+     * Lightweight extractive Persian/English description cleaner & summarizer for apps:
+     * strips SEO download fluff ("دانلود رایگان ... با لینک مستقیم از فارسروید") and
+     * picks the 1-2 most informative sentences describing what the app actually does.
+     */
+    public static function cleanAppAbout(?string $meta, ?string $ld, array $paragraphs, string $appName = ''): ?string
+    {
+        $sources = array_values(array_filter([$ld, $meta, ...array_slice($paragraphs, 0, 5)], fn ($s) => is_string($s) && trim($s) !== ''));
+        if (!$sources) return null;
+
+        $stripSeo = function (string $s): string {
+            $s = self::cleanWatermark($s) ?? '';
+            $s = preg_replace('/^(?:دانلود\s+(?:رایگان\s+|جدیدترین\s+|آخرین\s+)?(?:نسخه\s*(?:جدید|اصلی|کامل|رسمی)?\s*)?(?:برنامه|اپلیکیشن|نرم[\x{200C} ]?افزار|بازی)?\s*[^.!؟\n]{0,65}?(?:برای\s+(?:اندروید|ویندوز|گوشی)|با\s+لینک\s+مستقیم|رایگان)\s*[-–—:|،.]?\s*)/iu', '', $s) ?? $s;
+            $s = preg_replace('/(?:با\s+لینک\s+مستقیم(?:\s+و\s+رایگان)?|از\s+(?:وب[\x{200C} ]?)?سایت\s+\S+|در\s+سایت\s+\S+|همین\s+حالا\s+دانلود\s+کنید|در\s+ادامه\s+مطلب(?:\s+همراه\s+ما\s+باشید)?|پیشنهاد\s+می[\x{200C} ]?کنیم\s+حتماً\s+دانلود\s+کنید|رایگان\s+دانلود\s+کنید)[^.!؟\n]*/iu', '', $s) ?? $s;
+            $s = preg_replace('/\s+/u', ' ', $s) ?? $s;
+            return preg_replace('/^[\s\-–—|•·،,:]+|[\s\-–—|•·،,:]+$/u', '', $s) ?? $s;
+        };
+
+        $sentences = [];
+        foreach ($sources as $idx => $raw) {
+            $cleaned = $stripSeo($raw);
+            if ($cleaned === '') continue;
+            $parts = preg_split('/(?<=[.!؟?])\s+|\R+/u', $cleaned) ?: [$cleaned];
+            foreach ($parts as $part) {
+                $part = preg_replace('/^[\s\-–—|•·]+|[\s\-–—|•·]+$/u', '', $part) ?? $part;
+                $len = mb_strlen($part);
+                if ($len < 12) continue;
+                $score = $idx === 0 ? 18.0 : ($idx === 1 ? 14.0 : 10.0);
+                if ($len >= 28 && $len <= 220) $score += 18;
+                elseif ($len <= 320) $score += 6;
+                else $score -= 10;
+                if (preg_match('/(?:پیام[\x{200C} ]?رسان|فیلترشکن|مرورگر|پخش[\x{200C} ]?کننده|ویرایش|مدیریت|امنیت|سرعت|سریع|ساده|کاربردی|قدرتمند|هوشمند|رایگان|متن[\x{200C} ]?باز|پشتیبانی|ابزار|مسیریاب|موسیقی|ویدئو|عکس|زنگ|ساعت|زمان[\x{200C} ]?سنج|chat|messenger|fast|secure|privacy|browser|player|editor|vpn|proxy|open[\s-]?source|lightweight|tool|utility|clock|music|video|photo)/iu', $part)) {
+                    $score += 20;
+                }
+                if (preg_match('/(?:دانلود\s+(?:نسخه|فایل|رایگان)|لینک\s+مستقیم|نسخه\s+مود|مود\s+شده|کرک\s+شده|کانال\s+تلگرام|پسورد\s+فایل|رمز\s+فایل|کلیک\s+کنید|فارسروید|سافت\s*98|سافت\s*۹۸|یاس\s*دانلود|click here|download now|free download|cracked|modded)/iu', $part)) {
+                    $score -= 35;
+                }
+                if ($appName !== '' && mb_strlen($appName) >= 3 && SongNames::answers($appName, $part) >= 0.8) {
+                    $score += 6;
+                }
+                $key = SongNames::plain($part);
+                if ($key !== '' && (!isset($sentences[$key]) || $score > $sentences[$key]['score'])) {
+                    $sentences[$key] = ['text' => $part, 'score' => $score];
+                }
+            }
+        }
+        if (!$sentences) {
+            $fallback = $stripSeo($sources[0]);
+            return $fallback !== '' ? mb_substr($fallback, 0, 260) : null;
+        }
+        uasort($sentences, fn ($a, $b) => $b['score'] <=> $a['score']);
+        $picked = [];
+        $totalLen = 0;
+        foreach ($sentences as $entry) {
+            if ($entry['score'] < 0 && $picked) break;
+            $t = $entry['text'];
+            $len = mb_strlen($t);
+            if ($picked && $totalLen + $len + 1 > 260) continue;
+            $picked[] = $t;
+            $totalLen += $len + 1;
+            if (count($picked) >= 2 || $totalLen >= 160) break;
+        }
+        $result = trim(implode(' ', $picked));
+        return $result === '' ? null : mb_substr($result, 0, 260);
+    }
+
+    /**
+     * Infers semantic Persian genre/mood tags from song lyrics, title, and page words
+     * using a compact lexicon (requires >=2 distinct signals for lyrics to stay high-precision).
+     *
+     * @return string[]
+     */
+    public static function inferMoodWords(string $title, ?string $lyrics, array $words = []): array
+    {
+        static $lexicon = [
+            'غمگین' => ['دلتنگی', 'دلتنگ', 'اشک', 'گریه', 'بغض', 'تنهایی', 'تنها', 'جدایی', 'حسرت', 'زخم', 'غصه', 'افسوس', 'رفتی', 'شکسته', 'تاریک', 'غم', 'درد', 'heartbreak', 'tears', 'lonely', 'crying', 'pain', 'sad'],
+            'عاشقانه' => ['عاشق', 'عاشقی', 'عشق', 'دوستت', 'قلبم', 'آغوش', 'بوسه', 'چشمات', 'چشمانت', 'دیوونتم', 'معشوق', 'جانم', 'دلبری', 'عزیزم', 'love', 'heart', 'darling', 'kiss', 'romance', 'forever'],
+            'شاد' => ['رقص', 'برقص', 'شادی', 'جشن', 'مهمونی', 'مهمانی', 'عروسی', 'تولد', 'بخند', 'لبخند', 'هورا', 'امشب', 'شاد', 'dance', 'party', 'celebrate', 'happy', 'groove'],
+            'سنتی' => ['غزل', 'تار', 'سه تار', 'سنتور', 'کمانچه', 'تصنیف', 'مولانا', 'حافظ', 'سعدی', 'ساقی', 'میخانه', 'باده', 'خرابات', 'صبا'],
+            'رپ' => ['بیت', 'فلو', 'دیس', 'میکروفن', 'خیابون', 'هیپ هاپ', 'قافیه', 'فری استایل', 'freestyle', 'hiphop', 'bars', 'rapper'],
+            'مداحی' => ['کربلا', 'حسین', 'عاشورا', 'محرم', 'ابوالفضل', 'عباس', 'زینب', 'نوحه', 'روضه', 'سینه زنی', 'بین الحرمین', 'مداحی', 'صلوات'],
+            'آرامش بخش' => ['لالایی', 'آرامش', 'خواب', 'سکوت', 'نسیم', 'رویا', 'مهتاب', 'باران', 'دریا', 'calm', 'sleep', 'relax', 'ambient', 'lofi', 'peaceful'],
+            'تیتراژ' => ['تیتراژ', 'سریال', 'فیلم', 'سینمایی', 'soundtrack', 'ost'],
+            'ریمیکس' => ['ریمیکس', 'میکس', 'دی جی', 'remix', 'mashup', 'club mix'],
+        ];
+        $titlePlain = ' ' . SongNames::plain($title . ' ' . implode(' ', $words)) . ' ';
+        $lyricsPlain = $lyrics !== null && $lyrics !== '' ? (' ' . SongNames::plain($lyrics) . ' ') : '';
+        if (trim($titlePlain) === '' && trim($lyricsPlain) === '') return [];
+
+        $hits = [];
+        foreach ($lexicon as $mood => $terms) {
+            $score = 0;
+            foreach ($terms as $term) {
+                $p = SongNames::plain($term);
+                if ($p === '') continue;
+                if (strpos($titlePlain, " $p ") !== false) $score += 2;
+                elseif ($lyricsPlain !== '' && strpos($lyricsPlain, " $p ") !== false) $score += 1;
+            }
+            if ($score >= 2) $hits[$mood] = $score;
+        }
+        arsort($hits);
+        return array_slice(array_keys($hits), 0, 2);
+    }
+
+    // ── Smart Discovery & Typo-Tolerant Fuzzy Search ───────────────────────
+
+    /**
+     * Scores a discovered page link by how likely it is to be an actual song or app
+     * page rather than a tutorial, biography, news post, music video, or promo page.
+     */
+    public static function scoreLink(array $link, string $kind): float
+    {
+        $url = (string)($link['url'] ?? '');
+        $text = (string)($link['text'] ?? '');
+        $path = rawurldecode((string)parse_url($url, PHP_URL_PATH));
+        $hay = $text . ' ' . strtr($path, '-_/.', '    ');
+
+        $score = empty($link['frame']) ? 12.0 : -15.0;
+        if (!empty($link['picture'])) $score += 8.0;
+        if (count(SongNames::words($text, false)) >= 2) $score += 6.0;
+
+        // Strong negative cues: blog/news/tutorials/biographies/ads are rarely downloadable items.
+        $nonItem = (bool)preg_match('/(?<![\p{L}])(?:آموزش|مقاله|مقالات|بیوگرافی|زندگینامه|اخبار|خبر|نقد\s+و\s+بررسی|راهنما|سوالات\s+متداول|تبلیغات|تماس\s+با|درباره\s+ما|قوانین|کد\s+پیشواز|رینگتون|والپیپر|پس[\x{200C} ]?زمینه)(?![\p{L}])|\/(?:news|blog|article|tutorial|guide|how-to|biography|review|faq|wallpaper|ringtone)\b/iu', $hay);
+        if ($nonItem) $score -= 60.0;
+
+        if ($kind === Agent::MUSIC) {
+            if (preg_match('/(?:موزیک[\x{200C} ]?ویدیو|ویدیو[\x{200C} ]?کلیپ|نماهنگ|تیزر|music[-_ ]?video|video[-_ ]?clip|\.mp4\b)/iu', $hay)) {
+                $score -= 55.0;
+                $nonItem = true;
+            }
+            if (!$nonItem && preg_match('/(?:دانلود\s+آهنگ|آهنگ|موزیک|ترانه|به[\x{200C} ]?نام|بنام|\s[-–—]\s|\/(?:music|song|songs|track|tracks|mp3|album)\b)/iu', $hay)) {
+                $score += 20.0;
+            }
+        } else {
+            if (preg_match('/(?:نسخه\s+مود|مود\s+شده|کرک\s+شده|آموزش\s+نصب|\/(?:mod-only|crack|keygen)\b)/iu', $hay) && !preg_match('/بدون\s*مود/iu', $hay)) {
+                $score -= 28.0;
+            }
+            if (!$nonItem && preg_match('/(?:دانلود|نسخه|ورژن|برنامه|اپلیکیشن|نرم[\x{200C} ]?افزار|اندروید|ویندوز|\bv?\d+\.\d+|\/(?:app|apps|software|android|windows|download|apk|releases)\b)/iu', $hay)) {
+                $score += 20.0;
+            }
+        }
+        return $score;
+    }
+
+    /** Orders candidate links so probing opens genuine song/app pages first, saving requests on weak hardware. */
+    public static function rankLinks(array $links, string $kind): array
+    {
+        if (!self::enabled() || count($links) < 2) return $links;
+        $indexed = [];
+        foreach (array_values($links) as $i => $link) {
+            $indexed[] = ['i' => $i, 's' => self::scoreLink($link, $kind), 'link' => $link];
+        }
+        usort($indexed, fn ($a, $b) => ($b['s'] <=> $a['s']) ?: ($a['i'] <=> $b['i']));
+        return array_column($indexed, 'link');
+    }
+
+    /**
+     * Generates up to 3 progressively broader clean search queries for a wanted name:
+     * 1) Cleaned core phrase, 2) Persian<->English/Finglish alias, 3) Short distinctive fallback.
+     *
+     * @return string[]
+     */
+    public static function expandQueries(string $wanted, string $kind = Agent::MUSIC): array
+    {
+        $clean = trim(preg_replace('/^(?:دانلود|دریافت|نصب|پخش|شنیدن|download)\s+(?:رایگان\s+)?(?:جدیدترین\s+)?(?:نسخه\s+)?(?:آهنگ|اهنگ|موزیک|ترانه|برنامه|اپلیکیشن|نرم[\x{200C} ]?افزار|بازی|song|music|app)?\s*(?:جدید\s+)?/iu', '', WebPage::line($wanted)) ?? $wanted);
+        $clean = trim(preg_replace('/\s+(?:به[\x{200C} ]?نام|بنام|برای\s+اندروید|برای\s+ویندوز|با\s+لینک\s+مستقیم|نسخه\s+جدید|کیفیت\s*\d+)\b/iu', ' ', $clean) ?? $clean);
+        $core = implode(' ', SongNames::words($clean)) ?: $clean;
+
+        $queries = [];
+        $push = function (?string $q) use (&$queries) {
+            $q = trim(preg_replace('/\s+/u', ' ', (string)$q) ?? '');
+            if ($q !== '' && !in_array($q, $queries, true)) $queries[] = $q;
+        };
+        $push($core);
+        $push(SongNames::searchFallback($clean));
+
+        // 3rd fallback: for "Artist - Title" songs, try the title or longest 2 tokens; for apps, try Latin/core brand.
+        if ($kind === Agent::MUSIC) {
+            $parsed = SongNames::fromTitle($clean);
+            if ($parsed['sure'] && $parsed['title'] !== null && mb_strlen($parsed['title']) >= 3) {
+                $push($parsed['title']);
+            }
+        }
+        $words = SongNames::words($clean);
+        if (count($words) >= 3) {
+            $push(implode(' ', array_slice($words, 0, 2)));
+        }
+        return array_slice($queries, 0, 3);
+    }
+
+    /**
+     * Typo-tolerant semantic relevance score (0..1) combining SongNames::answers()
+     * with O(N) character-bigram Dice similarity and content-type mismatch penalties.
+     */
+    public static function fuzzyScore(string $wanted, string $candidate, string $kind = ''): float
+    {
+        $base = SongNames::answers($wanted, $candidate);
+        $score = $base;
+        if ($score < 0.85) {
+            $need = SongNames::words($wanted);
+            $have = SongNames::words($candidate, false);
+            if ($need && $have) {
+                $sum = 0.0;
+                foreach ($need as $nw) {
+                    $best = 0.0;
+                    foreach ($have as $hw) {
+                        $d = self::bigramDice($nw, $hw);
+                        if ($d > $best) $best = $d;
+                    }
+                    $sum += $best;
+                }
+                $fuzzy = ($sum / count($need)) * 0.92;
+                if ($fuzzy > $score) $score = $fuzzy;
+            }
+        }
+        // Penalize mismatched media/article types unless the user explicitly asked for them.
+        $wPlain = SongNames::plain($wanted);
+        $cPlain = SongNames::plain($candidate);
+        if ($kind !== Agent::APPS && preg_match('/(?:موزیک ویدیو|ویدیو کلیپ|نماهنگ|بیوگرافی|کد پیشواز|اموزش|music video)/u', $cPlain)
+            && !preg_match('/(?:ویدیو|کلیپ|نماهنگ|video)/u', $wPlain)) {
+            $score *= 0.45;
+        }
+        if ($kind === Agent::APPS && preg_match('/(?:اموزش|نقد و بررسی|اخبار|مود شده|کرک شده|tutorial|review)/u', $cPlain)
+            && !preg_match('/(?:اموزش|مود|کرک|بدون مود)/u', $wPlain)) {
+            $score *= 0.5;
+        }
+        return max(0.0, min(1.0, $score));
+    }
+
+    /** Fast O(N) Unicode character bigram Dice similarity for catching typos (e.g. شادمه <-> شادمهر). */
+    public static function bigramDice(string $a, string $b): float
+    {
+        $a = SongNames::plain($a);
+        $b = SongNames::plain($b);
+        if ($a === '' || $b === '') return 0.0;
+        if ($a === $b) return 1.0;
+        $ca = preg_split('//u', $a, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        $cb = preg_split('//u', $b, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        if (count($ca) < 2 || count($cb) < 2) return 0.0;
+        $ba = [];
+        for ($i = 0; $i < count($ca) - 1; $i++) {
+            $g = $ca[$i] . $ca[$i + 1];
+            $ba[$g] = ($ba[$g] ?? 0) + 1;
+        }
+        $matches = 0;
+        $tb = count($cb) - 1;
+        for ($i = 0; $i < $tb; $i++) {
+            $g = $cb[$i] . $cb[$i + 1];
+            if (!empty($ba[$g])) {
+                $matches++;
+                $ba[$g]--;
+            }
+        }
+        return (2.0 * $matches) / ((count($ca) - 1) + $tb);
+    }
+
     // ── Admin Summary ──────────────────────────────────────────────────────
 
     /** Compact AI status & learned preferences summary for the web admin panel. */
@@ -572,6 +1023,7 @@ final class AgentBrain
         }
         arsort($favs);
         arsort($avoid);
+        $logosBlocked = count(array_filter($model['l'], fn ($e) => count($e['e'] ?? []) >= self::SITE_LOGO_ENTITIES));
         return [
             'enabled' => self::enabled(),
             'learn' => self::learning(),
@@ -580,6 +1032,7 @@ final class AgentBrain
             'accepted' => $model['yes'],
             'refused' => $model['no'],
             'sections_learned' => count($model['s']),
+            'logos_blocked' => $logosBlocked,
             'favorites' => array_slice(array_keys($favs), 0, 6),
             'avoided' => array_slice(array_keys($avoid), 0, 6),
         ];

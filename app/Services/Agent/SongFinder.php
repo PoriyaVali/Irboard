@@ -75,9 +75,8 @@ final class SongFinder
             return ['songs' => $feed['songs'], 'state' => ['mode' => 'feed', 'feed' => $feed['url'], 'title' => $page->title()]];
         }
         if ($here && !$onlyFrame) {
-            $alone = count($here) === 1;
             return [
-                'songs' => array_map(fn ($s) => self::song($s['url'], $alone ? ((string)$page->title() ?: $s['name']) : $s['name'], $s['url'], $page->words(), $page->picture(), $page->url), $here),
+                'songs' => self::fromPageFiles($page, $here),
                 'state' => array_filter(['mode' => 'files', 'title' => $page->title(), 'next' => $page->nextPage(2)], fn ($v) => $v !== null),
             ];
         }
@@ -98,16 +97,14 @@ final class SongFinder
         // Single song page whose download button hides the .mp3 URL behind a redirect or interstitial.
         $behind = self::behind($page, $quality, true);
         if ($behind) {
-            $alone = count($behind) === 1;
             return [
-                'songs' => array_map(fn ($s) => self::song($s['url'], $alone ? ((string)$page->title() ?: $s['name']) : $s['name'], $s['url'], $page->words(), $page->picture(), $page->url), $behind),
+                'songs' => self::fromPageFiles($page, $behind),
                 'state' => ['mode' => 'files', 'title' => $page->title()],
             ];
         }
         if ($here) {
-            $alone = count($here) === 1;
             return [
-                'songs' => array_map(fn ($s) => self::song($s['url'], $alone ? ((string)$page->title() ?: $s['name']) : $s['name'], $s['url'], $page->words(), $page->picture(), $page->url), $here),
+                'songs' => self::fromPageFiles($page, $here),
                 'state' => ['mode' => 'files', 'title' => $page->title()],
             ];
         }
@@ -115,6 +112,32 @@ final class SongFinder
         $wpApi = self::wpApiOf($page, $quality);
         if ($wpApi) return ['songs' => $wpApi['songs'], 'state' => ['mode' => 'wp_api', 'api' => $wpApi['url'], 'title' => $page->title()]];
         throw new WebTrouble('در این صفحه آهنگی پیدا نشد');
+    }
+
+    /** Packs direct audio files on a song/album page together with ranked pictures, credits, JSON-LD, and lyrics. */
+    private static function fromPageFiles(WebPage $page, array $list): array
+    {
+        $alone = count($list) === 1;
+        $title = (string)$page->title();
+        $words = $page->words();
+        $artists = $page->artists();
+        $pictures = $page->pictures($title, true);
+        $extra = array_filter([
+            'pictures' => array_slice($pictures, 0, 5),
+            'artists' => $artists,
+        ]);
+        if ($alone) {
+            $music = $page->structuredMusic();
+            $credits = array_filter($page->musicCredits());
+            if (!empty($credits['genre'])) $words = array_values(array_unique(array_merge($words, [$credits['genre']])));
+            if (!empty($credits['artist'])) $extra['artists'] = array_values(array_unique(array_merge($artists, [$credits['artist']])));
+            if ($credits) $extra['credits'] = $credits;
+            if ($music['title'] !== null) $extra['ld_title'] = $music['title'];
+            if ($music['artist'] !== null) $extra['ld_artist'] = $music['artist'];
+            if ($music['album'] !== null) $extra['ld_album'] = $music['album'];
+            if (($lyrics = $page->lyrics()) !== null) $extra['lyrics'] = $lyrics;
+        }
+        return array_map(fn ($s) => self::song($s['url'], $alone ? ($title !== '' ? $title : $s['name']) : $s['name'], $s['url'], $words, $pictures[0] ?? null, $page->url, $extra), $list);
     }
 
     /**
@@ -153,9 +176,9 @@ final class SongFinder
         return self::songLinks($page, $state['shape'] ?? null)['songs'] ?? [];
     }
 
-    private static function song(string $url, string $name, ?string $sound = null, array $words = [], ?string $picture = null, ?string $from = null): array
+    private static function song(string $url, string $name, ?string $sound = null, array $words = [], ?string $picture = null, ?string $from = null, array $extra = []): array
     {
-        return ['url' => $url, 'name' => mb_substr($name, 0, 250), 'sound' => $sound, 'words' => $words, 'picture' => $picture, 'from' => $from];
+        return ['url' => $url, 'name' => mb_substr($name, 0, 250), 'sound' => $sound, 'words' => $words, 'picture' => $picture, 'from' => $from, 'extra' => $extra];
     }
 
     public static function isSound(string $type, string $name): bool
@@ -427,15 +450,20 @@ final class SongFinder
     private static function songLinks(WebPage $page, ?string $shape): ?array
     {
         $groups = SitePages::groups($page);
-        $clean = fn (array $links) => array_values(array_filter($links, fn ($l) => !$l['frame'])) ?: $links;
+        $clean = function (array $links): array {
+            $body = array_values(array_filter($links, fn ($l) => !$l['frame'])) ?: $links;
+            if (!AgentBrain::enabled()) return $body;
+            $filtered = array_values(array_filter($body, fn ($l) => AgentBrain::scoreLink($l, Agent::MUSIC) > -20.0));
+            return $filtered ?: $body;
+        };
         $songs = fn (array $links) => array_slice(array_map(fn ($l) => self::song($l['url'], $l['text'], null, [], $l['image'] ?? null, $page->url), array_values(array_filter($clean($links), fn ($l) => $l['text'] !== '' || $l['picture']))), 0, self::MOST);
         if ($shape !== null && isset($groups[$shape])) return ['songs' => $songs($groups[$shape]), 'shape' => $shape];
 
         $budget = 8;
-        foreach (array_slice(SitePages::likely($groups, '/آهنگ|موزیک|ترانه|مداحی|پادکست|song|music|mp3|track|album|audio/iu'), 0, self::PROBES) as $key) {
+        foreach (array_slice(SitePages::likely($groups, '/آهنگ|موزیک|ترانه|مداحی|پادکست|song|music|mp3|track|album|audio/iu', Agent::MUSIC), 0, self::PROBES) as $key) {
             if ($budget <= 0) break;
             $body = $clean($groups[$key]);
-            $picked = array_values(array_filter($body, fn ($l) => $l['picture'])) ?: $body;
+            $picked = AgentBrain::rankLinks(array_values(array_filter($body, fn ($l) => $l['picture'])) ?: $body, Agent::MUSIC);
             $indices = array_values(array_unique([0, min(1, count($picked) - 1), intdiv(count($picked), 2)]));
             foreach (array_slice($indices, 0, 3) as $idx) {
                 if ($budget <= 0) break;

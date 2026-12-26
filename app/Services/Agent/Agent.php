@@ -464,7 +464,7 @@ final class Agent
             $before = $state;
             $found = [];
             try {
-                $found = SitePages::search($source->address, $wanted, $state);
+                $found = SitePages::search($source->address, $wanted, $state, $kind);
                 $pages = array_merge($pages, $found);
             } catch (WebTrouble $e) {
                 $trouble = $e;
