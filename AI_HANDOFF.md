@@ -1,5 +1,48 @@
 # AI work log and handoff
 
+## Active handoff - 2026-12-26 - Antigravity - First-Class APKPure & APKMirror Compatibility Across All Page Types
+
+Owner requested highest-level compatibility with `APKPure` and `APKMirror`, plus a full analysis of every page type on both sites so operators know how to configure and train the app agent (`Irboard`, `main` based on `b04e714`).
+
+What changed
+- **`app/Services/Agent/ApkSources.php`** (new native adapter):
+  - **APKPure (`apkpure.com`, `apkpure.net`, `m.apkpure.*`, `d.apkpure.*`, `d.cdnpure.com`):**
+    - `parseApkPureUrl()` classifies desktop/mobile/`.net`/localized (`/fa/`, `/ar/`, etc.) app pages (protecting 2-letter app slugs like `/vk/com.vkontakte.android`), `/p/{pkg}`, `/download`, `/versions`, `/download/{code}-APK`, direct CDN `/b/APK/{pkg}` & `/b/XAPK/{pkg}`, and listing/category/chart/developer/search pages.
+    - `readApkPure()` uses APKPure's JSON version history API (`v3/get_app_his_version`) with automatic HTML (`/download` -> app page) and CDN (`/b/APK/{pkg}?version=latest`) fallback; strictly skips `XAPK` split bundles (with a clear Persian error when XAPK-only) and maps `native_code` ABIs cleanly.
+    - `readApkPureList()` extracts canonical `/{slug}/{pkg}` offers from homepage, `/app`, `/game`, categories, charts, developer, and search pages while skipping APKPure's self-promotion header banner (`com.apkpure.aegon`) and `/how-to/` articles.
+    - `searchApkPure()` queries APKPure's JSON search API (`v3/search_query_new`, skipping `ad: true`) with HTML `/search?q=` fallback.
+  - **APKMirror (`apkmirror.com`, `www.apkmirror.com`):**
+    - `parseApkMirrorUrl()` classifies all 8 URL kinds: canonical app (`/apk/{dev}/{app}/`), app RSS feed (`/apk/{dev}/{app}/feed/`), release (`...-release/`), variant (`...-android-apk-download/` / `-apkm-download/`), download interstitial (`.../download/`), `download.php`, listing RSS feeds (`/uploads/feed/`, `/apk/{dev}/feed/`, `/categories/*/feed/`), and listing/developer/popular/category/search pages (including `/apk/{dev}/page/N/`).
+    - `readApkMirror()` implements the full 4-hop chain (app page with `/feed/` RSS fallback -> semantic version descending sort fixing backports -> try up to 3 newest releases skipping BUNDLE-only releases -> parse `.variants-table` skipping `BUNDLE`/`APKM` and Android TV/Wear/Auto, joining cell text with spaces, ignoring `Android X.Y+` as version, ranking by `prefer_arch` -> `nodpi` -> lowest min Android version -> keep primary + per-ABI builds -> variant page skipping sidebar `apkmirror-installer` button -> `/download/` interstitial -> `download.php?id=...&key=...`).
+    - `readApkMirrorList()` & `searchApkMirror()` strictly exclude `#secondary`/sidebar widgets (without blocking `/popular-apps/` main lists), strip `by {Developer}` before beta/non-phone checks so developers named `Dev`/`Test` are never falsely skipped, and canonicalize every `-release/` link to `/apk/{dev}/{app}/` so future daily updates work automatically.
+    - `isEphemeralDownload()` flags short-lived APKMirror `download.php` tokenized URLs.
+- **Core agent & Store wiring:**
+  - `app/Services/Agent/WebReader.php`: detects `cf-mitigated: challenge` on HTTP `403`/`503` and stops immediately without browser-UA retry or bypass, throwing a clear Persian message.
+  - `app/Services/Agent/AppFinder.php`: fixed `platform()` so explicit non-APK archives (`.xapk`, `.apkm`, `.apks`, `.obb`, `.zip`, etc.) never fall through to `application/vnd.android.package-archive` MIME; routed APKPure & APKMirror in `read()`, `look()` (`apkpure_list`/`apkmirror_list`), `isReleaseHost()`, `apps()`, and `named()`; included `allowBeta` and `preferArch` in `open()` cache keys.
+  - `app/Services/Agent/SitePages.php`: passes full source address to `searchWays()` and uses dedicated `apkpure` / `apkmirror` search handlers.
+  - `app/Services/Agent/AppAgent.php`: forwards `allow_beta` & `prefer_arch` across `look()`, `take()`, `search()`, `test()`; adds `apkpure.com`, `apkpure.net`, `apkmirror.com` to `official_host`; includes version in `$seen` for ephemeral downloads; flags `link_only` on ephemeral APKMirror `download.php` links with a clear Persian `waiting` warning.
+  - `app/Http/Controllers/V1/Admin/AppStoreController.php` & `scripts/patch_admin_products.py` (repatched `umi.js` & `umi-fa.js`): `probeUrl()` resolves APKPure/APKMirror pages directly via `AppFinder` (so APKPure JSON API works even without HTML) and returns `ephemeral` with UI warning.
+- **Docs & tests:**
+  - Updated `docs/agents.md`.
+  - Added unit coverage in `tests/Unit/AgentReadingTest.php` and end-to-end feature coverage in `tests/Feature/AppAgentTest.php` covering every APKPure & APKMirror page kind, fallback, XAPK/BUNDLE rejection, semantic sorting, canonicalization updates, search, `link_only` ephemeral warning, `probeUrl`, and Cloudflare challenge stop.
+
+Validation performed
+- `php -l` passed on all 6 created/modified PHP files.
+- `python3 scripts/patch_admin_products.py` patched both admin bundles cleanly (`--check` verified below).
+- PHPUnit 9.6.35 (each suite executed individually, offline against `LittleSite`):
+  - `AgentReadingTest`: 20/20 passed (364 assertions)
+  - `AudioTagsTest`: 21/21 passed (2093 assertions)
+  - `AgentBrainTest`: 12/12 passed (98 assertions)
+  - `MusicTest`: 21/21 passed (474 assertions)
+  - `StoreCatalogTest`: 8/8 passed (61 assertions)
+  - `MusicAgentTest`: 21/21 passed, 1 root-only skipped (132 assertions)
+  - `AppAgentTest`: 22/22 passed (175 assertions)
+- Chromium browser suite (`node --test tests/AdminMusicBrowserTest.cjs`): 10/10 passed.
+
+Unresolved risks / not checked
+- Live server IPs may encounter Cloudflare Turnstile on APKMirror HTML pages or APKPure HTML listing pages; `WebReader` deliberately does NOT bypass challenges (stops cleanly with a Persian error), while APKPure single-app pages and search use APKPure's JSON API (`tapi.pureapk.com`) and APKMirror app pages automatically fall back to `/feed/` RSS when HTML fails.
+- APKMirror `download.php` tokens expire quickly; operators should keep `link_only` OFF for APKMirror sources (server-hosted mode), whereas APKPure works in both server-hosted and `link_only` modes.
+
 ## Active handoff - 2026-12-26 - Antigravity - Manual Skipped-Item Override, Guaranteed App Version Updates, Zero-Disk Online Streaming & Broader Site Intelligence
 
 Owner requested four major upgrades for `Irboard` (`main`, based on `502fa6d`):

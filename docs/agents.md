@@ -13,7 +13,7 @@ Only songs and programs the operator may distribute should be fetched.
 | `Agent` | sources, items and their states, one run, messages to the admins |
 | `AgentBrain` | lightweight local AI: Naive Bayes preference learner, 0–100 scoring, custom section prediction, adaptive intervals, search source ranking, keyword filters |
 | `MusicAgent`, `SongFinder`, `SongNames`, `SongPlaces` | songs: finding, naming, the section |
-| `AppAgent`, `AppFinder`, `AppPackage` | apps: finding, checking, versions |
+| `AppAgent`, `AppFinder`, `ApkSources`, `AppPackage` | apps: finding (including native APKPure & APKMirror adapters), checking, versions |
 | `SitePages`, `WebPage`, `WebReader`, `WebTrouble` | reading sites |
 | `../StoreFiles` | the installers and pictures the panel hands out |
 
@@ -105,22 +105,52 @@ root slugs, grouped via semantic `@cards` with multi-sample probing), an
 RSS/Atom feed, an XML sitemap (`sitemap.xml` / `<urlset>` / `<sitemapindex>`), a
 project on GitHub (API with optional `GITHUB_TOKEN` and automatic HTML
 `/releases/latest` + `expanded_assets` fallback on 403 rate limit), GitLab,
-Codeberg, F-Droid, SourceForge, or the file itself. Official app landing pages
-linking out to those release hosts are followed too.
+Codeberg, F-Droid, SourceForge, **APKPure** (`apkpure.com`, `apkpure.net`,
+`m.apkpure.*`, `d.apkpure.*`, `d.cdnpure.com`), **APKMirror** (`apkmirror.com`),
+or the file itself. Official app landing pages linking out to those release
+hosts are followed too.
 
+- **APKPure (`ApkSources::readApkPure` / `searchApkPure`).** Supports all page
+  types: single app pages (desktop, mobile `m.`, `.net`, localized `/fa/` etc.,
+  2-letter slugs, `/p/{pkg}`, `/download`, `/versions`, `/download/{code}-APK`,
+  and direct CDN `/b/APK/{pkg}`), plus listing/chart/category/developer/search
+  pages (`apkpure_list`, stripping APKPure's own header banner
+  `com.apkpure.aegon` and `/how-to/` articles). Uses APKPure's JSON version
+  history API (`v3/get_app_his_version`) and JSON search API
+  (`v3/search_query_new`, skipping `ad: true`) with automatic HTML/CDN fallback,
+  strictly skipping `XAPK` split bundles (with a clear Persian message when an
+  app is XAPK-only) and mapping `native_code` ABIs cleanly. Compatible with
+  `options.link_only`.
+- **APKMirror (`ApkSources::readApkMirror` / `searchApkMirror`).** Supports all
+  8 page shapes: canonical app pages (`/apk/{dev}/{app}/`), app RSS feeds
+  (`/apk/{dev}/{app}/feed/`, used automatically as fallback when HTML fails),
+  release pages (`...-release/`), variant pages (`...-android-apk-download/`),
+  download interstitials (`.../download/`), `download.php`, listing/category/
+  popular/uploads/developer pages (`/uploads/`, `/popular-apps/`,
+  `/categories/*`, `/apk/{dev}/`, `/uploads/feed/`), and search
+  (`/?post_type=app_release&searchtype=app&s=`). Excludes sidebar widgets,
+  Android TV/Wear OS/Auto builds, and `BUNDLE`/`APKM` packages; sorts releases
+  by semantic version descending (fixing out-of-order backports), skips
+  BUNDLE-only releases automatically, ranks APK variants by `prefer_arch` →
+  `nodpi` → lowest min Android version, resolves all 4 hops to `download.php`,
+  and canonicalizes every discovered release link to `/apk/{dev}/{app}/` so
+  future daily updates work automatically. Because APKMirror `download.php`
+  keys expire quickly, `options.link_only` holds items in `waiting` with an
+  ephemeral-link warning (use server-hosted storage for APKMirror).
 - An installer is opened before anything else happens: package, version, name,
   picture, processors and signer come from the APK, EXE or MSI, with normalized
   fallback to filename, HTML5 Microdata (`itemprop="softwareVersion"`), SPA
   hydration, and Persian/English info-table version labels (`WebPage::appVersion`,
-  `AppFinder::cleanVersion`). A web page under the name of an installer, or a
-  package for another platform, is left out. At most `max_mb` (default 400 MB).
+  `AppFinder::cleanVersion`). Explicit non-installer archives (`.xapk`, `.apkm`,
+  `.apks`, `.obb`, `.zip`, etc.) are rejected even when served with an Android
+  APK MIME header. At most `max_mb` (default 400 MB).
 - **Direct external app links (`options.link_only`).** When enabled on an app
   source, the installer is checked transiently (falling back to HEAD-only
   metadata if disk space is tight) and never stored under `public/app-files/f/`.
   The resolved external `downloadUrl` (and HEAD-verified per-ABI `urls`) is
   stored in `StoreCatalog` with `external: true` and its updated version; plain
-  `http://` direct links hold in `waiting` with an HTTPS warning so mobile apps
-  never silently hide them.
+  `http://` links and short-lived APKMirror `download.php` tokens hold in
+  `waiting` with a clear warning.
 - Download gateways using chunked/single Base64 JSON boxes (e.g.
   `#secure-json [data-j]`, `data-b64`, inline `atob(...)`), WordPress AJAX
   download-box endpoints (`data-post-id` / `data-download-api`),
@@ -163,10 +193,11 @@ one that is not on the public internet is refused, and the connection goes to
 the address that was checked. Only the usual web ports are used. Pages are read
 up to 4 MB, at one request a second for each site, as `DrMobileAgent` (with a
 single browser-UA retry on bot-filtering HTTP `403`/`406` responses only when
-`robots.txt` permits the URL and not on API rate limits), and `robots.txt` is
-respected for what the agent finds by itself. Cookies collected during a
-redirect chain live only in memory for that single request and are scoped by
-host, path, and `Secure`.
+`robots.txt` permits the URL and not on API rate limits; explicit anti-bot /
+CAPTCHA challenges such as `cf-mitigated: challenge` stop immediately without
+retry or bypass), and `robots.txt` is respected for what the agent finds by
+itself. Cookies collected during a redirect chain live only in memory for that
+single request and are scoped by host, path, and `Secure`.
 
 A file is never run on the server. That an installer is what it says it is
 does not make it harmless: the hash is shown so that an admin can look it up

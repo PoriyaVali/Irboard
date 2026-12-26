@@ -2,6 +2,7 @@
 
 namespace Tests\Unit;
 
+use App\Services\Agent\ApkSources;
 use App\Services\Agent\AppFinder;
 use App\Services\Agent\AppPackage;
 use App\Services\Agent\SitePages;
@@ -474,6 +475,74 @@ HTML;
         $this->assertSame('2.31.5', $persianOnly->appVersion());
         $this->assertSame('2.31.5', AppFinder::version('نسخه ۲.۳۱.۵'));
         $this->assertSame('2.31.5', AppFinder::cleanVersion('v۲.۳۱.۵ (جدید)'));
+    }
+
+    public function testApkPureAndApkMirrorUrlClassificationTitleCleaningAndBundleRejection()
+    {
+        // APKPure URL classification across desktop, mobile, .net, localized, 2-letter slug, /p/, CDN, and listing pages.
+        $pureCases = [
+            'https://apkpure.com/telegram/org.telegram.messenger' => ['app', 'org.telegram.messenger', 'https://apkpure.com/telegram/org.telegram.messenger', false],
+            'https://apkpure.net/fa/telegram/org.telegram.messenger/download/5211-APK' => ['app', 'org.telegram.messenger', 'https://apkpure.net/telegram/org.telegram.messenger', false],
+            'https://m.apkpure.com/whatsapp-messenger/com.whatsapp/versions' => ['app', 'com.whatsapp', 'https://apkpure.com/whatsapp-messenger/com.whatsapp', false],
+            'https://apkpure.com/vk/com.vkontakte.android' => ['app', 'com.vkontakte.android', 'https://apkpure.com/vk/com.vkontakte.android', false],
+            'https://apkpure.com/fa/vk/com.vkontakte.android' => ['app', 'com.vkontakte.android', 'https://apkpure.com/vk/com.vkontakte.android', false],
+            'https://apkpure.com/p/com.whatsapp' => ['app', 'com.whatsapp', 'https://apkpure.com/p/com.whatsapp', false],
+            'https://d.apkpure.com/b/APK/com.whatsapp?version=latest' => ['cdn', 'com.whatsapp', 'https://apkpure.com/p/com.whatsapp', false],
+            'https://d.cdnpure.com/b/XAPK/com.example.game?version=latest' => ['cdn', 'com.example.game', 'https://apkpure.com/p/com.example.game', true],
+            'https://apkpure.com/' => ['list', null, 'https://apkpure.com/', false],
+            'https://apkpure.com/app' => ['list', null, 'https://apkpure.com/app', false],
+            'https://apkpure.com/communication' => ['list', null, 'https://apkpure.com/communication', false],
+            'https://apkpure.com/developer/Telegram%20FZ-LLC' => ['list', null, 'https://apkpure.com/developer/Telegram%20FZ-LLC', false],
+            'https://apkpure.com/search?q=telegram' => ['list', null, 'https://apkpure.com/search?q=telegram', false],
+            'https://apkpure.com/how-to/install-xapk' => ['list', null, 'https://apkpure.com/how-to/install-xapk', false],
+        ];
+        foreach ($pureCases as $url => [$kind, $pkg, $canonical, $xapk]) {
+            $this->assertTrue(ApkSources::isApkPure($url), $url);
+            $p = ApkSources::parseApkPureUrl($url);
+            $this->assertSame([$kind, $pkg, $canonical, $xapk], [$p['kind'], $p['package'], $p['canonical'], $p['xapk']], $url);
+        }
+
+        // APKMirror URL classification across all 8 page kinds.
+        $mirrorCases = [
+            'https://www.apkmirror.com/apk/imranr98/obtainium/' => ['app', 'imranr98', 'obtainium', 'https://www.apkmirror.com/apk/imranr98/obtainium/'],
+            'https://www.apkmirror.com/apk/imranr98/obtainium/feed/' => ['app_feed', 'imranr98', 'obtainium', 'https://www.apkmirror.com/apk/imranr98/obtainium/'],
+            'https://www.apkmirror.com/apk/imranr98/obtainium/obtainium-1-2-2-2-release/' => ['release', 'imranr98', 'obtainium', 'https://www.apkmirror.com/apk/imranr98/obtainium/'],
+            'https://www.apkmirror.com/apk/imranr98/obtainium/obtainium-1-2-2-2-release/obtainium-1-2-2-2-android-apk-download/' => ['variant', 'imranr98', 'obtainium', 'https://www.apkmirror.com/apk/imranr98/obtainium/'],
+            'https://www.apkmirror.com/apk/imranr98/obtainium/obtainium-1-2-2-2-release/obtainium-1-2-2-2-android-apk-download/download/?key=xyz' => ['download_interstitial', 'imranr98', 'obtainium', 'https://www.apkmirror.com/apk/imranr98/obtainium/'],
+            'https://www.apkmirror.com/wp-content/themes/APKMirror/download.php?id=99&key=xyz' => ['download_php', null, null, 'https://www.apkmirror.com/wp-content/themes/APKMirror/download.php?id=99&key=xyz'],
+            'https://www.apkmirror.com/apk/google-inc/' => ['list', 'google-inc', null, 'https://www.apkmirror.com/apk/google-inc/'],
+            'https://www.apkmirror.com/apk/google-inc/page/2/' => ['list', 'google-inc', null, 'https://www.apkmirror.com/apk/google-inc/page/2/'],
+            'https://www.apkmirror.com/apk/google-inc/feed/' => ['list_feed', 'google-inc', null, 'https://www.apkmirror.com/apk/google-inc/feed/'],
+            'https://www.apkmirror.com/uploads/feed/' => ['list_feed', null, null, 'https://www.apkmirror.com/uploads/feed/'],
+            'https://www.apkmirror.com/categories/tools/' => ['list', null, null, 'https://www.apkmirror.com/categories/tools/'],
+            'https://www.apkmirror.com/popular-apps/' => ['list', null, null, 'https://www.apkmirror.com/popular-apps/'],
+            'https://www.apkmirror.com/?post_type=app_release&searchtype=app&s=obtainium' => ['list', null, null, 'https://www.apkmirror.com/?post_type=app_release&searchtype=app&s=obtainium'],
+        ];
+        foreach ($mirrorCases as $url => [$kind, $dev, $app, $canonical]) {
+            $this->assertTrue(ApkSources::isApkMirror($url), $url);
+            $p = ApkSources::parseApkMirrorUrl($url);
+            $this->assertSame([$kind, $dev, $app, $canonical], [$p['kind'], $p['dev'], $p['app'], $p['canonical']], $url);
+        }
+
+        // Title and version cleaning (must never mistake "Android 8.0+" for the app version).
+        $this->assertSame('Telegram', ApkSources::cleanApkPureTitle('Download Telegram 11.2.0 Android APK File - APKPure'));
+        $this->assertSame('WhatsApp Messenger', ApkSources::cleanApkPureTitle('WhatsApp Messenger APK for Android Download'));
+        $this->assertSame('Obtainium', ApkSources::cleanApkMirrorTitle('Obtainium 1.2.2.2 (Android 8.0+) APK Download by ImranR98 - APKMirror'));
+        $this->assertSame('1.2.2.2', ApkSources::apkMirrorVersionFromTitle('Obtainium 1.2.2.2 (Android 8.0+) APK Download by ImranR98'));
+        $this->assertSame('30.1.50', ApkSources::apkMirrorVersionFromTitle('Emacs 30.1.50 Android 8.0+ APK Download'));
+        $this->assertSame('Telegram', AppFinder::named('Download Telegram APK for Android - APKPure'));
+        $this->assertSame('Obtainium', AppFinder::named('Obtainium 1.2.2.2 APK Download by ImranR98 - APKMirror'));
+
+        // Critical platform() check: .xapk and .apkm must NEVER fall through to Android APK MIME type.
+        $this->assertNull(AppFinder::platform('application/vnd.android.package-archive', 'game-1.0.xapk'));
+        $this->assertNull(AppFinder::platform('application/vnd.android.package-archive', 'app-2.0.apkm'));
+        $this->assertNull(AppFinder::platform('application/vnd.android.package-archive', 'split.apks'));
+        $this->assertSame('android', AppFinder::platform('application/vnd.android.package-archive', 'download.php'));
+        $this->assertSame('android', AppFinder::platform('', 'clock-1.3.0.apk'));
+
+        // Ephemeral link detection: APKMirror download.php expires, APKPure CDN does not.
+        $this->assertTrue(ApkSources::isEphemeralDownload('https://www.apkmirror.com/wp-content/themes/APKMirror/download.php?id=123&key=abc'));
+        $this->assertFalse(ApkSources::isEphemeralDownload('https://d.apkpure.com/b/APK/com.whatsapp?version=latest'));
     }
 }
 

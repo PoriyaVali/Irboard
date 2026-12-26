@@ -2,6 +2,7 @@
 namespace App\Http\Controllers\V1\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Services\Agent\ApkSources;
 use App\Services\Agent\AppFinder;
 use App\Services\Agent\AppPackage;
 use App\Services\Agent\WebPage;
@@ -206,22 +207,28 @@ class AppStoreController extends Controller
         if (!filter_var($url, FILTER_VALIDATE_URL) || strlen($url) > 1000) {
             abort(422, 'نشانی دانلود معتبر نیست');
         }
-        try {
-            $about = WebReader::about($url, false);
-        } catch (WebTrouble $e) {
-            abort(422, $e->getMessage());
+        $directPageSource = (ApkSources::isApkPure($url) && ApkSources::parseApkPureUrl($url)['kind'] !== 'cdn')
+            || (ApkSources::isApkMirror($url) && ApkSources::parseApkMirrorUrl($url)['kind'] !== 'download_php');
+
+        $about = ['url' => $url, 'type' => 'text/html', 'name' => '', 'size' => null];
+        if (!$directPageSource) {
+            try {
+                $about = WebReader::about($url, false);
+            } catch (WebTrouble $e) {
+                abort(422, $e->getMessage());
+            }
         }
 
         $finalUrl = $about['url'] ?: $url;
-        $platform = AppFinder::platform($about['type'], $about['name']);
+        $platform = $directPageSource ? null : AppFinder::platform($about['type'], $about['name']);
         $name = null;
         $version = null;
         $sizeText = $about['size'] ? self::formatSize((int)$about['size']) : '';
         $icon = null;
         $description = '';
 
-        // If admin pasted an app page (e.g. GitHub / Farsroid / Soft98), resolve the direct installer URL from it.
-        if ($platform === null && WebPage::isText($about['type'])) {
+        // If admin pasted an app page (e.g. APKPure / APKMirror / GitHub / Farsroid / Soft98), resolve the direct installer URL from it.
+        if ($platform === null && ($directPageSource || WebPage::isText($about['type']))) {
             try {
                 AppFinder::forget();
                 $wantedPlatforms = $request->filled('category') && in_array($request->input('category'), AppFinder::PLATFORMS, true)
@@ -278,6 +285,7 @@ class AppStoreController extends Controller
             'description' => $description,
             'external' => true,
             'https_ok' => StoreCatalog::https($finalUrl) !== null,
+            'ephemeral' => ApkSources::isEphemeralDownload($finalUrl),
         ]], 200, [], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     }
 

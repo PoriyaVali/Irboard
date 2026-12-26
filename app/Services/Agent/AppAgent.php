@@ -48,7 +48,7 @@ final class AppAgent
         $new = $source->wanted === null ? 0 : self::noteWanted($source);
         if ($source->address === null) return [$new, $state];
         $options = Agent::options(Agent::APPS, Agent::unpack($source->options));
-        $found = AppFinder::look($source->address, $options['platforms'], $state, true, !empty($options['allow_beta']), (int)($options['max_age_days'] ?? 0));
+        $found = AppFinder::look($source->address, $options['platforms'], $state, true, !empty($options['allow_beta']), (int)($options['max_age_days'] ?? 0), (string)($options['prefer_arch'] ?? 'universal'));
         $state = $found['state'] + $state;
         $apps = $found['apps'];
         if ($found['offers']) {
@@ -119,9 +119,12 @@ final class AppAgent
             self::fetch($item, $source, $data);
             return;
         }
+        $options = Agent::options(Agent::APPS, Agent::unpack($source->options));
+        $allowBeta = !empty($options['allow_beta']);
+        $preferArch = (string)($options['prefer_arch'] ?? 'universal');
         $apps = null;
         if ($item->url === null) {
-            [$url, $apps] = self::search((string)$data['wanted'], self::platforms($source));
+            [$url, $apps] = self::search((string)$data['wanted'], $options['platforms'], $allowBeta, $preferArch);
             if ($url === null) {
                 $given = $item->tries >= self::PATIENCE;
                 Agent::change($item, ['state' => $given ? Agent::FAILED : Agent::MISSING, 'next_at' => time() + 86400,
@@ -129,7 +132,7 @@ final class AppAgent
                 return;
             }
         }
-        $apps = $apps ?? AppFinder::at($item->url, self::platforms($source), empty($data['typed']));
+        $apps = $apps ?? AppFinder::at($item->url, $options['platforms'], empty($data['typed']), $allowBeta, $preferArch);
         if (!$apps) throw new WebTrouble('در این صفحه چند برنامه هست؛ نشانی صفحهٔ همان برنامه را بدهید');
         // From here on each platform's app goes its own way.
         $said = array_intersect_key($data, self::SAID);
@@ -143,11 +146,11 @@ final class AppAgent
     }
 
     /** @return array{0: ?string, 1: ?array} the page of the [wanted] app and what can be installed from it */
-    private static function search(string $wanted, array $platforms): array
+    private static function search(string $wanted, array $platforms, bool $allowBeta = false, string $preferArch = 'universal'): array
     {
         foreach (Agent::search(Agent::APPS, $wanted) as $page) {
             try {
-                $apps = AppFinder::at($page['url'], $platforms);
+                $apps = AppFinder::at($page['url'], $platforms, true, $allowBeta, $preferArch);
             } catch (WebTrouble $e) {
                 continue;
             }
@@ -184,7 +187,9 @@ final class AppAgent
                 // Keep original http:// URL.
             }
         }
-        $seen = $about['size'] === null && $about['mark'] === '' ? null : sha1(implode('|', [strtok($remoteUrl, '?'), $about['size'], $about['mark']]));
+        $seenParts = [strtok($remoteUrl, '?'), $about['size'], $about['mark']];
+        if (ApkSources::isEphemeralDownload($remoteUrl)) $seenParts[] = (string)($file['version'] ?? '');
+        $seen = $about['size'] === null && $about['mark'] === '' ? null : sha1(implode('|', $seenParts));
         $data = ['key' => $file['key'], 'title' => $file['title'], 'about' => $file['about'], 'from' => $file['from'] ?? $item->url] + $data;
         if ($known && $seen !== null && $seen === ($data['seen'] ?? null)) {
             self::rest($item, $data);
@@ -332,6 +337,9 @@ final class AppAgent
                 if ($there && $there['signer'] !== null && $app['signer'] !== null && $app['signer'] !== $there['signer']) $doubt .= '. امضای این نسخه با نسخهٔ قبلی فرق دارد؛ شاید دست‌کاری شده باشد';
             } elseif (!$back && $data['platform'] === 'windows' && $app['signer'] === null && !$source->auto && empty($app['remote_only'])) $doubt = 'این برنامه امضای دیجیتال ندارد';
         }
+        if ($linkOnly && ApkSources::isEphemeralDownload($remoteUrl) && $doubt === null) {
+            $doubt = 'لینک مستقیم APKMirror موقتی است و پس از چند دقیقه منقضی می‌شود؛ برای این سایت حالت ذخیره روی سرور را انتخاب کنید';
+        }
         if ($linkOnly && StoreCatalog::https($remoteUrl) === null && $doubt === null) {
             $doubt = 'لینک مستقیم این برنامه http است؛ اپلیکیشن برای نمایش آن به لینک https نیاز دارد';
         }
@@ -363,7 +371,7 @@ final class AppAgent
             'source_id' => (int)$source->id,
             'host' => $host,
             'doubt' => $doubt,
-            'official_host' => in_array($host, ['github.com', 'gitlab.com', 'codeberg.org', 'f-droid.org', 'sourceforge.net'], true),
+            'official_host' => in_array($host, ['github.com', 'gitlab.com', 'codeberg.org', 'f-droid.org', 'sourceforge.net', 'apkpure.com', 'apkpure.net', 'apkmirror.com'], true),
             'link_only' => $linkOnly,
             'remote_only' => !empty($app['remote_only']),
             'min_score' => $minScore,
@@ -724,7 +732,7 @@ final class AppAgent
     public static function test(string $address, array $input): array
     {
         $options = Agent::options(Agent::APPS, (array)($input['options'] ?? []));
-        $found = AppFinder::look(WebReader::encoded($address), $options['platforms'], [], true, !empty($options['allow_beta']), (int)($options['max_age_days'] ?? 0));
+        $found = AppFinder::look(WebReader::encoded($address), $options['platforms'], [], true, !empty($options['allow_beta']), (int)($options['max_age_days'] ?? 0), (string)($options['prefer_arch'] ?? 'universal'));
         $apps = $found['offers']
             ? array_values(array_filter($found['apps'], fn ($app) => AgentBrain::allowedByKeywords($app['name'] . ' ' . ($app['data']['title'] ?? ''), $options)))
             : $found['apps'];

@@ -147,7 +147,7 @@ final class SitePages
         $last = null;
         foreach ($queries as $rawQuery) {
             $query = rawurlencode($rawQuery);
-            $ways = self::searchWays($root, $site, $query, $state);
+            $ways = self::searchWays($address, $root, $site, $query, $state);
             foreach (array_unique(array_merge(isset($state['search']) ? [$state['search']] : [], array_keys($ways))) as $way) {
                 if (!isset($ways[$way])) continue;
                 if (($dead[$way] ?? 0) >= 2 && ($state['search'] ?? '') !== $way) continue;
@@ -175,13 +175,19 @@ final class SitePages
     }
 
     /** @return array<string, callable> */
-    private static function searchWays(string $root, string $site, string $query, array &$state): array
+    private static function searchWays(string $address, string $root, string $site, string $query, array &$state): array
     {
         $extractHtml = function (WebPage $page) use ($root) {
             $cards = $page->cardLinks();
             $links = $cards ?: array_filter($page->links(), fn ($l) => !$l['frame'] && self::near($l['url'], $root));
             return array_map(fn ($l) => [$l['url'], $l['text']], $links);
         };
+        if (ApkSources::isApkPure($address)) {
+            return ['apkpure' => fn () => ApkSources::searchApkPure($address, rawurldecode($query))];
+        }
+        if (ApkSources::isApkMirror($address)) {
+            return ['apkmirror' => fn () => ApkSources::searchApkMirror($address, rawurldecode($query))];
+        }
         $ways = [];
         if ($site === 'f-droid.org') {
             $fdroidSearch = rtrim((string)config('agent.fdroid_search', 'https://search.f-droid.org'), '/');

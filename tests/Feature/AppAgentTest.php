@@ -788,6 +788,364 @@ class AppAgentTest extends TestCase
         $this->assertSame('1.3.5', $accepted[1]['version'], 'admin version override applied on accept');
         $this->assertNotNull($loSrc);
     }
+
+    // ── APKPure & APKMirror first-class compatibility ──────────────────────
+
+    public function testApkPureApiHtmlFallbackListingsSearchXapkAndLinkOnlyWork()
+    {
+        config([
+            'agent.apkpure_web' => self::$site . '/apkpure',
+            'agent.apkpure_cdn' => self::$site . '/apkpure-cdn',
+            'agent.apkpure_api' => self::$site . '/apkpure-api',
+        ]);
+        try {
+            $uniApk = $this->offer('/apkpure-cdn/b/APK/ir.example.clock?versionCode=130', 'clock-1.3.0-universal.apk');
+            $armApk = $this->offer('/apkpure-cdn/b/APK/ir.example.clock?versionCode=131', 'clock-1.3.0-arm64-v8a.apk');
+            $oldApk = $this->offer('/apkpure-cdn/b/APK/ir.example.clock?versionCode=120', 'clock-1.2.0.apk');
+
+            // 1. APKPure JSON version API: newest entry is XAPK (skip!), next is beta (skip!), then 1.3.0 universal + arm64-v8a APK.
+            $this->serve('/apkpure-api/v3/get_app_his_version?package_name=ir.example.clock&hl=en', [
+                'type' => 'application/json',
+                'body' => json_encode([
+                    'version_list' => [
+                        [
+                            'title' => 'Clock', 'version_name' => '1.5.0', 'version_code' => 150,
+                            'native_code' => ['arm64-v8a'], 'asset' => ['type' => 'XAPK', 'url' => self::$site . '/apkpure-cdn/b/XAPK/ir.example.clock?versionCode=150'],
+                        ],
+                        [
+                            'title' => 'Clock', 'version_name' => '1.4.0-beta1', 'version_code' => 140,
+                            'native_code' => ['universal'], 'asset' => ['type' => 'APK', 'url' => $uniApk],
+                        ],
+                        [
+                            'title' => 'Clock', 'version_name' => '1.3.0', 'version_code' => 130, 'whatsnew' => 'بهبود سرعت ساعت',
+                            'native_code' => ['arm64-v8a', 'armeabi-v7a'], 'asset' => ['type' => 'APK', 'url' => $uniApk],
+                        ],
+                        [
+                            'title' => 'Clock', 'version_name' => '1.3.0', 'version_code' => 131,
+                            'native_code' => ['arm64-v8a'], 'asset' => ['type' => 'APK', 'url' => $armApk],
+                        ],
+                        [
+                            'title' => 'Clock', 'version_name' => '1.2.0', 'version_code' => 120,
+                            'native_code' => ['universal'], 'asset' => ['type' => 'APK', 'url' => $oldApk],
+                        ],
+                    ],
+                ], JSON_UNESCAPED_UNICODE),
+            ]);
+
+            // Localized /fa/ + /versions URL resolves cleanly via JSON API even if HTML page isn't served!
+            $localizedAppUrl = self::$site . '/apkpure/fa/clock/ir.example.clock/versions';
+            $check = $this->appTest($localizedAppUrl);
+            $this->assertSame([1, 'app'], [$check['found'], $check['how']]);
+
+            $this->source(['address' => $localizedAppUrl, 'auto' => true, 'options' => ['platforms' => ['android']]]);
+            Agent::work(60);
+            $this->assertSame([['android', 'ساعت همراه', '1.3.0']], $this->store(), 'APKPure API skipped XAPK & beta and installed standalone 1.3.0 APK');
+            $storedApp = StoreCatalog::forApp()['apps'][0];
+            $this->assertArrayHasKey('arm64-v8a', $storedApp['urls'], 'APKPure arm64-v8a build kept alongside universal APK');
+
+            // 2. XAPK-only app reports a clear Persian error instead of downloading a broken XAPK bundle.
+            $this->serve('/apkpure-api/v3/get_app_his_version?package_name=com.example.xapkonly&hl=en', [
+                'type' => 'application/json',
+                'body' => json_encode([
+                    'version_list' => [[
+                        'title' => 'Big Game', 'version_name' => '2.0.0', 'version_code' => 20,
+                        'asset' => ['type' => 'XAPK', 'url' => self::$site . '/apkpure-cdn/b/XAPK/com.example.xapkonly?versionCode=20'],
+                    ]],
+                ]),
+            ]);
+            try {
+                \App\Services\Agent\AppFinder::forget();
+                \App\Services\Agent\AppFinder::at(self::$site . '/apkpure/big-game/com.example.xapkonly', ['android']);
+                $this->fail('Expected XAPK-only app to fail with WebTrouble');
+            } catch (\App\Services\Agent\WebTrouble $e) {
+                $this->assertStringContainsString('XAPK', $e->getMessage());
+            }
+
+            // 3. HTML fallback when JSON API returns 503 (app /download page with XAPK + direct /b/APK/ link).
+            StoreCatalog::save(['banners' => [], 'categories' => []]);
+            DB::table('v2_agent_item')->delete();
+            DB::table('v2_agent_source')->delete();
+            $fallbackApk = $this->offer('/apkpure-cdn/b/APK/ir.example.fallback?version=latest', 'clock-1.2.0.apk');
+            $this->serve('/apkpure-api/v3/get_app_his_version?package_name=ir.example.fallback&hl=en', ['status' => 503, 'body' => 'down']);
+            $this->serve('/apkpure/clock-lite/ir.example.fallback/download', $this->html(
+                'Download Clock Lite 1.2.0 Android APK File - APKPure',
+                "<article>
+                    <a href=\"/apkpure-cdn/b/XAPK/ir.example.fallback?version=latest\">Download XAPK</a>
+                    <a href=\"$fallbackApk\">Download APK 1.2.0</a>
+                 </article>"
+            ));
+            $this->source(['address' => self::$site . '/apkpure/clock-lite/ir.example.fallback', 'auto' => true, 'options' => ['platforms' => ['android']]]);
+            Agent::work(60);
+            $this->assertSame([['android', 'ساعت همراه', '1.2.0']], $this->store(), 'APKPure HTML fallback worked when JSON API returned 503');
+
+            // 4. Listing page (/apkpure/app): skips header com.apkpure.aegon self-promo & /how-to/, keeps canonical app offers.
+            $listUrl = $this->serve('/apkpure/app', $this->html(
+                'Top Android Apps - APKPure',
+                '<div class="promo"><a href="/apkpure/apkpure/com.apkpure.aegon">APKPure App</a><a href="/apkpure/how-to/install-apk">How to install</a></div>
+                 <ul class="apk-list">
+                   <li><article><h2><a href="/apkpure/fa/clock/ir.example.clock/download">Clock APK 1.3.0</a></h2></article></li>
+                   <li><article><h2><a href="/apkpure/clock-lite/ir.example.fallback">Clock Lite 1.2.0</a></h2></article></li>
+                 </ul>'
+            ));
+            $listCheck = $this->appTest($listUrl);
+            $this->assertSame([2, 'apkpure_list', ['Clock', 'Clock Lite']], [$listCheck['found'], $listCheck['how'], $listCheck['names']]);
+
+            // 5. Search via APKPure JSON search API (skips ad:true, resolves canonical URL) + link_only=true keeps 0 local files!
+            StoreCatalog::save(['banners' => [], 'categories' => []]);
+            DB::table('v2_agent_item')->delete();
+            DB::table('v2_agent_source')->delete();
+            $this->serve('/apkpure-api/v3/search_query_new?key=clock', [
+                'type' => 'application/json',
+                'body' => json_encode([
+                    'data' => ['data' => [[
+                        'data' => [
+                            ['ad' => true, 'app_info' => ['package_name' => 'com.spam.ad', 'title' => 'Clock Ad']],
+                            ['ad' => false, 'app_info' => ['package_name' => 'ir.example.clock', 'title' => 'Clock']],
+                        ],
+                    ]]],
+                ]),
+            ]);
+            $beforeKept = $this->kept();
+            $searchSite = $this->source(['address' => $listUrl, 'per_day' => 0, 'options' => ['platforms' => ['android'], 'search' => true]]);
+            $wantedSrc = $this->source(['wanted' => 'Clock', 'auto' => true, 'options' => ['platforms' => ['android'], 'link_only' => true]]);
+            Agent::work(60);
+            $waits = DB::table('v2_agent_item')->where('source_id', $wantedSrc->id)->where('state', Agent::WAITS)->first();
+            $this->assertNotNull($waits, 'APKPure search found Clock and fetched it in link_only mode');
+            $this->assertSame($beforeKept, $this->kept(), 'APKPure link_only wrote zero installer files to StoreFiles');
+            $shown = $this->shown($waits->id);
+            $this->assertTrue($shown['app']['external']);
+            $this->assertSame($uniApk, $shown['app']['address']);
+            $this->assertFalse(\App\Services\Agent\ApkSources::isEphemeralDownload($uniApk));
+            $this->assertNotNull($searchSite);
+
+            // 6. Direct CDN URL (/b/APK/{pkg}) & HTML /search?q= fallback when search API is down + Store probeUrl (ephemeral=false).
+            $cdnCheck = $this->appTest(self::$site . '/apkpure-cdn/b/APK/ir.example.clock?version=latest');
+            $this->assertSame([1, 'app'], [$cdnCheck['found'], $cdnCheck['how']], 'Direct APKPure CDN URL resolved cleanly');
+
+            $this->serve('/apkpure-api/v3/search_query_new?key=clocklite', ['status' => 503, 'body' => 'down']);
+            $this->serve('/apkpure/search?q=clocklite', $this->html(
+                'Search clocklite - APKPure',
+                '<ul class="search-res"><li><article><h2><a href="/apkpure/clock-lite/ir.example.fallback">Clock Lite APK</a></h2></article></li></ul>'
+            ));
+            $htmlSearch = \App\Services\Agent\ApkSources::searchApkPure($listUrl, 'clocklite');
+            $this->assertSame([[self::$site . '/apkpure/clock-lite/ir.example.fallback', 'Clock Lite']], $htmlSearch, 'APKPure HTML /search?q= fallback worked');
+
+            $probeReq = \Illuminate\Http\Request::create('/probe-url', 'POST', ['url' => $localizedAppUrl, 'category' => 'android']);
+            $probeData = app(\App\Http\Controllers\V1\Admin\AppStoreController::class)->probeUrl($probeReq)->getData(true)['data'];
+            $this->assertSame('1.3.0', $probeData['version'], 'Store probeUrl resolved APKPure via JSON API without HTML');
+            $this->assertSame($uniApk, $probeData['downloadUrl']);
+            $this->assertFalse($probeData['ephemeral']);
+        } finally {
+            config(['agent.apkpure_web' => '', 'agent.apkpure_cdn' => '', 'agent.apkpure_api' => 'https://tapi.pureapk.com']);
+        }
+    }
+
+    public function testApkMirrorFourHopFlowSemanticSortingBundleSkipFeedsListingsSearchEphemeralAndCloudflareWork()
+    {
+        config(['agent.apkmirror_web' => self::$site . '/apkmirror']);
+        try {
+            $base = self::$site . '/apkmirror';
+            $dl12 = $this->offer('/apkmirror/wp-content/themes/APKMirror/download.php?id=120&key=k120', 'clock-1.2.0.apk');
+            $dl13Uni = $this->offer('/apkmirror/wp-content/themes/APKMirror/download.php?id=130&key=k130', 'clock-1.3.0-universal.apk');
+            $dl13Arm = $this->offer('/apkmirror/wp-content/themes/APKMirror/download.php?id=131&key=k131', 'clock-1.3.0-arm64-v8a.apk');
+            $dl13Dpi = $this->offer('/apkmirror/wp-content/themes/APKMirror/download.php?id=132&key=k132', 'clock-1.3.0-arm64-v8a.apk');
+
+            // Hop 4 (/download/ interstitials) -> download.php?id=...&key=...
+            $this->serve('/apkmirror/apk/dev/clock/clock-1-2-0-release/clock-1-2-0-android-apk-download/download/', $this->html('Downloading Clock 1.2.0', "<p>Your download is starting. <a href=\"$dl12\">here</a></p>"));
+            $this->serve('/apkmirror/apk/dev/clock/clock-1-3-0-release/clock-1-3-0-uni-android-apk-download/download/', $this->html('Downloading Clock 1.3.0', "<p>Your download is starting. <a href=\"$dl13Uni\">here</a></p>"));
+            $this->serve('/apkmirror/apk/dev/clock/clock-1-3-0-release/clock-1-3-0-arm64-android-apk-download/download/', $this->html('Downloading Clock 1.3.0 arm64', "<p>Your download is starting. <a href=\"$dl13Arm\">here</a></p>"));
+            $this->serve('/apkmirror/apk/dev/clock/clock-1-3-0-release/clock-1-3-0-dpi-android-apk-download/download/', $this->html('Downloading Clock 1.3.0 dpi', "<p>Your download is starting. <a href=\"$dl13Dpi\">here</a></p>"));
+
+            // Hop 3 (variant pages): include a sidebar APKMirror Installer downloadButton that MUST be ignored!
+            $variantBody = fn (string $dlPath, string $label) =>
+                '<div id="primary"><a class="btn downloadButton" href="' . $dlPath . '">' . $label . '</a></div>'
+                . '<aside id="secondary"><a class="btn downloadButton" href="/apkmirror/apk/apkmirror/apkmirror-installer-official/">Download APKMirror Installer</a></aside>';
+            $this->serve('/apkmirror/apk/dev/clock/clock-1-2-0-release/clock-1-2-0-android-apk-download/', $this->html('Clock 1.2.0 APK Download by Dev - APKMirror', $variantBody('/apkmirror/apk/dev/clock/clock-1-2-0-release/clock-1-2-0-android-apk-download/download/?key=12', 'Download APK 1.2 MB')));
+            $this->serve('/apkmirror/apk/dev/clock/clock-1-3-0-release/clock-1-3-0-uni-android-apk-download/', $this->html('Clock 1.3.0 APK Download by Dev - APKMirror', $variantBody('/apkmirror/apk/dev/clock/clock-1-3-0-release/clock-1-3-0-uni-android-apk-download/download/?key=13u', 'Download APK 1.5 MB')));
+            $this->serve('/apkmirror/apk/dev/clock/clock-1-3-0-release/clock-1-3-0-arm64-android-apk-download/', $this->html('Clock 1.3.0 (arm64-v8a) APK Download by Dev - APKMirror', $variantBody('/apkmirror/apk/dev/clock/clock-1-3-0-release/clock-1-3-0-arm64-android-apk-download/download/?key=13a', 'Download APK 1.1 MB')));
+            $this->serve('/apkmirror/apk/dev/clock/clock-1-3-0-release/clock-1-3-0-dpi-android-apk-download/', $this->html('Clock 1.3.0 (480dpi) APK Download by Dev - APKMirror', $variantBody('/apkmirror/apk/dev/clock/clock-1-3-0-release/clock-1-3-0-dpi-android-apk-download/download/?key=13d', 'Download APK 1.0 MB')));
+
+            // Hop 2 (release pages):
+            // - 1.4.0 is BUNDLE-only (APKM) -> MUST be skipped automatically!
+            $this->serve('/apkmirror/apk/dev/clock/clock-1-4-0-release/', $this->html(
+                'Clock 1.4.0 APK Download by Dev - APKMirror',
+                '<div id="primary"><div class="variants-table">
+                    <div class="table-row"><div>Variant</div><div>Architecture</div><div>Minimum Version</div><div>Screen DPI</div></div>
+                    <div class="table-row"><span class="apkm-badge">BUNDLE</span><a href="/apkmirror/apk/dev/clock/clock-1-4-0-release/clock-1-4-0-bundle-android-apk-download/">140</a><div>arm64-v8a</div><div>Android 9.0+</div><div>nodpi</div></div>
+                 </div></div>'
+            ));
+            // - 1.3.0 has BUNDLE + Android TV + 480dpi arm64 + nodpi arm64 + nodpi universal!
+            $this->serve('/apkmirror/apk/dev/clock/clock-1-3-0-release/', $this->html(
+                'Clock 1.3.0 APK Download by Dev - APKMirror',
+                '<div id="primary"><div class="variants-table">
+                    <div class="table-row"><div>Variant</div><div>Architecture</div><div>Minimum Version</div><div>Screen DPI</div></div>
+                    <div class="table-row"><span class="apkm-badge">BUNDLE</span><a href="/apkmirror/apk/dev/clock/clock-1-3-0-release/clock-1-3-0-bundle-android-apk-download/">1300</a><div>universal</div><div>Android 8.0+</div><div>nodpi</div></div>
+                    <div class="table-row"><span class="apkm-badge">APK</span><a href="/apkmirror/apk/dev/clock/clock-1-3-0-release/clock-1-3-0-tv-android-apk-download/">1301 Android TV</a><div>universal</div><div>Android 8.0+</div><div>nodpi</div></div>
+                    <div class="table-row"><span class="apkm-badge">APK</span><a href="/apkmirror/apk/dev/clock/clock-1-3-0-release/clock-1-3-0-dpi-android-apk-download/">1302</a><div>arm64-v8a</div><div>Android 8.0+</div><div>480dpi</div></div>
+                    <div class="table-row"><span class="apkm-badge">APK</span><a href="/apkmirror/apk/dev/clock/clock-1-3-0-release/clock-1-3-0-arm64-android-apk-download/">1303</a><div>arm64-v8a</div><div>Android 8.0+</div><div>nodpi</div></div>
+                    <div class="table-row"><span class="apkm-badge">APK</span><a href="/apkmirror/apk/dev/clock/clock-1-3-0-release/clock-1-3-0-uni-android-apk-download/">1304</a><div>universal</div><div>Android 7.0+</div><div>nodpi</div></div>
+                 </div></div>'
+            ));
+            // - 1.2.0 older backport release
+            $this->serve('/apkmirror/apk/dev/clock/clock-1-2-0-release/', $this->html(
+                'Clock 1.2.0 APK Download by Dev - APKMirror',
+                '<div id="primary"><div class="variants-table">
+                    <div class="table-row"><span class="apkm-badge">APK</span><a href="/apkmirror/apk/dev/clock/clock-1-2-0-release/clock-1-2-0-android-apk-download/">1200</a><div>universal</div><div>Android 7.0+</div><div>nodpi</div></div>
+                 </div></div>'
+            ));
+
+            // Hop 1 (app page): sidebar Popular widget (must ignore!), backport 1.2.0 listed FIRST, beta 1.5.0, BUNDLE-only 1.4.0, standalone 1.3.0!
+            $appUrl = $this->serve('/apkmirror/apk/dev/clock/', $this->html(
+                'Download Clock APKs for Android - APKMirror',
+                '<div id="primary">
+                    <div class="appRow"><h5 class="appRowTitle"><a class="fontBlack" href="/apkmirror/apk/dev/clock/clock-1-2-0-release/">Clock 1.2.0</a></h5></div>
+                    <div class="appRow"><h5 class="appRowTitle"><a class="fontBlack" href="/apkmirror/apk/dev/clock/clock-1-5-0-beta-release/">Clock 1.5.0 beta</a></h5></div>
+                    <div class="appRow"><h5 class="appRowTitle"><a class="fontBlack" href="/apkmirror/apk/dev/clock/clock-1-4-0-release/">Clock 1.4.0</a></h5></div>
+                    <div class="appRow"><h5 class="appRowTitle"><a class="fontBlack" href="/apkmirror/apk/dev/clock/clock-1-3-0-release/">Clock 1.3.0</a></h5></div>
+                 </div>
+                 <aside id="secondary" class="widget-area">
+                    <div class="widget_apkmirror_popular_apps"><div class="appRow"><h5 class="appRowTitle"><a href="/apkmirror/apk/other/popular/popular-9-9-9-release/">Popular Other 9.9.9</a></h5></div></div>
+                 </aside>'
+            ));
+
+            // Full 4-hop auto install: skips sidebar, beta 1.5.0, BUNDLE-only 1.4.0, TV, 480dpi -> installs 1.3.0 universal + arm64 build!
+            $this->source(['address' => $appUrl, 'auto' => true, 'options' => ['platforms' => ['android']]]);
+            Agent::work(60);
+            $this->assertSame([['android', 'ساعت همراه', '1.3.0']], $this->store(), 'APKMirror 4-hop flow skipped BUNDLE/beta/backport/TV and installed 1.3.0');
+            $entry = StoreCatalog::forApp()['apps'][0];
+            $this->assertArrayHasKey('arm64-v8a', $entry['urls'], 'APKMirror kept arm64-v8a nodpi build alongside universal');
+
+            // Verify prefer_arch=arm64-v8a chooses nodpi arm64-v8a over universal & over 480dpi arm64!
+            \App\Services\Agent\AppFinder::forget();
+            $armPick = \App\Services\Agent\AppFinder::newest($appUrl, 'android', 'clock', true, false, 'arm64-v8a');
+            $this->assertSame($dl13Arm, $armPick['url'], 'prefer_arch=arm64-v8a chose nodpi arm64-v8a over universal and 480dpi');
+
+            // Verify direct release, variant, and interstitial URLs all resolve directly too!
+            foreach ([
+                "$base/apk/dev/clock/clock-1-3-0-release/",
+                "$base/apk/dev/clock/clock-1-3-0-release/clock-1-3-0-uni-android-apk-download/",
+                "$base/apk/dev/clock/clock-1-3-0-release/clock-1-3-0-uni-android-apk-download/download/?key=13u",
+            ] as $directHop) {
+                \App\Services\Agent\AppFinder::forget();
+                $picked = \App\Services\Agent\AppFinder::newest($directHop, 'android', 'clock');
+                $this->assertSame($dl13Uni, $picked['url'], "direct hop resolved: $directHop");
+            }
+            // BUNDLE-only release fails with clear Persian message mentioning BUNDLE/APKM.
+            try {
+                \App\Services\Agent\AppFinder::forget();
+                \App\Services\Agent\AppFinder::at("$base/apk/dev/clock/clock-1-4-0-release/", ['android']);
+                $this->fail('Expected BUNDLE-only release to fail with WebTrouble');
+            } catch (\App\Services\Agent\WebTrouble $e) {
+                $this->assertStringContainsString('BUNDLE', $e->getMessage());
+            }
+
+            // 2. App RSS feed fallback when HTML app page returns 500 + listing RSS feed (/uploads/feed/) + developer page (/apk/dev/).
+            $this->serve('/apkmirror/apk/dev/clock/', ['status' => 500, 'body' => 'err']);
+            $this->serve('/apkmirror/apk/dev/clock/feed/', [
+                'type' => 'application/rss+xml',
+                'body' => '<?xml version="1.0"?><rss version="2.0"><channel><title>Clock</title>'
+                    . "<item><title>Clock 1.3.0 by Dev</title><link>$base/apk/dev/clock/clock-1-3-0-release/</link></item>"
+                    . '</channel></rss>',
+            ]);
+            \App\Services\Agent\AppFinder::forget();
+            $fromFeed = \App\Services\Agent\AppFinder::newest($appUrl, 'android', 'clock');
+            $this->assertSame($dl13Uni, $fromFeed['url'], 'APKMirror fell back cleanly to /feed/ RSS when app HTML failed');
+
+            $uploadsFeedUrl = $this->serve('/apkmirror/uploads/feed/', [
+                'type' => 'application/rss+xml',
+                'body' => '<?xml version="1.0"?><rss version="2.0"><channel><title>Uploads</title>'
+                    . "<item><title>Clock 1.3.0 by Dev</title><link>$base/apk/dev/clock/clock-1-3-0-release/</link></item>"
+                    . '</channel></rss>',
+            ]);
+            $ufCheck = $this->appTest($uploadsFeedUrl);
+            $this->assertSame([1, 'apkmirror_list', ['Clock']], [$ufCheck['found'], $ufCheck['how'], $ufCheck['names']]);
+
+            $devPageUrl = $this->serve('/apkmirror/apk/dev/', $this->html(
+                'Dev APKs - APKMirror',
+                '<div id="primary"><div class="appRow"><h5 class="appRowTitle"><a class="fontBlack" href="/apkmirror/apk/dev/clock/">Clock</a></h5></div></div>'
+            ));
+            $devCheck = $this->appTest($devPageUrl);
+            $this->assertSame([1, 'apkmirror_list', ['Clock']], [$devCheck['found'], $devCheck['how'], $devCheck['names']]);
+
+            // 3. Listing page (/uploads/) canonicalizes every -release/ link to /apk/{dev}/{app}/ so future updates work!
+            // Restore app page starting at v1.2.0 only, discover via /uploads/, then release v1.3.0 and verify nextDay() auto-updates!
+            StoreCatalog::save(['banners' => [], 'categories' => []]);
+            DB::table('v2_agent_item')->delete();
+            DB::table('v2_agent_source')->delete();
+            $this->serve('/apkmirror/apk/dev/clock/', $this->html(
+                'Download Clock APKs for Android - APKMirror',
+                '<div id="primary"><div class="appRow"><h5 class="appRowTitle"><a class="fontBlack" href="/apkmirror/apk/dev/clock/clock-1-2-0-release/">Clock 1.2.0</a></h5></div></div>'
+            ));
+            $uploadsUrl = $this->serve('/apkmirror/uploads/', $this->html(
+                'Latest Uploads - APKMirror',
+                '<div id="primary">
+                    <div class="appRow"><h5 class="appRowTitle"><a class="fontBlack" href="/apkmirror/apk/dev/clock/clock-1-2-0-release/">Clock 1.2.0</a></h5></div>
+                    <div class="appRow"><h5 class="appRowTitle"><a class="fontBlack" href="/apkmirror/apk/dev/clock/clock-1-2-0-beta-release/">Clock 1.2.0 beta</a></h5></div>
+                    <div class="appRow"><h5 class="appRowTitle"><a class="fontBlack" href="/apkmirror/apk/dev/tvapp/tvapp-1-0-release/">Clock Android TV 1.0</a></h5></div>
+                 </div>
+                 <aside id="secondary"><div class="appRow"><h5 class="appRowTitle"><a class="fontBlack" href="/apkmirror/apk/other/side/side-1-0-release/">Sidebar App 1.0</a></h5></div></aside>'
+            ));
+            $listCheck = $this->appTest($uploadsUrl);
+            $this->assertSame([1, 'apkmirror_list', ['Clock']], [$listCheck['found'], $listCheck['how'], $listCheck['names']]);
+
+            $this->source(['address' => $uploadsUrl, 'auto' => true, 'options' => ['platforms' => ['android']]]);
+            Agent::work(60);
+            $this->assertSame([['android', 'ساعت همراه', '1.2.0']], $this->store());
+            $trackedUrl = DB::table('v2_agent_item')->where('state', Agent::ADDED)->value('url');
+            $this->assertSame("$base/apk/dev/clock/", $trackedUrl, 'uploads listing canonicalized -release/ link to /apk/dev/clock/');
+
+            // Publish 1.3.0 on canonical app page -> nextDay() automatically updates 1.2.0 -> 1.3.0!
+            $this->serve('/apkmirror/apk/dev/clock/', $this->html(
+                'Download Clock APKs for Android - APKMirror',
+                '<div id="primary">
+                    <div class="appRow"><h5 class="appRowTitle"><a class="fontBlack" href="/apkmirror/apk/dev/clock/clock-1-3-0-release/">Clock 1.3.0</a></h5></div>
+                    <div class="appRow"><h5 class="appRowTitle"><a class="fontBlack" href="/apkmirror/apk/dev/clock/clock-1-2-0-release/">Clock 1.2.0</a></h5></div>
+                 </div>'
+            ));
+            $this->nextDay();
+            $this->assertSame([['android', 'ساعت همراه', '1.3.0']], $this->store(), 'canonicalized APKMirror app auto-updated to 1.3.0');
+
+            // 4. Search via APKMirror search endpoint + link_only=true warns clearly that download.php links are ephemeral!
+            StoreCatalog::save(['banners' => [], 'categories' => []]);
+            DB::table('v2_agent_item')->delete();
+            DB::table('v2_agent_source')->delete();
+            $this->serve('/apkmirror/?post_type=app_release&searchtype=app&s=clock', $this->html(
+                'Search Results - APKMirror',
+                '<div id="primary"><div class="appRow"><h5 class="appRowTitle"><a class="fontBlack" href="/apkmirror/apk/dev/clock/clock-1-3-0-release/">Clock 1.3.0</a></h5></div></div>'
+            ));
+            $this->source(['address' => $uploadsUrl, 'per_day' => 0, 'options' => ['platforms' => ['android'], 'search' => true]]);
+            $ephemeralSrc = $this->source(['wanted' => 'Clock', 'auto' => true, 'options' => ['platforms' => ['android'], 'link_only' => true]]);
+            Agent::work(60);
+            $waitItem = DB::table('v2_agent_item')->where('source_id', $ephemeralSrc->id)->where('state', Agent::WAITS)->first();
+            $this->assertNotNull($waitItem, 'APKMirror link_only held item in waiting because download.php tokens expire');
+            $this->assertStringContainsString('موقتی', (string)$waitItem->note);
+
+            // Store probeUrl flags APKMirror download.php as ephemeral=true.
+            $probeReq = \Illuminate\Http\Request::create('/probe-url', 'POST', ['url' => $appUrl, 'category' => 'android']);
+            $probeData = app(\App\Http\Controllers\V1\Admin\AppStoreController::class)->probeUrl($probeReq)->getData(true)['data'];
+            $this->assertSame('1.3.0', $probeData['version']);
+            $this->assertSame($dl13Uni, $probeData['downloadUrl']);
+            $this->assertTrue($probeData['ephemeral'], 'Store probeUrl flagged APKMirror download.php as ephemeral');
+
+            // 5. Cloudflare cf-mitigated: challenge stops on the first request without retrying or spoofing UA.
+            $cfUrl = $this->serve('/apkmirror/cf-blocked', [
+                'status' => 403,
+                'headers' => ['cf-mitigated: challenge'],
+                'body' => '<html>Just a moment...</html>',
+            ]);
+            $this->asked();
+            try {
+                \App\Services\Agent\WebReader::page($cfUrl, false);
+                $this->fail('Expected Cloudflare challenge to throw WebTrouble');
+            } catch (\App\Services\Agent\WebTrouble $e) {
+                $this->assertTrue($e->passing);
+                $this->assertStringContainsString('Cloudflare', $e->getMessage());
+            }
+            $this->assertCount(1, $this->asked(), 'Cloudflare challenge stopped immediately without browser-UA retry');
+        } finally {
+            config(['agent.apkmirror_web' => '']);
+        }
+    }
 }
 
 

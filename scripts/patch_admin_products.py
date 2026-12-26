@@ -365,7 +365,7 @@ function editApp(app,cat){
    if(got.downloadUrl)U.value=got.downloadUrl;
    if(got.icon&&!I.value.trim())I.value=got.icon;
    if(got.description&&!D.value.trim())D.value=got.description;
-   St.textContent="✓ لینک مستقیم معتبر"+(got.version?" · نسخه: "+got.version:"")+(got.size?" ("+got.size+")":"")+(got.https_ok===false?" · ⚠️ لینک http است":"");
+   St.textContent="✓ لینک مستقیم معتبر"+(got.version?" · نسخه: "+got.version:"")+(got.size?" ("+got.size+")":"")+(got.https_ok===false?" · ⚠️ لینک http است":"")+(got.ephemeral?" · ⚠️ لینک موقتی APKMirror (برای پایداری روی سرور آپلود کنید)":"");
   }).catch(function(err){Pr.disabled=false;St.textContent="";note(b,err.message,false)});
  };
  var sv=document.createElement("button");sv.className="dpr-btn g";sv.type="button";sv.textContent="ذخیره";sv.style.marginTop="12px";

@@ -64,8 +64,11 @@ final class AppFinder
         'ایران', 'ایرانی', 'اورجینال', 'سالم', 'افلاین', 'انلاین', 'دوم', 'اول', 'سوم', 'مخصوص', 'پردازنده', 'تست', 'نصاب', 'موبایل', 'تبلت', 'سیستم', 'دسکتاپ', 'رایانه', 'اینه', 'مستقل', 'پیشنهادی', 'بهترین', 'کامل', 'گیتهاب', 'گیتلب', 'افدروید', 'ریلیز', 'گیت', 'هاب', 'لب', 'اف', 'دروید',
         'download', 'downloads', 'dl', 'get', 'install', 'installer', 'setup', 'apk', 'exe', 'msi', 'file', 'direct', 'link', 'for', 'android', 'windows', 'win', 'pc', 'desktop', 'mobile', 'phone', 'app', 'apps', 'application', 'free', 'latest', 'version', 'ver', 'new', 'official',
         'mb', 'gb', 'kb', 'bit', 'server', 'mirror', 'here', 'click', 'now', 'the', 'and', 'or', 'our', 'to', 'from', 'on', 'it', 'release', 'releases', 'assets', 'repo', 'repository', 'source', 'signed', 'final', 'stable', 'full', 'portable', 'universal', 'arm', 'all', 'com', 'org', 'net', 'io', 'www',
-        'github', 'gitlab', 'codeberg', 'fdroid', 'f', 'droid', 'sourceforge',
+        'github', 'gitlab', 'codeberg', 'fdroid', 'f', 'droid', 'sourceforge', 'apkpure', 'apkmirror', 'xapk', 'apkm', 'bundle', 'nodpi', 'noarch', 'variant', 'variants',
         'fast', 'safe', 'start', 'original', 'arm64', 'armv7', 'armeabi', 'aarch64', '64bit', '32bit', 'x64', 'x86', 'amd64', 'win64', 'win32', 'cdn', 'button'];
+
+    /** Non-installer extensions that must never fall through to MIME type (e.g. .xapk/.apkm served as android package MIME). */
+    private const NON_INSTALLER_EXT = ['xapk', 'apkm', 'apks', 'obb', 'zip', 'rar', '7z', 'dmg', 'ipa', 'deb', 'rpm', 'pkg', 'html', 'htm', 'xml', 'json', 'pdf', 'txt'];
 
     /** @var array<string, array> what was at the addresses opened in this run, without the pages themselves */
     private static array $opened = [];
@@ -84,8 +87,20 @@ final class AppFinder
      *
      * @return array{apps: array, offers: bool, state: array}
      */
-    public static function look(string $address, array $platforms, array $state = [], bool $robots = true, bool $allowBeta = false, int $maxAgeDays = 0): array
+    public static function look(string $address, array $platforms, array $state = [], bool $robots = true, bool $allowBeta = false, int $maxAgeDays = 0, string $preferArch = 'universal'): array
     {
+        if (($state['mode'] ?? '') === 'apkpure_list' && ApkSources::isApkPure($address)) {
+            $opened = ApkSources::readApkPure($address, $robots, $allowBeta, $maxAgeDays);
+            if (!empty($opened['offers'])) {
+                return ['apps' => $opened['offers'], 'offers' => true, 'state' => ['mode' => 'apkpure_list', 'title' => $opened['title']]];
+            }
+        }
+        if (($state['mode'] ?? '') === 'apkmirror_list' && ApkSources::isApkMirror($address)) {
+            $opened = ApkSources::readApkMirror($address, $robots, $allowBeta, $maxAgeDays, $preferArch);
+            if (!empty($opened['offers'])) {
+                return ['apps' => $opened['offers'], 'offers' => true, 'state' => ['mode' => 'apkmirror_list', 'title' => $opened['title']]];
+            }
+        }
         if (($state['mode'] ?? '') === 'feed' && !empty($state['feed'])) {
             try {
                 $feedPage = WebReader::page($state['feed'], $robots);
@@ -110,15 +125,18 @@ final class AppFinder
             $listed = self::listed($clean);
             if ($listed) return ['apps' => $listed, 'offers' => true, 'state' => $state];
         }
-        $opened = self::read($address, $robots, $maxAgeDays);
-        self::$opened[$address] = ['page' => null] + $opened;
+        $opened = self::read($address, $robots, $maxAgeDays, $allowBeta, $preferArch);
+        self::$opened[self::cacheKey($address, $allowBeta, $preferArch)] = ['page' => null] + $opened;
+        if (in_array($opened['how'], ['apkpure_list', 'apkmirror_list'], true)) {
+            return ['apps' => $opened['offers'], 'offers' => true, 'state' => ['mode' => $opened['how'], 'title' => $opened['title']]];
+        }
         if ($opened['how'] === 'feed') {
             return ['apps' => $opened['offers'], 'offers' => true, 'state' => ['mode' => 'feed', 'feed' => $address, 'title' => $opened['title']]];
         }
         if ($opened['how'] === 'sitemap') {
             return ['apps' => $opened['offers'], 'offers' => true, 'state' => ['mode' => 'sitemap', 'sitemap' => $address, 'title' => $opened['title']]];
         }
-        $apps = self::apps($opened, $platforms, $allowBeta);
+        $apps = self::apps($opened, $platforms, $allowBeta, $preferArch);
         // What stands in the frame of every page is the site's own app; a list counts for more.
         $list = $opened['page'] && (!$apps || $opened['framed']) ? self::links($opened['page']) : null;
         if ($list) return ['apps' => $list['apps'], 'offers' => true, 'state' => ['mode' => 'links', 'shape' => $list['shape'], 'title' => $opened['title']]];
@@ -134,10 +152,10 @@ final class AppFinder
     }
 
     /** The app at [address], once for each platform; none when it is a page of several apps. */
-    public static function at(string $address, array $platforms, bool $robots = true, bool $allowBeta = false): array
+    public static function at(string $address, array $platforms, bool $robots = true, bool $allowBeta = false, string $preferArch = 'universal'): array
     {
-        $opened = self::open($address, $robots);
-        $apps = self::apps($opened, $platforms, $allowBeta);
+        $opened = self::open($address, $robots, $allowBeta, $preferArch);
+        $apps = self::apps($opened, $platforms, $allowBeta, $preferArch);
         if (count($apps) > count(array_unique(array_column($apps, 'platform')))) return [];
         if (!$apps) throw new WebTrouble('در این صفحه فایل نصبی برنامه پیدا نشد');
         return array_map(fn ($app) => self::item($address, $app, $opened, false), $apps);
@@ -171,7 +189,7 @@ final class AppFinder
      */
     public static function newest(string $address, string $platform, string $key, bool $robots = true, bool $allowBeta = false, string $preferArch = 'universal'): array
     {
-        $opened = self::open($address, $robots);
+        $opened = self::open($address, $robots, $allowBeta, $preferArch);
         $files = array_values(array_filter($opened['files'], fn ($file) => $file['platform'] === $platform));
         $same = array_values(array_filter($files, fn ($file) => $file['key'] === $key));
         // The files got another name: the page's own app then, as at the first look.
@@ -191,24 +209,32 @@ final class AppFinder
         ];
     }
 
+    private static function cacheKey(string $address, bool $allowBeta, string $preferArch): string
+    {
+        return $address . '|' . ($allowBeta ? '1' : '0') . '|' . $preferArch;
+    }
+
     /**
      * Everything to install that [address] leads to.
      *
      * @return array{how: string, title: ?string, about: ?string, pictures: string[], framed: bool, files: array, page: ?WebPage, page_version?: ?string}
      */
-    private static function open(string $address, bool $robots = true): array
+    private static function open(string $address, bool $robots = true, bool $allowBeta = false, string $preferArch = 'universal'): array
     {
         // First its source is looked at, then its app for Android, then the one for Windows: one visit will do.
-        return self::$opened[$address] = self::$opened[$address] ?? ['page' => null] + self::read($address, $robots);
+        $key = self::cacheKey($address, $allowBeta, $preferArch);
+        return self::$opened[$key] = self::$opened[$key] ?? ['page' => null] + self::read($address, $robots, 0, $allowBeta, $preferArch);
     }
 
-    private static function read(string $address, bool $robots, int $maxAgeDays = 0): array
+    private static function read(string $address, bool $robots, int $maxAgeDays = 0, bool $allowBeta = false, string $preferArch = 'universal'): array
     {
         if (preg_match('~^https?://(?:www\.)?github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?(?:[/?#]|$)~i', $address, $m)) return self::github($m[1], $m[2]);
         if (preg_match('~^https?://(?:www\.)?gitlab\.com/([\w.-]+(?:/[\w.-]+)+?)(?:/-/.*|\.git)?(?:[?#]|$)~i', $address, $m)) return self::gitlab($m[1]);
         if (preg_match('~^https?://(?:www\.)?codeberg\.org/([\w.-]+)/([\w.-]+?)(?:\.git)?(?:[/?#]|$)~i', $address, $m)) return self::codeberg($m[1], $m[2]);
         if (preg_match('~^https?://(?:www\.)?f-droid\.org/(?:[a-z_-]+/)?packages/([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)(?:/|$|\?)~i', $address, $m)) return self::fdroid($m[1], $address, $robots);
         if (preg_match('~^https?://(?:www\.)?sourceforge\.net/projects/([A-Za-z0-9._-]+)(?:/|$|\?)~i', $address, $m)) return self::sourceforge($m[1]);
+        if (ApkSources::isApkPure($address)) return ApkSources::readApkPure($address, $robots, $allowBeta, $maxAgeDays);
+        if (ApkSources::isApkMirror($address)) return ApkSources::readApkMirror($address, $robots, $allowBeta, $maxAgeDays, $preferArch);
 
         $page = WebReader::page($address, $robots);
         if (!WebPage::isText($page->type)) {
@@ -248,6 +274,7 @@ final class AppFinder
     /** Whether [url] points to a known software release platform that AppFinder can read natively. */
     private static function isReleaseHost(string $url): bool
     {
+        if (ApkSources::isSupportedHost($url)) return true;
         return (bool)preg_match('~^https?://(?:www\.)?(?:github\.com/[\w.-]+/[\w.-]+|gitlab\.com/[\w.-]+/[\w.-]+|codeberg\.org/[\w.-]+/[\w.-]+|f-droid\.org/(?:[a-z_-]+/)?packages/[A-Za-z0-9._-]+|sourceforge\.net/projects/[A-Za-z0-9._-]+)~i', $url);
     }
 
@@ -255,7 +282,10 @@ final class AppFinder
 
     public static function platform(string $type, string $name): ?string
     {
-        return self::ENDINGS[strtolower(pathinfo($name, PATHINFO_EXTENSION))] ?? self::TYPES[explode(';', $type)[0]] ?? null;
+        $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION));
+        if ($ext !== '' && isset(self::ENDINGS[$ext])) return self::ENDINGS[$ext];
+        if ($ext !== '' && in_array($ext, self::NON_INSTALLER_EXT, true)) return null;
+        return self::TYPES[explode(';', $type)[0]] ?? null;
     }
 
     private static function file(string $url, string $name, string $platform, ?string $from, string $text = '', bool $frame = false): array
@@ -445,7 +475,7 @@ final class AppFinder
                 if ($own) $keys = [$own[0] => $keys[$own[0]]];
             }
             // A project's release is one app, whatever it calls the files.
-            if (in_array($opened['how'], ['github', 'gitlab', 'codeberg', 'fdroid', 'sourceforge'], true)) {
+            if (in_array($opened['how'], ['github', 'gitlab', 'codeberg', 'fdroid', 'sourceforge', 'apkpure', 'apkmirror'], true)) {
                 uasort($keys, fn ($a, $b) => count($b) <=> count($a));
                 $keys = array_slice($keys, 0, 1, true);
             }
@@ -555,10 +585,11 @@ final class AppFinder
         $bare = preg_replace('/^\s*(?:#\s*\d{1,3}\s+|\d{1,3}\s*[.)]\s+|\d{1,3}\s*[-–—:]\s+|\d{1,3}\s*[-–—]\s*(?=\p{Arabic}))/u', '', $bare);
         $bare = preg_replace('/^(?:دانلود|دریافت|download)\s+/iu', '', $bare);
         $bare = preg_replace('/^(?:(?:رایگان|آخرین|جدیدترین|نسخه(?:‌?ی| ی)?|برنامه(?:‌?ی| ی)?|نرم[\x{200C} ]?افزار|اپلیکیشن|بازی)\s+)+(?=\S)/u', '', $bare);
+        $bare = preg_replace('/\s*[-–—]\s*(?:APKPure(?:\.(?:com|net))?|APKMirror).*$/iu', '', $bare);
         $bare = preg_replace('/\s+(?:v\.?\s?|نسخه(?:‌?ی| ی)?\s+|ورژن\s+)?\d+(?:\.\d+)+.*$/iu', '', $bare);
         $bare = preg_replace('/\s*(?:[–—|»•:؛]|\s-(?=\s|\p{Arabic})).*$/u', '', $bare);
         $bare = preg_replace('/\s*\+\s*(?:نسخه|مود|دیتا|دانلود|mod|full|data|apk).*$/iu', '', $bare);
-        $bare = preg_replace('/\s+(?:(?:برای|مخصوص)\s+(?:اندروید|ویندوز|کامپیوتر|گوشی)|(?:apk|exe)\s+download|free\s+download|for\s+(?:android|windows)).*$/iu', '', $bare);
+        $bare = preg_replace('/\s+(?:(?:برای|مخصوص)\s+(?:اندروید|ویندوز|کامپیوتر|گوشی)|(?:x?apks?|exe)\s+(?:for\s+android\s+)?download(?:\s+by\s+.+)?|x?apks?\s+for\s+android|free\s+download|for\s+(?:android|windows)).*$/iu', '', $bare);
         $bare = preg_replace('/^[\s\-–—|:،؛]+|[\s\-–—|:،؛]+$/u', '', $bare);
         return mb_substr($bare !== '' ? $bare : $text, 0, 80);
     }

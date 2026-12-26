@@ -332,7 +332,7 @@ final class WebReader
             [$host, $port, $addresses] = self::checked($url);
             if ($robots && !self::allowed($url)) throw new WebTrouble('این سایت خواندن خودکار این صفحه را بسته است (robots.txt)');
             self::pause($host);
-            $answer = ['status' => 0, 'type' => '', 'size' => null, 'range_total' => null, 'url' => $url, 'name' => '', 'mark' => '', 'retry_after' => null, 'rate_limited' => false];
+            $answer = ['status' => 0, 'type' => '', 'size' => null, 'range_total' => null, 'url' => $url, 'name' => '', 'mark' => '', 'retry_after' => null, 'rate_limited' => false, 'challenged' => false];
             $location = null;
             $refresh = null;
             $enough = false;
@@ -363,7 +363,7 @@ final class WebReader
                 CURLOPT_RESOLVE => ["$host:$port:" . implode(',', $addresses)],
                 CURLOPT_HEADERFUNCTION => function ($curl, string $line) use (&$answer, &$location, &$refresh, &$cookies, $host) {
                     if (preg_match('#^HTTP/\S+\s+(\d{3})#', $line, $m)) {
-                        $answer = ['status' => (int)$m[1], 'type' => '', 'size' => null, 'range_total' => null, 'name' => '', 'mark' => '', 'retry_after' => null, 'rate_limited' => false] + $answer;
+                        $answer = ['status' => (int)$m[1], 'type' => '', 'size' => null, 'range_total' => null, 'name' => '', 'mark' => '', 'retry_after' => null, 'rate_limited' => false, 'challenged' => false] + $answer;
                         $location = null;
                         $refresh = null;
                     } elseif (preg_match('/^([a-z0-9-]+):\s*(.*?)\s*$/i', $line, $m)) {
@@ -385,6 +385,7 @@ final class WebReader
                             case 'last-modified': $answer['mark'] = $answer['mark'] ?: $value; break;
                             case 'retry-after': if (ctype_digit($value)) $answer['retry_after'] = (int)$value; break;
                             case 'x-ratelimit-remaining': if ($value === '0') $answer['rate_limited'] = true; break;
+                            case 'cf-mitigated': if (stripos($value, 'challenge') !== false) $answer['challenged'] = true; break;
                         }
                     }
                     return strlen($line);
@@ -409,6 +410,10 @@ final class WebReader
             if ($error && !$enough) throw self::explained($error, $times);
 
             $status = $answer['status'];
+            // Stop cleanly on bot/CAPTCHA challenges (e.g. Cloudflare Turnstile) without retrying or spoofing.
+            if ($answer['challenged'] && in_array($status, [403, 503], true)) {
+                throw new WebTrouble('این سایت درخواست خودکار سرور را با چالش امنیتی/کپچا (Cloudflare) مسدود کرده است؛ برای APKPure از نشانی صفحهٔ برنامه (API) یا از منابع رسمی مانند GitHub و F-Droid استفاده کنید', true, $status);
+            }
             // Many Iranian and foreign CDNs/WAFs reject non-browser UAs with 403/406 even when robots.txt allows access.
             if (!$browser && in_array($status, [403, 406], true) && !$answer['rate_limited']) {
                 $browser = true;
