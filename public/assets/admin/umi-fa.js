@@ -120815,10 +120815,14 @@ function agent(kind, box) {
     var reqSigned = !song && toggle('فقط فایل‌های دارای امضای دیجیتال را قبول کن', !!options.require_signed);
     var allowBeta = !song && toggle('نسخه‌های آزمایشی (Beta / Pre-release) را هم بگیر', !!options.allow_beta);
     var keepBuilds = !song && toggle('نسخهٔ جداگانهٔ پردازنده‌ها (arm64 / v7a) را هم نگه دار', options.keep_builds !== false);
+    var fallbackSearch = !song && toggle('جست‌وجوی جایگزین خودکار در سایر منابع (اگر صفحه فایل APK مستقل نداشت)', options.fallback_search !== false, null,
+      'مثلاً اگر صفحهٔ برنامه در فارسروید فقط XAPK داشت، به‌صورت خودکار از APKPure یا APKMirror فایل APK مستقل را پیدا می‌کند.');
+    var allowMod = !song && toggle('پذیرش نسخهٔ پچ/آنلاک/مود در صورت نبود نسخهٔ اصلی (همیشه با تأیید ادمین)', !!options.allow_mod, null,
+      'فایل اصلی همیشه اولویت دارد و نسخهٔ پچ/مود هرگز بدون تأیید دستی شما منتشر نمی‌شود.');
 
     var hasAdv = !!(options.include || options.exclude || options.min_score || options.link_only || options.max_age_days || (song
       ? ((options.lang && options.lang !== 'any') || (options.min_duration && options.min_duration !== 45) || options.max_duration || options.min_bitrate || options.skip_remix || options.fetch_lyrics === false || options.prefer_persian === false)
-      : ((options.max_mb && options.max_mb !== 400) || (options.prefer_arch && options.prefer_arch !== 'universal') || options.require_signed || options.allow_beta || options.keep_builds === false)));
+      : ((options.max_mb && options.max_mb !== 400) || (options.prefer_arch && options.prefer_arch !== 'universal') || options.require_signed || options.allow_beta || options.keep_builds === false || options.fallback_search === false || options.allow_mod)));
     var adv = h('details.imu-adv', hasAdv ? {open: ''} : {},
       h('summary', {}, '⚙️ فیلترهای هوشمند و پارامترهای پیشرفته'),
       linkOnly,
@@ -120828,7 +120832,7 @@ function agent(kind, box) {
         skipRemix, fetchLyrics, preferPersian)
       : h('div', {},
         h('div.imu-grid', {}, field('حداکثر حجم فایل (مگابایت)', maxMb), field('معماری ترجیحی اندروید', preferArch), field('حداقل امتیاز هوش مصنوعی (۰=پیش‌فرض)', minScore), field('حداکثر سن مطالب (روز؛ ۰ نامحدود)', maxAge)),
-        reqSigned, allowBeta, keepBuilds));
+        reqSigned, allowBeta, keepBuilds, fallbackSearch, allowMod));
 
     function chosen() {
       var intOf = function (el, fallback) { var n = el.value === '' ? fallback : Number(el.value); return isNaN(n) ? fallback : Math.round(n); };
@@ -120857,6 +120861,8 @@ function agent(kind, box) {
         if (reqSigned.input.checked || options.require_signed) out.require_signed = reqSigned.input.checked;
         if (allowBeta.input.checked || options.allow_beta) out.allow_beta = allowBeta.input.checked;
         if (!keepBuilds.input.checked || options.keep_builds === false) out.keep_builds = keepBuilds.input.checked;
+        if (!fallbackSearch.input.checked || options.fallback_search === false) out.fallback_search = fallbackSearch.input.checked;
+        if (allowMod.input.checked || options.allow_mod) out.allow_mod = allowMod.input.checked;
       }
       return out;
     }

@@ -12,7 +12,7 @@ final class SongPlaces
 {
     /** Words that name the same kind of song, in the languages sites and files use. */
     private const KINDS = [
-        ['شاد', 'رقص', 'رقصی', 'مهمونی', 'مهمانی', 'عروسی', 'تولد', 'پارتی', 'happy', 'dance', 'party'],
+        ['شاد', 'رقص', 'رقصی', 'مهمونی', 'مهمانی', 'عروسی', 'تولد', 'پارتی', 'ارکستری', 'پر انرژی', 'پرانرژی', 'happy', 'dance', 'party'],
         ['غمگین', 'غم', 'سوزناک', 'گریه', 'دپ', 'جدایی', 'sad'],
         ['عاشقانه', 'عاشقی', 'احساسی', 'رمانتیک', 'love', 'romantic', 'ballad'],
         ['پاپ', 'pop', 'dance pop', 'synth pop', 'electropop'],
@@ -23,7 +23,7 @@ final class SongPlaces
         ['خارجی', 'انگلیسی', 'english', 'foreign', 'international'],
         ['ترکی', 'ترکیه', 'استانبولی', 'turkish'],
         ['اذری', 'azeri', 'azerbaijani'],
-        ['کردی', 'kurdish'], ['لری', 'بختیاری', 'lori', 'luri', 'bakhtiari'], ['گیلکی', 'gilaki'], ['مازنی', 'مازندرانی', 'شمالی'], ['بندری', 'جنوبی', 'bandari'], ['بلوچی', 'balochi'], ['خراسانی'],
+        ['کردی', 'کرمانجی', 'kurdish'], ['لری', 'بختیاری', 'lori', 'luri', 'bakhtiari'], ['گیلکی', 'gilaki'], ['مازنی', 'مازندرانی', 'شمالی'], ['بندری', 'بستکی', 'جنوبی', 'bandari'], ['بلوچی', 'balochi'], ['خراسانی'],
         ['عربی', 'arabic'], ['هندی', 'بالیوود', 'indian', 'bollywood', 'hindi'], ['افغانی', 'افغانستانی', 'هزارگی', 'تاجیکی', 'afghan', 'tajik'], ['کره ای', 'کی پاپ', 'kpop', 'k pop', 'korean'], ['ژاپنی', 'انیمه', 'japanese', 'anime', 'jpop'], ['روسی', 'russian'], ['اسپانیایی', 'لاتین', 'spanish', 'latin', 'reggaeton'], ['فرانسوی', 'french'], ['ایتالیایی', 'italian'], ['المانی', 'german'], ['یونانی', 'greek'], ['ارمنی', 'armenian'],
         ['راک', 'ایندی', 'rock', 'alternative', 'hard rock', 'indie', 'punk'], ['متال', 'metal', 'heavy metal'], ['جاز', 'بلوز', 'سول', 'ار اند بی', 'jazz', 'blues', 'soul', 'rnb', 'r b'],
         ['الکترونیک', 'هاوس', 'دیپ هاوس', 'تکنو', 'ترنس', 'فونک', 'سینث ویو', 'دابستپ', 'electronic', 'electronica', 'edm', 'house', 'deep house', 'techno', 'trance', 'phonk', 'synthwave', 'dubstep'],
@@ -35,8 +35,8 @@ final class SongPlaces
         ['تیتراژ', 'فیلم', 'سریال', 'سینمایی', 'موسیقی متن', 'موسیقی فیلم', 'گیم', 'soundtrack', 'ost', 'movie', 'film', 'score'],
         ['ریمیکس', 'میکس', 'دیجی', 'دی جی', 'پادکست میکس', 'remix', 'mix', 'dj'],
         ['ورزشی', 'ورزش', 'باشگاه', 'باشگاهی', 'انگیزشی', 'پرانرژی', 'workout', 'gym', 'sport', 'motivation', 'fitness'],
-        ['ماشین', 'سیستم', 'بیس دار', 'جاده', 'سفر', 'رانندگی', 'car', 'driving', 'travel', 'bass'],
-        ['پادکست', 'podcast'], ['کاور', 'cover'],
+        ['ماشین', 'سیستم', 'بیس دار', 'شوتی', 'جاده', 'سفر', 'رانندگی', 'car', 'driving', 'travel', 'bass'],
+        ['پادکست', 'podcast'], ['کاور', 'cover'], ['هوش مصنوعی', 'ai'],
     ];
 
     /** Words of pages that name no kind of song. */

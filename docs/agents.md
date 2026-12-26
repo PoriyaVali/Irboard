@@ -65,18 +65,34 @@ little (using `rel="next"`, pager links, `/page/N/`, or `?page=N`).
 
 - Names come from the file's tags, Schema.org JSON-LD (`MusicRecording`),
   OpenGraph audio (`og:audio`, `music:musician`), HTML5 Microdata, SPA hydration
-  (`__NEXT_DATA__`, `__NUXT_DATA__`, `window.__INITIAL_STATE__`), artist links,
-  and the title of its page — cleaned of adverts, site stamps, Persian ZWNJ
-  variants, Persian/Arabic digits, and foreign video/audio suffixes (`Official
-  Audio`, `Lyric Video`, `(2025)`). A song whose title or singer cannot be told,
-  or that is not what a wanted name asked for, waits whatever the source is set
-  to.
+  (`__NEXT_DATA__`, Next.js App Router `self.__next_f.push(...)` Flight chunks,
+  `__NUXT_DATA__`, `window.__INITIAL_STATE__`), inline/table/pipe credit blocks
+  (`شناسنامهٔ قطعه: نام آهنگ: ... | خواننده: ...`, `<table><th>خواننده</th>`,
+  `ژانر:`/`حس و حال:`, and `کاور آهنگ X از Y` alt captions), artist links, and
+  the title of its page — cleaned of adverts, site stamps, Persian ZWNJ and
+  Arabic Presentation Forms-B variants (Unicode NFKC), decorative lyric symbols,
+  parenthetical lyric hooks, Persian/Arabic digits, and foreign video/audio
+  suffixes (`Official Audio`, `Lyric Video`, `(2025)`). A song whose title or
+  singer cannot be told, or that is not what a wanted name asked for, waits
+  whatever the source is set to.
+- **Major Persian music portals (`musicdel.ir`, `mybia2music.com`,
+  `musics-fa.com`, `nicmusic.net`).** Handles WordPress song/archive/artist
+  pages (`/single-tracks/{id}/`, `/download-song/{id}/`, `/artists/{slug}/`),
+  Next.js App Router pages (`mybia2music.com` Flight audio/tracks,
+  `/_next/image?url=...` cover unwrapping, `/search?q=`), mega-playlist /
+  golchin posts (`nicmusic.net` pairing sibling `<p>خواننده - آهنگ</p>` headings
+  with generic `کیفیت 320`/`128` links), bonus remixes on single-song pages
+  (picking the original with full credits/lyrics when `skip_remix` is on or a
+  wanted query does not ask for a remix), global/walkman/queue sticky players,
+  and explicit restriction notices (`فقط برای کاربران عضو`, copyright-restricted,
+  and `به‌زودی منتشر می‌شود`).
 - `quality` is `0` (auto-best), `128`, or `320` (also recognizing Persian digits
-  `۳۲۰`/`۱۲۸` and `hq`/`lq`). Sticky/header site players do not hide a homepage's
-  song list, indirect audio download buttons and 1-hop interstitials are probed
-  when no direct `.mp3`/`.m4a` link appears, and query tokens on CDN links are
-  kept. Samples, files under `min_duration` (default 45s) and pages that only
-  look like files are left out; length and format are read from the file.
+  `۳۲۰`/`۱۲۸` and `hq`/`lq`). Sticky/header/walkman/queue site players do not
+  hide a homepage's song list, indirect audio download buttons and 1-hop
+  interstitials are probed when no direct `.mp3`/`.m4a` link appears, and query
+  tokens on CDN links are kept. Samples (`دمو`/`پخش دمو`/`پخش بزودی`), files
+  under `min_duration` (default 45s) and pages that only look like files are
+  left out; length and format are read from the file.
 - **Online streaming without local storage (`options.link_only`).** When enabled
   on a music source, audio bytes are transiently inspected (real SHA-256, exact
   size, and ID3 tags via `WebReader::inspectAudio`) and deleted immediately so
@@ -87,14 +103,17 @@ little (using `rel="next"`, pager links, `/page/N/`, or `?page=N`).
   supported).
 - A song the library has is recognised by its content, or by singer, title and
   length in any spelling. A remix is another song.
-- The section is chosen from the admin's own by what page, JSON-LD genres and
-  file say, or by where the singer's other songs are. `sections` fixes it.
+- The section is chosen from the admin's own by what page, JSON-LD genres,
+  parsed mood/genre credits, lyrics mood, and file say, or by where the singer's
+  other songs are. `sections` fixes it.
 - A picture that comes with many singers is the site's and is not used.
-- Wanted names are searched for on every site the panel has as a source (RSS
-  search, WP REST search, HTML search forms, `/?s=`, `/search/`, and Internet
-  Archive search), with automatic Persian↔English/Finglish fallback and
-  cross-script matching. One whose song came another way, from a site's own
-  list or an admin, is found.
+- Wanted names are searched for across up to three searchable sources the panel
+  has (RSS search, WP REST search, HTML search forms, `/?s=`, `/search/`,
+  `/search?q=`, and Internet Archive search), with automatic Persian↔English/
+  Finglish fallback, cross-script matching, and multi-candidate fallthrough so a
+  `"به‌زودی"` or demo-only hit on one site automatically falls through to a live
+  MP3 on another. One whose song came another way, from a site's own list or an
+  admin, is found.
 
 ## Apps
 
@@ -151,15 +170,31 @@ hosts are followed too.
   stored in `StoreCatalog` with `external: true` and its updated version; plain
   `http://` links and short-lived APKMirror `download.php` tokens hold in
   `waiting` with a clear warning.
-- Download gateways using chunked/single Base64 JSON boxes (e.g.
-  `#secure-json [data-j]`, `data-b64`, inline `atob(...)`), WordPress AJAX
-  download-box endpoints (`data-post-id` / `data-download-api`),
-  `data-url`/`data-href`/`onclick`/GET forms, `<meta http-equiv="refresh">`,
-  HTTP `Refresh:` headers, Schema.org `SoftwareApplication` / Microdata / SPA
+- **Single-app disambiguation, Persian download boxes & automatic fallback.**
+  Single-app pages (such as Farsroid, Soft98, and Apktops) that include helper
+  installers (`MicroG`, `SAI`, `CPU-Z`, `ZArchiver`, `Shizuku`) or mixed vendor
+  / architecture filenames (`arm64_v8a`, `armeabi_v7a`, `openai-chatgpt` +
+  `chatgpt`) are automatically disambiguated by stripping helpers, merging
+  related variant keys (while preserving distinct editions like `X`, `Lite`,
+  `Business`, `Pro`), and matching against the page title, URL slug, and admin
+  hint instead of falsely failing with `"در این صفحه چند برنامه هست"`. Download
+  gateways using chunked/single Base64 JSON boxes (e.g. `#secure-json [data-j]`,
+  `data-b64`, inline `atob(...)`), WordPress AJAX download-box endpoints
+  (`data-post-id` / `data-download-api` / `/api/download-box/?post_id=`),
+  query-string `.apk` links (`?file=App.apk`), `data-url`/`data-href`/`onclick`/
+  GET forms, 1-hop CDN landing pages, `<meta http-equiv="refresh">`, HTTP
+  `Refresh:` headers, Schema.org `SoftwareApplication` / Microdata / SPA
   hydration metadata, and in-memory redirect cookies are followed. Cracked/
-  modded/keygen builds (Persian and English, while still allowing explicit
-  `بدون مود` / `unmodded` originals) as well as OBB/data packs and non-target OS
-  buttons (`iOS`/`macOS`/`Linux`) are skipped.
+  modded/keygen builds (Persian and English, normalized for diacritics and
+  chained negations like `بدون نیاز به کرک و پچ` / `مود شده ای وجود ندارد`) as
+  well as OBB/data packs and non-target OS buttons (`iOS`/`macOS`/`Linux`) are
+  skipped by default; when `options.allow_mod` is explicitly enabled, clean
+  builds still rank first and modded builds are held in `waiting` for manual
+  admin review (never auto-published). When a single-app page only provides
+  split bundles (`XAPK`/`APKS`/`APKM`) or blocked mods, the agent reports the
+  exact reason and — when `options.fallback_search` is enabled (default `true`)
+  — automatically searches other configured app sources (e.g. APKPure /
+  APKMirror) for a clean standalone APK.
 - One app means one item for Android and one for Windows; a list gives offers,
   and an accepted offer goes into the store as soon as it is fetched and in
   order.
@@ -263,10 +298,13 @@ schema migration):
 (default `true`), `prefer_persian` (default `true`), `max_age_days` (`0..3650`, `0` = unlimited).
 
 `options` for apps: `platforms` (`android`, `windows`), `search`, `include`, `exclude`,
-`max_mb` (`5..1024`, default `400`), `require_signed`, `allow_beta`, `keep_builds`
-(default `true`), `prefer_arch` (`universal`, `arm64-v8a`, `armeabi-v7a`), `min_score`
-(`0..95`), `link_only` (direct external link without storing installer on server),
-`max_age_days` (`0..3650`, `0` = unlimited).
+`max_mb` (`5..1024`, default `400`), `require_signed`, `allow_beta`, `allow_mod`
+(default `false`; modded builds still rank behind clean builds and always wait
+for admin approval), `fallback_search` (default `true`; automatically searches
+other configured sources when a single-app page has no standalone APK),
+`keep_builds` (default `true`), `prefer_arch` (`universal`, `arm64-v8a`,
+`armeabi-v7a`), `min_score` (`0..95`), `link_only` (direct external link without
+storing installer on server), `max_age_days` (`0..3650`, `0` = unlimited).
 
 In the web admin the agent for songs is a tab of the music page and the one
 for apps a tab of the store page; both are `agent()` in

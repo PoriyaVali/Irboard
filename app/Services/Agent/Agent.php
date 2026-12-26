@@ -157,6 +157,8 @@ final class Agent
                 'link_only' => $yes('link_only', false),
                 'prefer_arch' => $preferArch,
                 'max_age_days' => $int('max_age_days', 0, 3650, 0),
+                'fallback_search' => $yes('fallback_search', true),
+                'allow_mod' => $yes('allow_mod', false),
             ];
         }
         $rawQuality = $input['quality'] ?? 128;
@@ -464,14 +466,16 @@ final class Agent
     }
 
     /** Pages of those sites that may be the [wanted] one, the likeliest first. */
-    public static function search(string $kind, string $wanted): array
+    public static function search(string $kind, string $wanted, ?string $excludeSite = null): array
     {
         $pages = [];
         $trouble = null;
         $asked = [];
+        $hits = 0;
+        $exclude = $excludeSite !== null ? WebReader::site($excludeSite) : null;
         foreach (AgentBrain::rankSources(self::searchable($kind)) as $source) {
             $site = WebReader::site($source->address);
-            if (isset($asked[$site])) continue;
+            if (isset($asked[$site]) || ($exclude !== null && $site === $exclude)) continue;
             $asked[$site] = true;
             $state = self::unpack($source->state);
             $before = $state;
@@ -484,7 +488,9 @@ final class Agent
             }
             AgentBrain::recordSearch($state, !empty($found));
             if ($state !== $before) DB::table('v2_agent_source')->where('id', $source->id)->update(['state' => json_encode($state, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)]);
-            if (array_filter($pages, fn ($page) => $page['score'] >= 1)) break;
+            if ($found) $hits++;
+            // Gather hits from up to 3 sources so if site #1 lacks a usable file (e.g. XAPK-only or coming-soon), callers recover from site #2/#3.
+            if ($hits >= 3) break;
         }
         if (!$pages && $trouble) throw $trouble;
         usort($pages, fn ($a, $b) => $b['score'] <=> $a['score']);

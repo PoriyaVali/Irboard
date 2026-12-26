@@ -27,7 +27,7 @@ final class WebPage
     private ?array $ld = null;
 
     /** Parts of a page that are the same on every page of the site (without falsely catching Elementor or article cards). */
-    private const FRAME = '/(?:^|\s)(?:(?:site|main|top|global)[_-](?:header|nav|navbar|menu|footer)|nav|navbar|navigation|(?:main|top|footer|header|mobile|mega|sub|dropdown|drawer)[_-]menu|header[_-]nav|off[_-]canvas|site[_-]footer|footer|sidebar(?:[_-][a-z0-9-]+)?|side-bar|aside|breadcrumbs?|social(?:[_-]share)?|share[_-]box|(?:related|similar)(?:[_-](?:posts?|apps?|games?|songs?|tracks?|items?|box|section|list))?|pagination|comments?|comment[_-]list|tagcloud|topbar|top-bar|widget[_-]area|footer[_-]widget|(?:nav|period|rank|sort|filter)[_-]tabs?|tabs?[_-]nav|(?:filter|sort)[_-]bar|sticky[_-]player|fixed[_-]player|global[_-]player)(?:$|\s)/i';
+    private const FRAME = '/(?:^|\s)(?:(?:site|main|top|global)[_-](?:header|nav|navbar|menu|footer)|nav|navbar|navigation|(?:main|top|footer|header|mobile|mega|sub|dropdown|drawer)[_-]menu|header[_-]nav|off[_-]canvas|site[_-]footer|footer|sidebar(?:[_-][a-z0-9-]+)?|side-bar|aside|breadcrumbs?|social(?:[_-]share)?|share[_-]box|(?:related|similar)(?:[_-](?:posts?|apps?|games?|songs?|tracks?|items?|box|section|list))?|pagination|comments?|comment[_-]list|tagcloud|topbar|top-bar|widget[_-]area|footer[_-]widget|(?:nav|period|rank|sort|filter)[_-]tabs?|tabs?[_-]nav|(?:filter|sort)[_-]bar|sticky[_-]player|fixed[_-]player|global[_-]player|mini[_-]player|bottom[_-]player|random[_-]player|player[_-]queue|audio[_-]bar|walkman)(?:$|\s)/i';
 
     private const PLAYLIST_TYPES = [
         'audio/mpegurl', 'audio/x-mpegurl', 'application/vnd.apple.mpegurl', 'application/x-mpegurl', 'audio/x-scpls', 'application/pls+xml',
@@ -224,12 +224,27 @@ final class WebPage
         return array_map(fn ($t) => strtolower((string)$t), is_array($type) ? $type : [$type]);
     }
 
+    /** Unwraps Next.js /_next/image?url=... proxy image URLs to their direct original cover image URL. */
+    private function unwrapImageUrl(?string $url): ?string
+    {
+        if ($url === null || $url === '') return null;
+        $path = (string)parse_url($url, PHP_URL_PATH);
+        if (preg_match('#/_next/image/?$#i', $path)) {
+            parse_str((string)parse_url($url, PHP_URL_QUERY), $q);
+            if (is_string($q['url'] ?? null) && trim($q['url']) !== '') {
+                $direct = WebReader::join($this->url, rawurldecode(trim($q['url'])));
+                if ($direct !== null) return $direct;
+            }
+        }
+        return $url;
+    }
+
     private function ldImage($image): ?string
     {
-        if (is_string($image)) return WebReader::join($this->url, $image);
+        if (is_string($image)) return $this->unwrapImageUrl(WebReader::join($this->url, $image));
         if (is_array($image)) {
-            if (isset($image['url']) && is_string($image['url'])) return WebReader::join($this->url, $image['url']);
-            if (isset($image['contentUrl']) && is_string($image['contentUrl'])) return WebReader::join($this->url, $image['contentUrl']);
+            if (isset($image['url']) && is_string($image['url'])) return $this->unwrapImageUrl(WebReader::join($this->url, $image['url']));
+            if (isset($image['contentUrl']) && is_string($image['contentUrl'])) return $this->unwrapImageUrl(WebReader::join($this->url, $image['contentUrl']));
             foreach ($image as $one) {
                 $found = $this->ldImage($one);
                 if ($found !== null) return $found;
@@ -439,14 +454,15 @@ final class WebPage
 
     /**
      * Lightweight, depth-bounded extraction of embedded SPA hydration payloads
-     * (__NEXT_DATA__, window.__NUXT__, window.__INITIAL_STATE__, __PRELOADED_STATE__).
+     * (__NEXT_DATA__, Next.js App Router self.__next_f.push, window.__NUXT__,
+     * window.__INITIAL_STATE__, __PRELOADED_STATE__).
      *
-     * @return array{audio: string[], installers: string[], version: ?string, description: ?string, links: array}
+     * @return array{audio: string[], installers: string[], version: ?string, description: ?string, links: array, tracks: array}
      */
     public function hydrationData(): array
     {
         if ($this->hydration !== null) return $this->hydration;
-        $out = ['audio' => [], 'installers' => [], 'version' => null, 'description' => null, 'links' => []];
+        $out = ['audio' => [], 'installers' => [], 'version' => null, 'description' => null, 'links' => [], 'tracks' => []];
         $blobs = [];
         foreach ($this->dom()->query("//script[@id='__NEXT_DATA__' or @id='__NUXT_DATA__']") as $script) {
             $raw = trim($script->textContent);
@@ -458,7 +474,20 @@ final class WebPage
                 if ($slice !== null) $blobs[] = $slice;
             }
         }
-        if (!$blobs) return $this->hydration = $out;
+        // Next.js App Router Flight chunks: self.__next_f.push([1,"..."]) (used by modern Next.js music/app portals like mybia2music.com).
+        $flightText = '';
+        if (strpos($this->body, '__next_f.push') !== false
+            && preg_match_all('/__next_f\.push\(\[\s*\d+\s*,\s*("(?:[^"\\\\]|\\\\.)*")\s*\]\)/s', $this->body, $fm)
+        ) {
+            foreach (array_slice($fm[1], 0, 40) as $quotedChunk) {
+                $decodedChunk = json_decode($quotedChunk, true);
+                if (is_string($decodedChunk) && $decodedChunk !== '') {
+                    $flightText .= "\n" . $decodedChunk;
+                    if (strlen($flightText) >= 524288) break;
+                }
+            }
+        }
+        if (!$blobs && $flightText === '') return $this->hydration = $out;
 
         $visited = 0;
         $walk = function ($node, int $depth = 0) use (&$walk, &$out, &$visited) {
@@ -487,6 +516,29 @@ final class WebPage
         foreach ($blobs as $raw) {
             $decoded = json_decode($raw, true);
             if (is_array($decoded)) $walk($decoded);
+        }
+        if ($flightText !== '') {
+            if (preg_match_all('~https?://[^\s"\'<>\\\\]+?\.(?:mp3|m4a)(?:\?[^\s"\'<>\\\\]*)?~iu', $flightText, $am)) {
+                foreach (array_slice($am[0], 0, 160) as $rawUrl) {
+                    $u = WebReader::join($this->url, $rawUrl);
+                    if ($u !== null) $out['audio'][] = $u;
+                }
+            }
+            if (preg_match_all('~https?://[^\s"\'<>\\\\]+?\.(?:apk|exe|msi)(?:\?[^\s"\'<>\\\\]*)?~iu', $flightText, $im)) {
+                foreach (array_slice($im[0], 0, 40) as $rawUrl) {
+                    $u = WebReader::join($this->url, $rawUrl);
+                    if ($u !== null) $out['installers'][] = $u;
+                }
+            }
+            if (preg_match_all('/\{[^{}]{10,1400}?\.(?:mp3|m4a)(?:\?[^"\'\s}]*)?[^{}]{0,600}?\}/iu', $flightText, $objs)) {
+                foreach (array_slice($objs[0], 0, 80) as $obj) {
+                    if (!preg_match('/"(?:url|src|mp3|m4a|file|audio|link320|link128|mp3_320|mp3_128|hq|lq|stream)"\s*:\s*"([^"]+\.(?:mp3|m4a)(?:\?[^"]*)?)"/iu', $obj, $um)) continue;
+                    $title = preg_match('/"(?:title|name|song|track_name|fa_title)"\s*:\s*"([^"]{1,200})"/iu', $obj, $tm) ? self::line(stripslashes($tm[1])) : '';
+                    $artist = preg_match('/"(?:artist|author|singer|artist_name|fa_artist)"\s*:\s*"([^"]{1,160})"/iu', $obj, $arm) ? self::line(stripslashes($arm[1])) : '';
+                    $pic = preg_match('/"(?:cover|poster|pic|image|thumb|artwork)"\s*:\s*"([^"]{4,500})"/iu', $obj, $pm) ? stripslashes($pm[1]) : null;
+                    $out['tracks'][] = ['url' => $um[1], 'title' => $title, 'artist' => $artist, 'picture' => $pic];
+                }
+            }
         }
         $out['audio'] = array_values(array_unique($out['audio']));
         $out['installers'] = array_values(array_unique($out['installers']));
@@ -519,7 +571,7 @@ final class WebPage
 
     /**
      * Embedded HTML/JS music playlists: native WordPress `.wp-playlist-script`
-     * JSON blocks and APlayer / jPlayer / Plyr inline JS audio arrays.
+     * JSON blocks, Next.js Flight hydration tracks, and APlayer / jPlayer / Plyr inline JS audio arrays.
      *
      * @return array<int, array{url: string, name: string, files: string[], picture: ?string}>
      */
@@ -537,7 +589,7 @@ final class WebPage
                 'url' => $url,
                 'name' => $label !== '' ? mb_substr($label, 0, 250) : rawurldecode(basename((string)parse_url($url, PHP_URL_PATH))),
                 'files' => [$url],
-                'picture' => $rawPic !== null ? WebReader::join($this->url, str_replace('\\/', '/', $rawPic)) : null,
+                'picture' => $rawPic !== null ? $this->unwrapImageUrl(WebReader::join($this->url, str_replace('\\/', '/', $rawPic))) : null,
             ];
         };
 
@@ -554,7 +606,15 @@ final class WebPage
             }
         }
 
-        // 2. APlayer / jPlayer / inline JS playlist objects containing mp3/m4a URLs + title/name/artist.
+        // 2. Next.js App Router Flight track objects (e.g. mybia2music playlists & albums).
+        if (!$tracks) {
+            foreach ($this->hydrationData()['tracks'] as $t) {
+                $push($t['url'], $t['title'], $t['artist'], $t['picture']);
+                if (count($tracks) >= 80) break;
+            }
+        }
+
+        // 3. APlayer / jPlayer / inline JS playlist objects containing mp3/m4a URLs + title/name/artist.
         if (!$tracks && preg_match_all('/\{[^{}]{10,1200}?\.(?:mp3|m4a)(?:\?[^"\'\s}]*)?[^{}]{0,600}?\}/iu', $this->body, $objects)) {
             foreach (array_slice($objects[0], 0, 80) as $obj) {
                 if (!preg_match('/(?:url|src|mp3|m4a|file|audio)\s*["\']?\s*:\s*["\']([^"\']+\.(?:mp3|m4a)(?:\?[^"\']*)?)["\']/iu', $obj, $um)) continue;
@@ -687,6 +747,7 @@ final class WebPage
         $candidates = [];
         $hintWords = $hint !== '' ? array_filter(SongNames::words($hint), fn ($w) => mb_strlen($w) >= 3) : [];
         $add = function (?string $url, float $base, string $context = '', int $w = 0, int $h = 0) use (&$candidates, $hintWords, $square) {
+            $url = $this->unwrapImageUrl($url);
             if ($url === null || $url === '' || preg_match('/\.(?:ico|svg|gif)(?:$|\?)/i', $url)) return;
             $lower = strtolower(rawurldecode($url) . ' ' . $context);
             if (preg_match('/(?:1x1|spacer|blank|pixel|spinner|loading|loader|placeholder|no[-_]?image|default[-_]?(?:thumb|cover|avatar|image)|gravatar)/i', $lower)) return;
@@ -813,19 +874,19 @@ final class WebPage
         }
         // 2. Headings declaring "متن آهنگ / متن ترانه / تکست آهنگ / Lyrics" followed by sibling paragraphs.
         if (!$blocks) {
-            foreach ($this->dom()->query('//article//*[self::h2 or self::h3 or self::h4 or self::strong or self::p] | //main//*[self::h2 or self::h3 or self::h4 or self::strong or self::p]') as $tag) {
+            foreach ($this->dom()->query('//h2 | //h3 | //h4 | //article//strong | //article//p | //main//strong | //main//p') as $tag) {
                 if (!$tag instanceof DOMElement || $this->inFrame($tag)) continue;
                 $head = self::line($tag->textContent);
                 if (mb_strlen($head) > 90 || !preg_match('/^(?:متن\s*(?:کامل\s*)?(?:آهنگ|اهنگ|ترانه|موزیک|شعر)|تکست\s*(?:آهنگ|ترانه)|lyrics?\b)/iu', $head)) continue;
                 $parts = [];
                 $anchor = in_array(strtolower($tag->nodeName), ['strong', 'b', 'span'], true) && $tag->parentNode instanceof DOMElement ? $tag->parentNode : $tag;
-                for ($sib = $anchor->nextSibling, $n = 0; $sib !== null && $n < 24; $sib = $sib->nextSibling) {
+                for ($sib = $anchor->nextSibling, $n = 0; $sib !== null && $n < 28; $sib = $sib->nextSibling) {
                     if (!$sib instanceof DOMElement) continue;
                     $name = strtolower($sib->nodeName);
                     if (in_array($name, ['h1', 'h2', 'h3', 'h4', 'form', 'nav', 'aside', 'footer', 'section', 'audio', 'video'], true)) break;
                     $line = $this->nodeLines($sib);
                     if ($line === '') continue;
-                    if (preg_match('/^(?:دانلود\s+آهنگ|پخش\s+آنلاین|لینک\s*های\s+دانلود|دیدگاه|نظرات|مطالب\s+مرتبط|آهنگ\s*های\s+مشابه)/iu', $line)) break;
+                    if (preg_match('/^(?:دانلود\s+آهنگ|پخش\s+آنلاین|لینک\s*های\s+دانلود|دیدگاه|نظرات|مطالب\s+مرتبط|آهنگ\s*های\s+مشابه|ارسال\s+به)/iu', $line)) break;
                     $parts[] = $line;
                     $n++;
                 }
@@ -844,30 +905,109 @@ final class WebPage
 
     /**
      * Inline Persian/English music metadata labels on a song page
-     * (e.g. "خواننده: محسن چاوشی", "نام آهنگ: باران", "آلبوم: امیر بی‌گزند").
+     * (single-line labels, musics-fa pipe-separated "شناسنامهٔ قطعه", mybia2music
+     * genre/mood badges, musicdel metadata tables, and "کاور آهنگ X از Y" alt text).
      *
-     * @return array{artist: ?string, title: ?string, album: ?string, genre: ?string}
+     * @return array{artist: ?string, title: ?string, album: ?string, genre: ?string, mood: ?string}
      */
     public function musicCredits(): array
     {
-        $out = ['artist' => null, 'title' => null, 'album' => null, 'genre' => null];
+        $out = ['artist' => null, 'title' => null, 'album' => null, 'genre' => null, 'mood' => null];
+        $junk = '/^(?:هنرمند\s*ناشناس|هنرمندان\s*مختلف|برخی\s*هنرمندان|ناشناس|نامشخص|unknown|various(?:\s+artists)?|منتشر\s+شده\s+در.*)$/iu';
+        $take = function (string $key, string $val, int $max) use (&$out, $junk) {
+            if ($out[$key] !== null) return;
+            $val = trim(preg_replace('/\s*[|•؛].*$/u', '', $val) ?? $val, " \t\n\r\0\x0B:：-–—«»\"'");
+            if ($val === '' || mb_strlen($val) > $max || preg_match($junk, $val)) return;
+            $out[$key] = $val;
+        };
+
         $checked = 0;
         foreach ($this->dom()->query('//article//*[self::p or self::li or self::div or self::tr or self::span] | //main//*[self::p or self::li or self::div or self::tr or self::span]') as $node) {
             if (!$node instanceof DOMElement || $this->inFrame($node)) continue;
             $text = self::line($node->textContent);
-            if ($text === '' || mb_strlen($text) > 160 || strpos($text, ':') === false && strpos($text, '：') === false) continue;
-            if (++$checked > 80) break;
-            if ($out['artist'] === null && preg_match('/^(?:خواننده|هنرمند|با\s*صدای|artist|singer)\s*[:：]\s*(.+)$/iu', $text, $m)) {
-                $out['artist'] = mb_substr(trim($m[1]), 0, 80);
-            } elseif ($out['title'] === null && preg_match('/^(?:نام\s*(?:آهنگ|اهنگ|ترانه|قطعه)|عنوان|track|song|title)\s*[:：]\s*(.+)$/iu', $text, $m)) {
-                $out['title'] = mb_substr(trim($m[1]), 0, 100);
-            } elseif ($out['album'] === null && preg_match('/^(?:آلبوم|البوم|album)\s*[:：]\s*(.+)$/iu', $text, $m)) {
-                $out['album'] = mb_substr(trim($m[1]), 0, 80);
-            } elseif ($out['genre'] === null && preg_match('/^(?:سبک|ژانر|genre|style)\s*[:：]\s*(.+)$/iu', $text, $m)) {
-                $out['genre'] = mb_substr(trim($m[1]), 0, 50);
+            if ($text === '' || mb_strlen($text) > 260 || (strpos($text, ':') === false && strpos($text, '：') === false)) continue;
+            if (++$checked > 100) break;
+            // Strip optional card header ("شناسنامهٔ قطعه: نام آهنگ: ستاره | خواننده: حمید عسکری") and split glued labels ("ژانر: آر اند بیحس و حال: عاشقانه").
+            $text = preg_replace('/^شناسنامه(?:ٔ| ی)?\s*(?:قطعه|آهنگ|اثر)\s*[:：]\s*/iu', '', $text) ?? $text;
+            $text = preg_replace('/(?<!^)(?=(?:خواننده|هنرمند|نام\s*(?:آهنگ|اهنگ|ترانه|قطعه)|آلبوم|البوم|ژانر|سبک|حس\s*و\s*حال|تاریخ\s*انتشار|تعداد\s*پخش)\s*[:：])/iu', ' | ', $text) ?? $text;
+            foreach (preg_split('/\s*[|•؛]\s*/u', $text) ?: [$text] as $part) {
+                $part = trim($part);
+                if ($part === '' || mb_strlen($part) > 140) continue;
+                if (preg_match('/^(?:خواننده|هنرمند|با\s*صدای|artist|singer)\s*[:：]\s*(.+)$/iu', $part, $m)) {
+                    $take('artist', $m[1], 80);
+                } elseif (preg_match('/^(?:نام\s*(?:آهنگ|اهنگ|ترانه|قطعه)|عنوان|track|song|title)\s*[:：]\s*(.+)$/iu', $part, $m)) {
+                    $take('title', $m[1], 100);
+                } elseif (preg_match('/^(?:آلبوم|البوم|album)\s*[:：]\s*(.+)$/iu', $part, $m)) {
+                    $take('album', $m[1], 80);
+                } elseif (preg_match('/^(?:سبک|ژانر|genre|style)\s*[:：]\s*(.+)$/iu', $part, $m)) {
+                    $take('genre', $m[1], 50);
+                } elseif (preg_match('/^(?:حس\s*و\s*حال|حال\s*و\s*هوا|مود|mood)\s*[:：]\s*(.+)$/iu', $part, $m)) {
+                    $take('mood', $m[1], 50);
+                }
             }
         }
+
+        // Metadata tables (e.g. musicdel.ir: <th>خواننده</th><th>آهنگ</th><th>مدت</th>).
+        if ($out['artist'] === null || $out['title'] === null) {
+            foreach ($this->dom()->query('//table') as $table) {
+                if (!$table instanceof DOMElement || $this->inFrame($table)) continue;
+                $rows = $this->dom()->query('.//tr', $table);
+                if ($rows->length < 2) continue;
+                $headers = [];
+                foreach ($this->dom()->query('./th|./td', $rows->item(0)) as $i => $cell) {
+                    $headers[$i] = self::line($cell->textContent);
+                }
+                if (!$headers) continue;
+                $cells = [];
+                foreach ($this->dom()->query('./td|./th', $rows->item(1)) as $i => $cell) {
+                    $cells[$i] = self::line($cell->textContent);
+                }
+                foreach ($headers as $i => $h) {
+                    $val = $cells[$i] ?? '';
+                    if ($val === '') continue;
+                    if (preg_match('/^(?:خواننده|هنرمند|artist|singer)$/iu', $h)) $take('artist', $val, 80);
+                    elseif (preg_match('/^(?:آهنگ|اهنگ|نام\s*آهنگ|ترانه|عنوان|song|track|title)$/iu', $h)) $take('title', $val, 100);
+                    elseif (preg_match('/^(?:آلبوم|البوم|album)$/iu', $h)) $take('album', $val, 80);
+                    elseif (preg_match('/^(?:سبک|ژانر|genre)$/iu', $h)) $take('genre', $val, 50);
+                }
+            }
+        }
+
+        // Cover alt captions ("کاور آهنگ چشمای ایرونی از آرتا – Arta Cheshmaye Iruni", "کاور آهنگ ستاره از حمید عسکری").
+        if ($out['artist'] === null || $out['title'] === null) {
+            foreach ($this->dom()->query('//article//img[@alt] | //main//img[@alt] | //img[contains(@alt,"کاور") or contains(@alt,"پوستر")]') as $img) {
+                if (!$img instanceof DOMElement || $this->inFrame($img)) continue;
+                $alt = self::line($img->getAttribute('alt'));
+                if ($alt === '' || mb_strlen($alt) > 180) continue;
+                if (preg_match('/^(?:کاور|پوستر|عکس)\s+(?:آهنگ|اهنگ|ترانه|موزیک)\s+(.+?)\s+از\s+([^–—|•]+?)(?:\s*[–—|•].*)?$/iu', $alt, $m)) {
+                    $take('title', $m[1], 100);
+                    $take('artist', $m[2], 80);
+                    break;
+                }
+            }
+        }
+
         return $out;
+    }
+
+    /** Explains why a music page legitimately offers no downloadable audio (coming soon, members-only, or copyright-restricted). */
+    public function musicRestriction(): ?string
+    {
+        $text = '';
+        foreach ($this->dom()->query('//article | //main') as $node) {
+            if ($node instanceof DOMElement) $text .= ' ' . self::line($node->textContent);
+        }
+        if ($text === '') $text = self::line(strip_tags(substr($this->body, 0, 12000)));
+        if (preg_match('/(?:این\s+(?:آلبوم|آهنگ|صفحه)\s+)?فقط\s+برای\s+کاربران\s+عضو|برای\s+(?:شنیدن|دانلود).{0,40}وارد\s+حساب\s+کاربری/iu', $text)) {
+            return 'این صفحه فقط برای کاربران عضو سایت در دسترس است';
+        }
+        if (preg_match('/پخش\s+و\s+دانلود\s+محدود\s+است|به\s+دلیل\s+(?:حق\s+)?کپی\s*رایت|لینک\s+دانلود\s+حذف\s+شد/iu', $text)) {
+            return 'پخش و دانلود این آهنگ در سایت منبع محدود شده است';
+        }
+        if (preg_match('/ب[هه‌][\x{200C}\s]*زودی\s+منتشر\s+می[\x{200C}\s]*شود|پخش\s+ب[هه‌][\x{200C}\s]*زودی|در\s+انتظار\s+پخش/iu', $text)) {
+            return 'این آهنگ هنوز منتشر نشده است (به‌زودی / در انتظار پخش)';
+        }
+        return null;
     }
 
     /** Clean body paragraphs (excluding nav/footer/comments/download boxes) for extractive summaries. */
@@ -896,19 +1036,32 @@ final class WebPage
         return trim($text);
     }
 
+    /** Normalizes Arabic Presentation Forms-A/B (e.g. musicdel.ir lyrics) into standard Unicode Persian/Arabic characters. */
+    public static function normalizePresentation(string $text): string
+    {
+        if (!preg_match('/[\x{FB50}-\x{FDFF}\x{FE70}-\x{FEFC}]/u', $text)) return $text;
+        if (class_exists(\Normalizer::class)) {
+            $norm = \Normalizer::normalize($text, \Normalizer::FORM_KC);
+            if (is_string($norm) && $norm !== '') return strtr($norm, ['ي' => 'ی', 'ك' => 'ک']);
+        }
+        return $text;
+    }
+
     /** Filters site ads/credits out of raw lyrics text and verifies poetic multi-line structure. */
     private static function cleanLyrics(string $raw): ?string
     {
+        $raw = self::normalizePresentation($raw);
         $lines = [];
         foreach (preg_split('/\R/u', $raw) ?: [] as $line) {
             $line = trim(preg_replace('/[\s\x{00A0}\x{200E}\x{200F}\x{FEFF}]+/u', ' ', $line) ?? '');
-            $line = trim(str_replace(['♬', '♪', '♫', '♩', '🎵', '🎶', '•••', '---'], ' ', $line));
+            $line = trim(str_replace(['♬', '♪', '♫', '♩', '♭', '♯', '🎵', '🎶', '●', '•', '•••', '---', '─', '┤', '├', '═', '━', '★', '☆', '◆', '◇', '▪', '▫', '❤', '❤️'], ' ', $line));
+            $line = trim(preg_replace('/\s{2,}/u', ' ', $line) ?? '');
             if ($line === '') {
                 if ($lines && end($lines) !== '') $lines[] = '';
                 continue;
             }
             if (mb_strlen($line) > 130) continue;
-            if (preg_match('/(?:https?:\/\/|www\.|t\.me\/|@[a-z0-9_]{3,}|کانال\s+تلگرام|دانلود\s+آهنگ|پخش\s+آنلاین|لینک\s+مستقیم|تنظیم\s*[:：]|ترانه[\x{200C} ]?سرا\s*[:：]|آهنگساز\s*[:：]|میکس\s+و\s+مستر|منبع\s*[:：]|متن\s+(?:آهنگ|ترانه)|lyrics?\s*[:：]?$)/iu', $line)) {
+            if (preg_match('/(?:https?:\/\/|www\.|t\.me\/|@[a-z0-9_]{3,}|کانال\s+تلگرام|دانلود\s+آهنگ|پخش\s+آنلاین|لینک\s+مستقیم|تنظیم(?:\s+قطعه)?\s*[:：]|ملودی\s*[:：]|ترانه[\x{200C} ]?سرا\s*[:：]|آهنگساز\s*[:：]|نوازنده\s*[:：]|گیتار\s*[:：]|شعر\s*[:：]|کاور\s*[:：]|میکس\s*(?:و\s*مستر)?\s*[:：]|مسترینگ\s*[:：]|منبع\s*[:：]|متن\s+(?:آهنگ|ترانه)|نمایش\s+کامل\s+متن|کارت\s+شعر|متن\s+این\s+آهنگ\s+مشکلی|lyrics?\s*[:：]?$)/iu', $line)) {
                 continue;
             }
             $lines[] = $line;
@@ -926,12 +1079,20 @@ final class WebPage
     public function artists(): array
     {
         $found = [];
+        $push = function (string $raw) use (&$found) {
+            $text = self::line($raw);
+            $text = preg_replace('/^(?:دانلود\s+)?(?:تمام\s+|همه(?:[\x{200C} ]?ی)?\s+|کاملترین\s+|آرشیو\s+)?(?:فول[\x{200C} ]?آلبوم\s+|آهنگ[\x{200C} ]?های\s+(?:دیگر\s+|جدید\s+)?|اهنگ[\x{200C} ]?های\s+(?:دیگر\s+|جدید\s+)?|موزیک[\x{200C} ]?های\s+|نوحه[\x{200C} ]?های\s+|مداحی[\x{200C} ]?های\s+|ترانه[\x{200C} ]?های\s+)/iu', '', $text) ?? $text;
+            $text = preg_replace('/\s*[\d۰-۹]+\s*(?:آهنگ|اهنگ|ترانه|قطعه|موزیک)\s*$/u', '', $text) ?? $text;
+            $text = trim($text, " \t\n\r\0\x0B-–—:•|");
+            if ($text === '' || mb_strlen($text) < 2 || mb_strlen($text) > 60) return;
+            if (preg_match('/^(?:آهنگ\s*(?:جدید|شاد|غمگین|عاشقانه|کردی|ترکی|لری|محلی|خارجی|ترند.*)|ترند\s*اینستا.*|هنرمندان\s*مختلف|برخی\s*هنرمندان|هنرمند\s*ناشناس|دانلود\s*آهنگ)$/iu', $text)) return;
+            $found[] = $text;
+        };
         $music = $this->structuredMusic();
-        if ($music['artist'] !== null) $found[] = $music['artist'];
-        foreach ($this->dom()->query("//a[contains(@href,'/singer/') or contains(@href,'/singers/') or contains(@href,'/artist/') or contains(@href,'/artists/') or contains(@href,'/khanandeh/') or contains(@class,'artist') or contains(@class,'singer') or @itemprop='byArtist']") as $tag) {
+        if ($music['artist'] !== null) $push($music['artist']);
+        foreach ($this->dom()->query("//a[contains(@href,'/singer/') or contains(@href,'/singers/') or contains(@href,'/artist/') or contains(@href,'/artists/') or contains(@href,'/khanandeh/') or contains(@href,'/musician/') or contains(@href,'/vocalist/') or contains(@class,'artist') or contains(@class,'singer') or @itemprop='byArtist']") as $tag) {
             if ($this->inFrame($tag)) continue;
-            $text = self::line($tag->textContent);
-            if ($text !== '' && mb_strlen($text) <= 60) $found[] = $text;
+            $push($tag->textContent);
         }
         return array_values(array_unique($found));
     }
@@ -973,7 +1134,7 @@ final class WebPage
             $text = self::line($tag->textContent);
             $image = $this->dom()->query('.//img', $tag)->item(0);
             if ($text === '') $text = self::line($tag->getAttribute('title') ?: $tag->getAttribute('aria-label') ?: ($image instanceof DOMElement ? $image->getAttribute('alt') : ''));
-            $link = ['url' => $url, 'text' => mb_substr($text, 0, 200), 'frame' => $this->inFrame($tag), 'picture' => $image !== null,
+            $link = ['url' => $url, 'text' => mb_substr($text, 0, 200), 'frame' => $this->inFrame($tag), 'dlbox' => $this->inDownloadBox($tag), 'picture' => $image !== null,
                 'image' => $image instanceof DOMElement ? $this->source($image) : null, 'rel' => strtolower($tag->getAttribute('rel'))];
             if (!isset($found[$url])) {
                 $found[$url] = $link;
@@ -984,6 +1145,7 @@ final class WebPage
             $found[$url]['picture'] = $found[$url]['picture'] || $link['picture'];
             $found[$url]['image'] = $found[$url]['image'] ?? $link['image'];
             $found[$url]['frame'] = $found[$url]['frame'] && $link['frame'];
+            $found[$url]['dlbox'] = $found[$url]['dlbox'] || $link['dlbox'];
         }
         return $this->linked = array_values($found);
     }
@@ -1065,18 +1227,29 @@ final class WebPage
         return null;
     }
 
+    /** @var array<int, array{url: string, text: string, frame: bool}> */
+    private array $encodedActions = [];
+    private bool $encodedScanned = false;
+
     /**
-     * Non-<a> clickable download targets: <button data-url>, <a data-download>, <form action>, onclick redirects.
+     * Non-<a> clickable download targets: <button data-url>, <a data-download>, <form action>, onclick redirects,
+     * plus non-extension download URLs decoded from obfuscated #secure-json / Base64 download boxes.
      *
      * @return array<int, array{url: string, text: string, frame: bool}>
      */
     public function actions(): array
     {
+        if (!$this->encodedScanned) {
+            $this->encodedFiles(['apk', 'exe', 'msi'], '(?:apk|exe|msi)', static function () {});
+        }
         $found = [];
         $add = function (?string $url, string $text, bool $frame) use (&$found) {
             if ($url === null || $url === $this->url || isset($found[$url])) return;
             $found[$url] = ['url' => $url, 'text' => mb_substr($text, 0, 200), 'frame' => $frame];
         };
+        foreach ($this->encodedActions as $ea) {
+            $add($ea['url'], $ea['text'], $ea['frame']);
+        }
         foreach ($this->dom()->query('//*[@data-url or @data-href or @data-download or @data-link or @data-file or @data-download-url or @onclick]') as $tag) {
             if (!$tag instanceof DOMElement) continue;
             $frame = $this->inFrame($tag);
@@ -1124,12 +1297,12 @@ final class WebPage
         foreach (['data-src', 'data-lazy-src', 'data-original', 'data-lazy', 'data-echo', 'src'] as $name) {
             $value = trim($image->getAttribute($name));
             if ($value !== '' && strncmp($value, 'data:', 5) !== 0 && !preg_match('/(?:placeholder|spacer|blank|transparent|1x1)\.(?:gif|png|svg|jpg)/i', $value)) {
-                return WebReader::join($this->url, $value);
+                return $this->unwrapImageUrl(WebReader::join($this->url, $value));
             }
         }
         foreach (['data-lazy-srcset', 'data-srcset', 'srcset'] as $name) {
             $best = $this->bestSrcset($image->getAttribute($name));
-            if ($best !== null) return WebReader::join($this->url, $best);
+            if ($best !== null) return $this->unwrapImageUrl(WebReader::join($this->url, $best));
         }
         return null;
     }
@@ -1152,6 +1325,19 @@ final class WebPage
             if ($w >= $maxW) [$best, $maxW] = [$tokens[0], $w];
         }
         return $best;
+    }
+
+    private function inDownloadBox(DOMElement $tag): bool
+    {
+        for ($node = $tag, $i = 0; $i < 8 && $node instanceof DOMElement; $i++, $node = $node->parentNode) {
+            $name = strtolower($node->nodeName);
+            if (in_array($name, ['body', 'html', 'main', 'article'], true)) break;
+            $attrs = strtolower($node->getAttribute('class') . ' ' . $node->getAttribute('id'));
+            if ($attrs !== ' ' && preg_match('/(?:download[-_]?box|downloadbox|download[-_]?links|download[-_]?center|dl[-_]?box|dlbox|dl[-_]?links|secure-json)/i', $attrs)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private function inFrame(DOMElement $tag): bool
@@ -1242,7 +1428,7 @@ final class WebPage
 
     /**
      * AJAX download-box endpoints embedded in download containers (e.g. WordPress
-     * themes using data-post-id / data-post-version or data-download-api).
+     * themes using data-post-id / data-post-version, data-download-api, or Farsroid post IDs).
      *
      * @return string[]
      */
@@ -1261,15 +1447,32 @@ final class WebPage
                 if ($u !== null) $urls[$u] = true;
             }
         }
-        foreach ($this->dom()->query('//*[@data-post-id]') as $tag) {
+        foreach ($this->dom()->query('//*[@data-post-id or @data-postid]') as $tag) {
             if (!$tag instanceof DOMElement || $this->inFrame($tag)) continue;
             $ctx = strtolower($tag->getAttribute('class') . ' ' . $tag->getAttribute('id'));
-            if (!preg_match('/download|dl-?box|dl-?link/i', $ctx)) continue;
-            $postId = trim($tag->getAttribute('data-post-id'));
+            if (!preg_match('/download|dl-?box|dl-?link|dl-?center/i', $ctx)) continue;
+            $postId = trim($tag->getAttribute('data-post-id') ?: $tag->getAttribute('data-postid'));
             if (!ctype_digit($postId)) continue;
-            $ver = trim($tag->getAttribute('data-post-version'));
+            $ver = trim($tag->getAttribute('data-post-version') ?: $tag->getAttribute('data-version'));
             $u = "$root/api/download-box/?post_id=$postId" . ($ver !== '' ? '&post_version=' . rawurlencode($ver) : '');
             $urls[$u] = true;
+        }
+        // Farsroid WordPress fallback when post_id lives in shortlink / article#post-N / body.postid-N.
+        if (!$urls && stripos(WebReader::site($this->url), 'farsroid') !== false) {
+            $postId = null;
+            foreach ($this->dom()->query("//link[@rel='shortlink'][@href]") as $sl) {
+                if ($sl instanceof DOMElement && preg_match('/[?&]p=(\d+)/', $sl->getAttribute('href'), $m)) {
+                    $postId = $m[1];
+                    break;
+                }
+            }
+            if ($postId === null && preg_match('/\bpostid-(\d+)\b|<article[^>]+id=["\']post-(\d+)["\']/i', $this->body, $m)) {
+                $postId = $m[1] !== '' ? $m[1] : ($m[2] ?? null);
+            }
+            if ($postId !== null && ctype_digit($postId)) {
+                $ver = $this->appVersion();
+                $urls["$root/api/download-box/?post_id=$postId" . ($ver !== null ? '&post_version=' . rawurlencode($ver) : '')] = true;
+            }
         }
         return array_slice(array_keys($urls), 0, 4);
     }
@@ -1285,7 +1488,19 @@ final class WebPage
         $ending = '(?:' . implode('|', $endings) . ')';
         $found = [];
         $add = function (?string $url, string $text, bool $frame) use (&$found, $ending) {
-            if ($url === null || !preg_match("/\.$ending\$/i", rawurldecode((string)parse_url($url, PHP_URL_PATH)))) return;
+            if ($url === null) return;
+            $path = rawurldecode((string)parse_url($url, PHP_URL_PATH));
+            $matches = (bool)preg_match("/\.$ending\$/i", $path);
+            if (!$matches) {
+                parse_str((string)parse_url($url, PHP_URL_QUERY), $q);
+                foreach (['file', 'filename', 'name', 'download', 'f'] as $qk) {
+                    if (is_string($q[$qk] ?? null) && preg_match("/\.$ending\$/i", rawurldecode($q[$qk]))) {
+                        $matches = true;
+                        break;
+                    }
+                }
+            }
+            if (!$matches) return;
             $frame = $frame && ($found[$url]['frame'] ?? true);
             if (!isset($found[$url]) || ($found[$url]['text'] === '' && $text !== '')) $found[$url] = ['url' => $url, 'text' => mb_substr($text, 0, 200)];
             $found[$url]['frame'] = $frame;
@@ -1308,39 +1523,54 @@ final class WebPage
         }
         foreach ($this->structuredMusic()['files'] as $u) $add($u, '', false);
         foreach ($this->structuredApp()['files'] as $u) $add($u, '', false);
+        $hyd = $this->hydrationData();
+        if (array_intersect($endings, ['mp3', 'm4a'])) {
+            foreach ($hyd['audio'] as $u) $add($u, '', false);
+        }
+        if (array_intersect($endings, ['apk', 'exe', 'msi'])) {
+            foreach ($hyd['installers'] as $u) $add($u, '', false);
+        }
         if (($refresh = $this->metaRefresh()) !== null) $add($refresh, '', false);
 
         // Obfuscated download boxes (e.g. Farsroid #secure-json [data-j], data-b64, atob(...)).
         $this->encodedFiles($endings, $ending, $add);
 
         // Players and download widgets are often configured in scripts; keep query tokens and allow spaces inside quotes.
-        if (preg_match_all('~(["\'])((?:https?:(?:\\\\?/){2}|//|/)[^"\'<>\r\n]+?\.' . $ending . '(?:\?[^"\'<>\r\n]*)?)\1~iu', $this->body, $quoted)) {
+        if (preg_match_all('~(["\'])((?:https?:(?:\\\\{1,2}/|/){2}|//|/)[^"\'<>\r\n]+?\.' . $ending . '(?:\?[^"\'<>\r\n]*)?)\1~iu', $this->body, $quoted)) {
             foreach ($quoted[2] as $raw) {
-                $url = WebReader::join($this->url, str_replace('\\/', '/', $raw));
+                $url = WebReader::join($this->url, str_replace(['\\\\/', '\\/'], '/', $raw));
                 if ($url !== null && !isset($found[$url])) $add($url, '', false);
             }
         }
-        if (preg_match_all('~https?:(?:\\\\?/){2}[^\s"\'<>]+?\.' . $ending . '(?:\?[^\s"\'<>]*)?~iu', $this->body, $all)) {
+        if (preg_match_all('~https?:(?:\\\\{1,2}/|/){2}[^\s"\'<>]+?\.' . $ending . '(?:\?[^\s"\'<>]*)?~iu', $this->body, $all)) {
             foreach ($all[0] as $raw) {
-                $url = WebReader::join($this->url, str_replace('\\/', '/', $raw));
+                $url = WebReader::join($this->url, str_replace(['\\\\/', '\\/'], '/', $raw));
                 if ($url !== null && !isset($found[$url])) $add($url, '', false);
             }
         }
         return array_values($found);
     }
 
-    /** Decodes chunked or single Base64 JSON/HTML/URL payloads hidden in DOM attributes or inline atob(). */
+    /** Whether the page offers Android split-APK containers (.xapk, .apks, .apkm) in links, scripts, or #secure-json. */
+    public function bundleFiles(): array
+    {
+        return $this->files(['xapk', 'apks', 'apkm']);
+    }
+
+    /** Decodes chunked or single Base64 JSON/HTML/URL payloads hidden in DOM attributes, #secure-json, or inline atob(). */
     private function encodedFiles(array $endings, string $ending, callable $add): void
     {
+        $this->encodedScanned = true;
         $seen = [];
         $decode = function (string $b64, bool $frame, string $fallbackText = '') use ($endings, $ending, $add, &$seen) {
-            $b64 = preg_replace('/\s+/', '', $b64) ?? '';
+            $b64 = rawurldecode(preg_replace('/\s+/', '', $b64) ?? '');
             $len = strlen($b64);
-            if ($len < 16 || $len > 250000 || isset($seen[$b64]) || !preg_match('/^[A-Za-z0-9+\/_=-]+$/', $b64)) return;
+            if ($len < 16 || $len > 524288 || isset($seen[$b64]) || !preg_match('/^[A-Za-z0-9+\/_=-]+$/', $b64)) return;
             $seen[$b64] = true;
             $norm = strtr($b64, '-_', '+/');
-            if (($rem = $len % 4) > 0) $norm .= str_repeat('=', 4 - $rem);
+            if (($rem = strlen($norm) % 4) > 0) $norm .= str_repeat('=', 4 - $rem);
             $raw = base64_decode($norm, true);
+            if ($raw === false || $raw === '') $raw = base64_decode($norm, false);
             if ($raw === false || $raw === '' || !mb_check_encoding($raw, 'UTF-8')) return;
             $this->extractPayload($raw, $endings, $ending, $frame, $fallbackText, $add);
         };
@@ -1349,12 +1579,23 @@ final class WebPage
         foreach ($this->dom()->query("//*[@id='secure-json'] | //*[count(./*[@data-j]) >= 1] | //*[count(./*[@data-chunk]) >= 2] | //*[count(./*[@data-b64-part]) >= 2]") as $box) {
             if (!$box instanceof DOMElement) continue;
             $inFrame = $this->inFrame($box);
-            foreach (['data-j', 'data-chunk', 'data-b64-part'] as $attr) {
+            $foundChunks = false;
+            foreach (['data-j', 'data-chunk', 'data-b64-part', 'data-k', 'data-d'] as $attr) {
                 $parts = [];
                 foreach ($this->dom()->query(".//*[@$attr]", $box) as $chunk) {
                     if ($chunk instanceof DOMElement) $parts[] = $chunk->getAttribute($attr);
                 }
-                if ($parts) $decode(implode('', $parts), $inFrame);
+                if ($parts) {
+                    $foundChunks = true;
+                    $decode(implode('', $parts), $inFrame);
+                }
+            }
+            if (!$foundChunks && strtolower($box->getAttribute('id')) === 'secure-json') {
+                $direct = trim($box->textContent);
+                if ($direct !== '') {
+                    if ($direct[0] === '{' || $direct[0] === '[') $this->extractPayload($direct, $endings, $ending, $inFrame, '', $add);
+                    else $decode($direct, $inFrame);
+                }
             }
         }
 
@@ -1385,7 +1626,7 @@ final class WebPage
         }
     }
 
-    /** Extracts matching file URLs (with titles when JSON/HTML carries them) from a decoded payload string. */
+    /** Extracts matching file URLs (and non-extension download action URLs) from a decoded payload string. */
     private function extractPayload(string $raw, array $endings, string $ending, bool $frame, string $fallbackText, callable $add): void
     {
         $trimmed = trim($raw);
@@ -1408,12 +1649,26 @@ final class WebPage
                     }
                     if ($url !== null) {
                         $label = '';
-                        foreach (['title', 'label', 'name', 'text', 'description', 'version'] as $k) {
+                        foreach (['title', 'label', 'name', 'text'] as $k) {
                             if (is_string($node[$k] ?? null) && trim($node[$k]) !== '') {
                                 $label = trim($label . ' ' . self::line($node[$k]));
                             }
                         }
-                        $add(WebReader::join($this->url, $url), $label !== '' ? $label : $fallbackText, $frame);
+                        if ($label === '' && is_string($node['version'] ?? null) && trim($node['version']) !== '') {
+                            $label = self::line($node['version']);
+                        }
+                        $joined = WebReader::join($this->url, $url);
+                        $finalLabel = $label !== '' ? $label : $fallbackText;
+                        if ($joined !== null) {
+                            $add($joined, $finalLabel, $frame);
+                            // Also keep non-extension redirect/token download URLs (e.g. /dl/78551e) for behind() probing.
+                            if (!preg_match('/\.(?:xapk|apks|apkm|obb|zip|rar|7z|png|jpe?g|webp|gif|svg|css|js)(?:$|\?)/i', rawurldecode((string)parse_url($joined, PHP_URL_PATH)))
+                                && !preg_match("/\.$ending(?:\?|$)/i", rawurldecode((string)parse_url($joined, PHP_URL_PATH)))
+                                && count($this->encodedActions) < 20
+                            ) {
+                                $this->encodedActions[] = ['url' => $joined, 'text' => $finalLabel ?: 'download', 'frame' => $frame];
+                            }
+                        }
                     }
                     foreach ($node as $child) {
                         if (is_array($child) || is_string($child)) $walk($child);
@@ -1437,7 +1692,7 @@ final class WebPage
         }
     }
 
-    /** The words at a file's link, or right beside it when the link has none. */
+    /** The words at a file's link, or right beside it when the link has none (or only a generic quality button on a playlist page). */
     private function around(DOMElement $tag): string
     {
         $text = self::line($tag->textContent) ?: self::line($tag->getAttribute('title') ?: $tag->getAttribute('aria-label'));
@@ -1445,7 +1700,68 @@ final class WebPage
             $text = self::line($node->textContent);
             if (mb_strlen($text) > 160) return '';
         }
+        if ($text !== '' && preg_match('/^(?:دانلود|دریافت(?:\s+فایل)?|پخش(?:\s+آنلاین)?|لینک\s+مستقیم|کیفیت(?:\s+(?:عالی|خوب|بالا|پایین|متوسط))?|حجم\s+پایین|download|play|listen|mp3|m4a|320|128|64|kbps|با|و|فایل|\d+|[\(\)\[\]\-\s])+$/iu', SongNames::digits($text))) {
+            $label = $this->nearbyTrackLabel($tag);
+            if ($label !== '') return mb_substr("$label — $text", 0, 200);
+        }
         return $text;
+    }
+
+    /** Finds a compact track title right before or around a generic quality button ("کیفیت 320", "دانلود 128", "download") in playlist/golchin pages. */
+    private function nearbyTrackLabel(DOMElement $tag): string
+    {
+        $isGeneric = fn (string $s): bool => $s === '' || mb_strlen($s) > 110
+            || (bool)preg_match('/^(?:دانلود|دریافت(?:\s+فایل)?|پخش(?:\s+آنلاین)?|لینک\s*های?\s*دانلود|کیفیت(?:\s+(?:عالی|خوب|بالا|پایین|متوسط))?|حجم\s+پایین|download|play|listen|mp3|m4a|320|128|64|kbps|با|و|فایل|\d+|[\(\)\[\]\-\s])+$/iu', SongNames::digits($s));
+
+        // 1. Check immediate compact row/item wrapper (<li>, <tr>, <div>) if it contains only 1 song's links.
+        for ($p = $tag->parentNode, $i = 0; $i < 3 && $p instanceof DOMElement; $i++, $p = $p->parentNode) {
+            $pName = strtolower($p->nodeName);
+            if (in_array($pName, ['article', 'main', 'body', 'section', 'ul', 'ol', 'table'], true)) break;
+            if (in_array($pName, ['li', 'tr', 'div', 'p'], true)) {
+                $raw = self::line($p->textContent);
+                $stripped = trim(preg_replace('/\b(?:دانلود(?:\s+آهنگ)?(?:\s+با)?|دریافت(?:\s+فایل)?|پخش(?:\s+آنلاین)?|کیفیت(?:\s+(?:عالی|خوب|بالا|پایین|متوسط))?|حجم\s+پایین|download|mp3|320|128|64|kbps)\b/iu', ' ', SongNames::digits($raw)) ?? '');
+                $stripped = trim(preg_replace('/[\s()\[\]|:•—–\-]+/u', ' ', $stripped) ?? '');
+                if (!$isGeneric($stripped) && mb_strlen($stripped) >= 4 && mb_strlen($raw) <= 140) {
+                    // Prefer an explicit heading/title child if present inside the row.
+                    foreach ($this->dom()->query('.//h2|.//h3|.//h4|.//h5|.//strong|.//p|.//*[contains(@class,"title") or contains(@class,"name")]', $p) as $head) {
+                        if ($head instanceof DOMElement && !$head->isSameNode($tag)) {
+                            $ht = self::line($head->textContent);
+                            if (!$isGeneric($ht) && mb_strlen($ht) >= 3) return $ht;
+                        }
+                    }
+                    // Otherwise use the stripped row text if the row isn't a multi-button page-wide download box.
+                    if ($this->dom()->query('.//a[@href]', $p)->length <= 4) {
+                        $clean = trim(preg_replace('/(?:کیفیت\s*(?:عالی|خوب|بالا|پایین|متوسط)?\s*\(?\s*(?:320|128|64)\s*\)?|دانلود\s*(?:320|128|64)|پخش\s*آنلاین|دریافت\s*فایل|download)/iu', '', SongNames::digits($raw)) ?? '');
+                        $clean = trim($clean, " \t\n\r\0\x0B|-–—:•()");
+                        if (!$isGeneric($clean) && mb_strlen($clean) >= 4) return $clean;
+                    }
+                }
+            }
+            // 2. Check preceding sibling elements (e.g. nicmusic.net: <p>سیاوش قمیشی - غم پاییز</p> followed by <a href="...">کیفیت 128</a> <a href="...">کیفیت 320</a>).
+            for ($prev = $p->previousSibling, $steps = 0; $prev !== null && $steps < 5; $prev = $prev->previousSibling) {
+                if (!$prev instanceof DOMElement) continue;
+                $steps++;
+                $name = strtolower($prev->nodeName);
+                if (in_array($name, ['h2', 'h3', 'h4', 'h5', 'p', 'strong', 'span', 'div'], true)) {
+                    $pt = self::line($prev->textContent);
+                    if (!$isGeneric($pt) && mb_strlen($pt) >= 4 && $this->dom()->query('.//a[@href]', $prev)->length <= 1) {
+                        return $pt;
+                    }
+                }
+            }
+        }
+        // 3. Direct previous sibling of the <a> tag itself.
+        for ($prev = $tag->previousSibling, $steps = 0; $prev !== null && $steps < 5; $prev = $prev->previousSibling) {
+            if (!$prev instanceof DOMElement) continue;
+            $steps++;
+            $name = strtolower($prev->nodeName);
+            if ($name === 'a') continue;
+            if (in_array($name, ['h2', 'h3', 'h4', 'h5', 'p', 'strong', 'span', 'div'], true)) {
+                $pt = self::line($prev->textContent);
+                if (!$isGeneric($pt) && mb_strlen($pt) >= 4) return $pt;
+            }
+        }
+        return '';
     }
 
     // ── Feeds ──────────────────────────────────────────────────────────────
@@ -1506,7 +1822,7 @@ final class WebPage
 
     public static function line(?string $text): string
     {
-        $text = html_entity_decode((string)$text, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $text = self::normalizePresentation(html_entity_decode((string)$text, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
         return trim(preg_replace('/[\s\x{00A0}\x{200E}\x{200F}\x{FEFF}]+/u', ' ', $text) ?? '');
     }
 }

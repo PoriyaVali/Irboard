@@ -17,7 +17,7 @@ final class SongNames
     private const PRAISE = '(?:های|ی|جدید(?:ترین)?|تازه|زیبا(?:ی)?|شنیدنی|شاد|غمگین|عاشقانه|احساسی|قدیمی|خاطره[\x{200C} ]?انگیز|معروف|محبوب|پرطرفدار|فوق[\x{200C} ]?العاده|بسیار|دلنشین|سوزناک|ریتمیک|کامل|اصلی|ایرانی|فارسی|خارجی|ترکی|عربی|رایگان|نوستالژی|پرانرژی|new|latest|free|full)';
 
     /** From here on a page's title is about the page: quality, lyrics, the site. */
-    private const TAIL = '/(?<=\S)\s*(?:[(\[|»•+]|[-–—]\s*(?=(?:کیفیت|320|128|mp3|official|lyric|visualizer|audio)))?\s*(?:همراه (?:با )?متن|با متن|به[\x{200C} ]?همراه|\+?\s*متن (?:آهنگ|ترانه|کامل)|و متن|با (?:دو )?کیفیت|کیفیت (?:اصلی|عالی|بالا|320|128)|با لینک|لینک مستقیم|با پخش|و پخش|پخش آنلاین|دانلود رایگان|320 ?kbps|128 ?kbps|(?<!\d)320(?!\d)|(?<!\d)128(?!\d)|mp3(?:\s+download)?|download\s+mp3|free\s+mp3|m4a|with (?:text|lyrics)|lyrics?\b|free download|direct link|high quality|official\s+(?:audio|music\s+video|video|lyric\s+video)|lyric\s+video|visualizer|audio\s+only|explicit).*$/iu';
+    private const TAIL = '/(?<=\S)\s*(?:[(\[|»•+]|[-–—]\s*(?=(?:کیفیت|320|128|mp3|official|lyric|visualizer|audio|موزیکدل|موزیکفا|موزیک فا|بیاتوموزیک|نیک موزیک|موزیکو|آپ موزیک)))?\s*(?:همراه (?:با )?متن|با متن|به[\x{200C} ]?همراه|\+?\s*متن (?:آهنگ|ترانه|کامل)|و متن|با (?:دو )?کیفیت|کیفیت (?:اصلی|عالی|بالا|320|128)|با لینک|لینک مستقیم|با پخش|و پخش|پخش آنلاین|دانلود رایگان|ترند\s+(?:معروف\s+)?اینستا(?:گرام)?|با\s+ریمیکس|اصلی\s*\+\s*ریمیکس|تمام\s+(?:اجراها|ورژن[\x{200C} ]?ها)|\+\s*(?:ترجمه\s*فارسی|موزیک[\x{200C} ]?ویدیو|ریمیکس(?:\s+هوش\s+مصنوعی)?)|320 ?kbps|128 ?kbps|(?<!\d)320(?!\d)|(?<!\d)128(?!\d)|mp3(?:\s+download)?|download\s+mp3|free\s+mp3|m4a|with (?:text|lyrics)|lyrics?\b|free download|direct link|high quality|official\s+(?:audio|music\s+video|video|lyric\s+video)|lyric\s+video|visualizer|audio\s+only|explicit|موزیکدل|موزیکفا|موزیک فا|بیاتوموزیک|نیک موزیک).*$/iu';
 
     /** Other spellings of the same thing in names. */
     private const SAME = ['ي' => 'ی', 'ك' => 'ک', 'ى' => 'ی', 'ة' => 'ه', 'ۀ' => 'ه', 'أ' => 'ا', 'إ' => 'ا', 'آ' => 'ا', 'ٱ' => 'ا', 'ؤ' => 'و', 'ئ' => 'ی', 'ء' => ''];
@@ -42,6 +42,11 @@ final class SongNames
         'فیلترشکن' => 'vpn', 'وی پی ان' => 'vpn', 'مکس پلیر' => 'mx player', 'اینشات' => 'inshot',
         'کپ کات' => 'capcut', 'پیکس آرت' => 'picsart', 'شریت' => 'shareit', 'زاپیا' => 'zapya',
         'ادگارد' => 'adguard', 'وی تو ری' => 'v2ray', 'اپرا' => 'opera', 'بریو' => 'brave', 'اج' => 'edge',
+        'چت جی پی تی' => 'chatgpt', 'جی پی تی' => 'chatgpt', 'کلود' => 'claude', 'کلاود' => 'claude',
+        'جمینی' => 'gemini', 'جمینای' => 'gemini', 'گروک' => 'grok', 'دیپ سیک' => 'deepseek',
+        'کوپایلت' => 'copilot', 'کوپایلوت' => 'copilot', 'پرپلکسیتی' => 'perplexity',
+        'هیدیفای' => 'hiddify', 'نکوباکس' => 'nekobox', 'نکو باکس' => 'nekobox', 'کلش' => 'clash',
+        'تراست ولت' => 'trust wallet', 'بایننس' => 'binance', 'تروکالر' => 'truecaller', 'پروتون' => 'proton',
         'محسن چاوشی' => 'mohsen chavoshi', 'چاوشی' => 'chavoshi', 'شادمهر' => 'shadmehr',
         'شادمهر عقیلی' => 'shadmehr aghili', 'محسن یگانه' => 'mohsen yeganeh', 'یگانه' => 'yeganeh',
         'همایون شجریان' => 'homayoun shajarian', 'شجریان' => 'shajarian', 'معین' => 'moein',
@@ -91,15 +96,37 @@ final class SongNames
         $text = preg_replace('/^(?:listen to|stream)\s+/iu', '', $text) ?? $text;
         $remix = false;
         $text = preg_replace('/^(?:ریمیکس|remix)\s+(?:' . self::SONG . '\s+)?/iu', '', $text, 1, $remix) ?? $text;
+        $edition = null;
+        if (preg_match('/^ورژن\s+اجرای\s+زنده\s+(?:' . self::SONG . '\s+)?(.+)$/iu', $text, $lm)) {
+            $edition = 'اجرای زنده';
+            $text = $lm[1];
+        }
         $text = preg_replace('/^' . self::SONG . '(?:\s+(?:' . self::PRAISE . '|و)(?=\s))*\s+/iu', '', $text) ?? $text;
         $text = preg_replace('/^(?:' . self::PRAISE . '\s+)+' . self::SONG . '\s+/iu', '', $text) ?? $text;
         // "(the song) of Sara called Delbar"
         $text = preg_replace('/^(?:از|by)\s+(?=.+\s(?:به[\x{200C} ]?نام|بنام|به[\x{200C} ]?اسم|با نام|called|named|titled)\s)/iu', '', $text) ?? $text;
+        // Detach trailing edition tags ("(هوش مصنوعی)", "(ورژن الکترونیک)") or long lyric hooks ("(سردی دستامو نبین...)") so artist matching at the end succeeds.
+        if (preg_match('/^(.+?)\s*\(([^()]{2,80})\)?\s*$/u', $text, $pm)) {
+            $insideParen = trim($pm[2]);
+            if (preg_match('/^(?:هوش\s+مصنوعی|اجرای\s+زنده|آکوستیک(?:\s+ورژن)?|اکوستیک(?:\s+ورژن)?|آنپلاگد|بی[\x{200C} ]?کلام|ورژن\s+\S+(?:\s+\S+)?|اسلو\s+ورژن|گیتار\s+ورژن|پیانو\s+ورژن|ریمیکس|remix|live|acoustic|unplugged|slowed|ai)$/iu', $insideParen)) {
+                $edition = $edition ?? $insideParen;
+                $text = trim($pm[1]);
+            } elseif (mb_strlen($insideParen) >= 16 || substr_count($insideParen, ' ') >= 3) {
+                $text = trim($pm[1]);
+            }
+        }
         $offered = $text !== $before;
         $text = AudioTags::bare($text, ':،,."\'');
         if ($text === '') return ['title' => null, 'artist' => null, 'sure' => false];
         $found = self::apart($text, $singers, $offered);
-        if ($remix && $found['title'] !== null) $found['title'] .= ' (ریمیکس)';
+        if ($found['title'] !== null) {
+            if ($remix && stripos($found['title'], 'ریمیکس') === false && stripos($found['title'], 'remix') === false) {
+                $found['title'] .= ' (ریمیکس)';
+            }
+            if ($edition !== null && mb_stripos($found['title'], $edition) === false) {
+                $found['title'] .= " ($edition)";
+            }
+        }
         return $found;
     }
 

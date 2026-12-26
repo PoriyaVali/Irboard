@@ -882,12 +882,15 @@ final class AgentBrain
         if ($nonItem) $score -= 60.0;
 
         if ($kind === Agent::MUSIC) {
-            if (preg_match('/(?:موزیک[\x{200C} ]?ویدیو|ویدیو[\x{200C} ]?کلیپ|نماهنگ|تیزر|music[-_ ]?video|video[-_ ]?clip|\.mp4\b)/iu', $hay)) {
+            if (preg_match('/(?:موزیک[\x{200C} ]?ویدیو|ویدیو[\x{200C} ]?کلیپ|نماهنگ|تیزر|کارائوکه|پخش\s*دمو|پخش\s*ب[هه‌]?زودی|ب[هه‌][\x{200C}\s]*زودی\s+منتشر|در\s+انتظار\s+پخش|فال\s+آهنگ|درخواست\s+آهنگ|اپلیکیشن\s+|کپی\s*رایت|music[-_ ]?video|video[-_ ]?clip|karaoke|\.mp4\b)|\/(?:user-playlist|app)(?:\/|$)/iu', $hay . ' ' . $path)) {
                 $score -= 55.0;
                 $nonItem = true;
             }
-            if (!$nonItem && preg_match('/(?:دانلود\s+آهنگ|آهنگ|موزیک|ترانه|به[\x{200C} ]?نام|بنام|\s[-–—]\s|\/(?:music|song|songs|track|tracks|mp3|album)\b)/iu', $hay)) {
+            if (!$nonItem && preg_match('/(?:دانلود\s+آهنگ|آهنگ|موزیک|ترانه|به[\x{200C} ]?نام|بنام|\s[-–—]\s|\/(?:music|song|songs|track|tracks|single-tracks|download-song|mp3|album)\b)/iu', $hay)) {
                 $score += 20.0;
+            }
+            if (!$nonItem && preg_match('#/(?:single-tracks|download-song)/\d+/?$|/\d{5,}/[a-z0-9-]+/?$#i', $path)) {
+                $score += 14.0;
             }
         } else {
             if (preg_match('/(?:نسخه\s+مود|مود\s+شده|کرک\s+شده|آموزش\s+نصب|\/(?:mod-only|crack|keygen)\b)/iu', $hay) && !preg_match('/بدون\s*مود/iu', $hay)) {

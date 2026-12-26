@@ -47,7 +47,7 @@ final class MusicAgent
 
         $first = empty($state['mode']);
         $maxAge = (int)($options['max_age_days'] ?? 0);
-        $found = SongFinder::look($source->address, $state, (int)$options['quality'], $maxAge);
+        $found = SongFinder::look($source->address, $state, (int)$options['quality'], $maxAge, !empty($options['skip_remix']));
         $state = $found['state'] + $state;
         // The oldest first: among songs added together the newest should end up on top.
         $new += Agent::note($source, array_reverse(array_map([self::class, 'asItem'], $found['songs'])));
@@ -80,13 +80,14 @@ final class MusicAgent
 
     private static function asItem(array $song): array
     {
+        $extra = is_array($song['extra'] ?? null) ? $song['extra'] : [];
         return ['url' => $song['url'], 'name' => $song['name'], 'data' => array_filter([
-            'files' => $song['sound'] ? [$song['sound']] : null,
+            'files' => !empty($extra['files']) ? $extra['files'] : ($song['sound'] ? [$song['sound']] : null),
             'title' => $song['name'],
             'words' => $song['words'],
             'picture' => $song['picture'],
             'from' => $song['from'] ?? null,
-        ] + (is_array($song['extra'] ?? null) ? $song['extra'] : []))];
+        ] + $extra)];
     }
 
     private static function noteWanted(object $source): int
@@ -130,6 +131,8 @@ final class MusicAgent
         $options = Agent::options(Agent::MUSIC, Agent::unpack($source->options));
         $data = Agent::unpack($item->data);
         $wanted = $data['wanted'] ?? null;
+        $openedPage = null;
+        $openedSongs = null;
         if ($item->url === null) {
             // Perhaps it came another way: from a site's own list, or from an admin.
             $song = empty($data['anyway']) ? self::called((string)$wanted, self::library()) : null;
@@ -137,7 +140,32 @@ final class MusicAgent
                 self::same($item, $song, 'این آهنگ در موزیک هست');
                 return;
             }
-            $page = Agent::search(Agent::MUSIC, (string)$wanted)[0] ?? null;
+            $candidates = Agent::search(Agent::MUSIC, (string)$wanted);
+            $pickedPage = null;
+            foreach (array_slice($candidates, 0, 4) as $cand) {
+                try {
+                    $p = WebReader::page($cand['url'], true, 30, $source->address);
+                    if (!WebPage::isText($p->type)) {
+                        if (SongFinder::isSound($p->type, $p->name)) {
+                            $pickedPage = $cand;
+                            $openedPage = $p;
+                            break;
+                        }
+                        continue;
+                    }
+                    $foundSongs = SongFinder::onPage($p, $options['quality'], true, true);
+                    if ($foundSongs) {
+                        $pickedPage = $cand;
+                        $openedPage = $p;
+                        $openedSongs = $foundSongs;
+                        break;
+                    }
+                } catch (WebTrouble $e) {
+                    if ($e->passing) throw $e;
+                    continue;
+                }
+            }
+            $page = $pickedPage ?? ($candidates[0] ?? null);
             if (!$page) {
                 $given = $item->tries >= self::PATIENCE;
                 Agent::change($item, ['state' => $given ? Agent::FAILED : Agent::MISSING, 'next_at' => time() + 86400,
@@ -170,27 +198,34 @@ final class MusicAgent
             } else {
                 // An address an admin typed is opened for the admin, as a browser would.
                 $robots = $source->address !== null || $item->name === $wanted;
-                $page = WebReader::page($item->url, $robots, 30, $data['from'] ?? $source->address);
+                $page = $openedPage ?? WebReader::page($item->url, $robots, 30, $data['from'] ?? $source->address);
                 if (!WebPage::isText($page->type)) {
                     if (!SongFinder::isSound($page->type, $page->name)) throw new WebTrouble('این نشانی آهنگ نیست');
                     $files = [$page->url];
                 } else {
-                    $songs = SongFinder::onPage($page, $options['quality'], true, $robots);
-                    if (!$songs) throw new WebTrouble('در این صفحه فایل آهنگ پیدا نشد');
+                    $songs = $openedSongs ?? SongFinder::onPage($page, $options['quality'], true, $robots);
+                    if (!$songs) throw new WebTrouble($page->musicRestriction() ?? 'در این صفحه فایل آهنگ پیدا نشد');
                     if (count($songs) > 1) {
-                        if ($wanted === null || $source->address === null && $item->name !== $wanted) {
+                        $wantsRemix = $wanted !== null && (bool)preg_match('/ریمیکس|(?<![a-z])remix(?![a-z])/iu', $wanted);
+                        $originals = array_values(array_filter($songs, fn ($s) => empty($s['remix'])));
+                        // Single song page with 1 original + bonus remix (e.g. musics-fa, musicdel): skip bonus remix when skip_remix is on or wanted didn't ask for remix.
+                        if (count($originals) === 1 && count($songs) === 2 && (!$wantsRemix && ($wanted !== null || !empty($options['skip_remix'])))) {
+                            $songs = $originals;
+                        } elseif ($wanted === null || $source->address === null && $item->name !== $wanted) {
                             self::split($item, $source, $page, $songs);
                             return;
+                        } else {
+                            // The one that was asked for, among several (prefer non-remix unless wanted asks for remix).
+                            usort($songs, fn ($a, $b) => (SongNames::answers($wanted, $b['name']) <=> SongNames::answers($wanted, $a['name']))
+                                ?: ($wantsRemix ? 0 : ((!empty($a['remix']) ? 1 : 0) <=> (!empty($b['remix']) ? 1 : 0))));
+                            if (SongNames::answers($wanted, $songs[0]['name']) < 0.5) throw new WebTrouble('این صفحه چند آهنگ دارد و آهنگ خواسته‌شده میان آن‌ها مشخص نیست');
                         }
-                        // The one that was asked for, among several.
-                        usort($songs, fn ($a, $b) => SongNames::answers($wanted, $b['name']) <=> SongNames::answers($wanted, $a['name']));
-                        if (SongNames::answers($wanted, $songs[0]['name']) < 0.5) throw new WebTrouble('این صفحه چند آهنگ دارد و آهنگ خواسته‌شده میان آن‌ها مشخص نیست');
                     }
                     $music = $page->structuredMusic();
                     $credits = $page->musicCredits();
                     $files = $songs[0]['files'];
                     $data['title'] = $page->title() ?? $music['title'] ?? $data['title'] ?? null;
-                    $data['words'] = array_values(array_unique(array_merge($data['words'] ?? [], $page->words(), array_filter([$credits['genre']]))));
+                    $data['words'] = array_values(array_unique(array_merge($data['words'] ?? [], $page->words(), array_filter([$credits['genre'], $credits['mood'] ?? null]))));
                     $data['artists'] = array_values(array_unique(array_merge($data['artists'] ?? [], $page->artists(), array_filter([$credits['artist']]))));
                     if ($music['title'] !== null) $data['ld_title'] = $music['title'];
                     if ($music['artist'] !== null) $data['ld_artist'] = $music['artist'];
@@ -660,7 +695,7 @@ final class MusicAgent
     public static function test(string $address, array $input): array
     {
         $options = Agent::options(Agent::MUSIC, $input);
-        $found = SongFinder::look(WebReader::encoded($address), [], (int)$options['quality']);
+        $found = SongFinder::look(WebReader::encoded($address), [], (int)$options['quality'], (int)($options['max_age_days'] ?? 0), !empty($options['skip_remix']));
         $songs = $found['songs'];
         if ($options['include'] !== '' || $options['exclude'] !== '' || $options['skip_remix'] || $options['lang'] !== 'any') {
             $songs = array_values(array_filter($songs, function ($s) use ($options) {

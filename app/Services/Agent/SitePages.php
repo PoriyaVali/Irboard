@@ -227,6 +227,7 @@ final class SitePages
             return $extractHtml($page);
         };
         $ways['wp_html'] = fn () => $extractHtml(WebReader::page("$root/?s=$query", true, 30, "$root/"));
+        $ways['query'] = fn () => $extractHtml(WebReader::page("$root/search?q=$query", true, 30, "$root/"));
         $ways['path'] = fn () => $extractHtml(WebReader::page("$root/search/$query", true, 30, "$root/"));
         return $ways;
     }
@@ -241,12 +242,17 @@ final class SitePages
             $title = WebPage::line($title);
             $words = $title . ' ' . strtr(rawurldecode((string)parse_url($url, PHP_URL_PATH)), '-_/.', '    ');
             $score = $useAi ? AgentBrain::fuzzyScore($wanted, $words, $kind) : SongNames::answers($wanted, $words);
-            // Of two that have every word the plainer one is meant: "Telegram", not "Telegram X".
-            if ($score >= 0.6 && !isset($good[$url])) {
-                $good[$url] = ['url' => $url, 'name' => $title, 'score' => $score, 'more' => count(SongNames::words($title))];
+            if ($score < 0.6) continue;
+            $linkQuality = ($useAi && $kind !== '')
+                ? AgentBrain::scoreLink(['url' => $url, 'text' => $title, 'picture' => false, 'frame' => false], $kind)
+                : 0.0;
+            // Demote tutorials, news, and how-to posts below real download pages when searching.
+            $adjScore = $linkQuality <= -18.0 ? max(0.0, $score - 0.35) : $score;
+            if ($adjScore >= 0.55 && !isset($good[$url])) {
+                $good[$url] = ['url' => $url, 'name' => $title, 'score' => $adjScore, 'quality' => $linkQuality, 'more' => count(SongNames::words($title))];
             }
         }
-        usort($good, fn ($a, $b) => [$b['score'], $a['more']] <=> [$a['score'], $b['more']]);
-        return $good;
+        usort($good, fn ($a, $b) => [$b['score'], $b['quality'] >= 0 ? 1 : 0, $a['more']] <=> [$a['score'], $a['quality'] >= 0 ? 1 : 0, $b['more']]);
+        return array_map(fn ($r) => ['url' => $r['url'], 'name' => $r['name'], 'score' => $r['score'], 'more' => $r['more']], $good);
     }
 }

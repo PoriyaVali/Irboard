@@ -688,5 +688,131 @@ class MusicAgentTest extends TestCase
         $this->assertNotNull($wpTrack, 'wp-playlist-script track discovered and imported');
         $this->assertSame($wpMp3, MusicFiles::streamUrl($wpTrack->hash));
     }
+
+    public function testFourPersianMusicPortalsEndToEndCompatibility()
+    {
+        $loveSec = \App\Models\MusicSection::create(['name' => 'عاشقانه', 'sort' => 1]);
+
+        // 1. musicdel.ir: /single-tracks/{n}/ with metadata table, Arabic Presentation Forms lyrics, 320/128/64 MP3s, plus a coming-soon card skipped on probe.
+        $mdBytes = $this->song('Shahre Koor', 'Vahid Mousavi', 60, 'md-674101');
+        $md320 = $this->serveFile('/md/Vahid-Mousavi-Shahre-Koor-320.mp3', $mdBytes, 'audio/mpeg');
+        $md128 = $this->serveFile('/md/Vahid-Mousavi-Shahre-Koor-128.mp3', $this->song('Shahre Koor', 'Vahid Mousavi', 60, 'md-128'), 'audio/mpeg');
+        $this->serve('/single-tracks/999001/', $this->html('دانلود آهنگ جدید به زودی', '<article><p>به‌زودی منتشر می‌شود</p></article>'));
+        $this->serve('/single-tracks/674101/', $this->html(
+            'دانلود آهنگ شهر کور از وحید موسوی با متن | Vahid Mousavi - موزیکدل',
+            '<article><h1>دانلود آهنگ شهر کور از وحید موسوی</h1>'
+            . '<table><tr><th>خواننده</th><th>آهنگ</th><th>مدت</th></tr><tr><td>وحید موسوی</td><td>شهر کور</td><td>3:28</td></tr></table>'
+            . '<a href="/singer/vahid-mousavi/">دانلود آهنگ های وحید موسوی۲۰ آهنگ</a>'
+            . "<a href=\"$md320\">دانلود آهنگ با کیفیت عالی (320)</a><a href=\"$md128\">دانلود آهنگ با کیفیت خوب (128)</a>"
+            . '<div class="lyrics">دﻧﻴﺎی ﺑﻌﺪ ﺧﻨﺪﻫﺎت دﻧﻴﺎی ﻣﻦ ﻧﻴﺴﺖ<br>ﺟﺰ ﻳﺎد ﺗﻮ ﺗﺼﻮﻳﺮی ﺗﻮ ﻓﺮدای ﻣﻦ ﻧﻴﺴﺖ<br>ﭼﻪ ﻛﻨﻢ ﺑﻰ ﺗﻮ ﻛﻮه ﻏﻤﺖ روی دوﺷﻢ<br>ﺑﻮی ﺗﻨﺖ رو ﺗﻨﭙﻮﺷﻢ</div>'
+            . '</article>'
+        ));
+        $mdHome = $this->serve('/musicdel/', $this->html(
+            'موزیکدل',
+            '<main>'
+            . '<article><h2><a href="/single-tracks/999001/">دانلود آهنگ جدید بزودی منتشر میشود</a></h2></article>'
+            . '<article><h2><a href="/single-tracks/674101/">دانلود آهنگ شهر کور از وحید موسوی</a></h2></article>'
+            . '</main>'
+        ));
+        $this->source(['address' => $mdHome, 'auto' => true, 'options' => ['quality' => 320]]);
+
+        // 2. mybia2music.com: Next.js App Router Flight payload + /_next/image cover unwrap + glued genre/mood -> auto-places into عاشقانه section!
+        $biaCover = $this->png(40, 140, 210);
+        $biaCoverUrl = $this->serveFile('/sv2/Arta-Cover.jpg', $biaCover, 'image/jpeg');
+        $biaBytes = $this->song('Cheshmaye Iruni', 'Arta', 60, 'bia-arta');
+        $bia320 = $this->serveFile('/sv2/Arta-Cheshmaye-Iruni-320.mp3', $biaBytes, 'audio/mpeg');
+        $flight = json_encode('1:["$","div",null,{"track":{"title":"چشمای ایرونی","artist":"آرتا","link320":"' . $bia320 . '"}}]', JSON_UNESCAPED_UNICODE);
+        $biaSong = $this->serve('/114819041/arta-cheshmaye-iruni', $this->html(
+            'دانلود آهنگ آرتا چشمای ایرونی | Arta Cheshmaye Iruni - بیاتوموزیک',
+            '<main><img src="/_next/image?url=' . rawurlencode($biaCoverUrl) . '&amp;w=1080&amp;q=75" alt="کاور آهنگ چشمای ایرونی از آرتا – Arta Cheshmaye Iruni">'
+            . '<div>تاریخ انتشار: 1405/10/05ژانر: آر اند بیحس و حال: عاشقانه</div>'
+            . "<script>self.__next_f.push([1,$flight])</script></main>"
+        ));
+        $biaMembers = $this->serve('/114818963/baran-almas-album', $this->html('آلبوم باران الماس', '<main><p>این آلبوم فقط برای کاربران عضو است</p></main>'));
+        $this->source(['address' => $biaSong, 'auto' => true, 'options' => ['quality' => 320]]);
+        $membersSrc = $this->source(['wanted' => $biaMembers]);
+
+        // 3. musics-fa.com: /download-song/{n}/ with شناسنامهٔ قطعه, walkman random player ignored, original chosen over bonus remix when skip_remix=true!
+        $mfaOrigBytes = $this->song('Setare', 'Hamid Askari', 60, 'mfa-orig');
+        $mfaOrig = $this->serveFile('/mfa/Hamid-Askari-Setare-320.mp3', $mfaOrigBytes, 'audio/mpeg');
+        $mfaRemix = $this->serveFile('/mfa/Hamid-Askari-Setare-Remix-320.mp3', $this->song('Setare Remix', 'Hamid Askari', 60, 'mfa-rmx'), 'audio/mpeg');
+        $mfaWalkman = $this->serveFile('/mfa/walkman-random.mp3', $this->song('Random', 'Other', 60, 'mfa-wk'), 'audio/mpeg');
+        $mfaSong = $this->serve('/download-song/6384/', $this->html(
+            'دانلود آهنگ حمید عسکری ستاره | با دو کیفیت 320 و 128 • موزیکفا',
+            '<article><p>شناسنامهٔ قطعه: نام آهنگ: ستاره | خواننده: حمید عسکری | تنظیم طبق متن پست: نیما وارسته</p>'
+            . '<a href="/artists/hamid-askari/">آهنگ های حمید عسکری</a>'
+            . "<a href=\"$mfaOrig\">دانلود آهنگ با کیفیت 320</a>"
+            . "<a href=\"$mfaRemix\">دانلود ریمیکس این آهنگ</a>"
+            . "<div class=\"walkman\"><audio src=\"$mfaWalkman\"></audio></div>"
+            . '<h2>متن آهنگ ستاره حمید عسکری</h2><p>───┤ ♩♬♫♪♭ ├───<br>یه روز تو زندگیم بودی…●♪♫<br>همین جا رو به روم بودی…●♪♫<br>ملودی : حمید عسکری<br>فکر می کردم از آسمون باید بیاد●♪♫<br>تا آرزوم بشه تموم…●♪♫</p>'
+            . '</article>'
+        ));
+        $this->source(['address' => $mfaSong, 'auto' => true, 'options' => ['quality' => 320, 'skip_remix' => true]]);
+
+        // 4. nicmusic.net: mega-playlist golchin page splits into clean Persian tracks at chosen quality (320).
+        $nic1Bytes = $this->song(null, null, 60, 'nic-1');
+        $nic2Bytes = $this->song(null, null, 60, 'nic-2');
+        $nic1_128 = $this->serveFile('/nic/Siavash-GhamePaeez-128.mp3', $this->song(null, null, 60, 'nic-1-128'), 'audio/mpeg');
+        $nic1_320 = $this->serveFile('/nic/Siavash-GhamePaeez-320.mp3', $nic1Bytes, 'audio/mpeg');
+        $nic2_128 = $this->serveFile('/nic/Armin-MisheNari-128.mp3', $this->song(null, null, 60, 'nic-2-128'), 'audio/mpeg');
+        $nic2_320 = $this->serveFile('/nic/Armin-MisheNari-320.mp3', $nic2Bytes, 'audio/mpeg');
+        $nicGolchin = $this->serve('/nic-golchin/', $this->html(
+            'گلچین آهنگ دی 1405 - نیک موزیک',
+            '<article><h1>گلچین آهنگ دی 1405</h1>'
+            . "<p>سیاوش قمیشی - غم پاییز</p><div class=\"dl\"><a href=\"$nic1_128\">کیفیت 128</a> <a href=\"$nic1_320\">کیفیت 320</a></div>"
+            . "<p>آرمین زارعی - میشه نری</p><div class=\"dl\"><a href=\"$nic2_128\">کیفیت 128</a> <a href=\"$nic2_320\">کیفیت 320</a></div>"
+            . '</article>'
+        ));
+        $this->source(['address' => $nicGolchin, 'auto' => true, 'options' => ['quality' => 320]]);
+
+        Agent::work(60);
+
+        // Verify musicdel.ir track: Persian names from table/title + normalized Unicode lyrics!
+        $mdTrack = MusicTrack::where('hash', hash('sha256', $mdBytes))->first();
+        $this->assertNotNull($mdTrack, 'musicdel.ir track imported from homepage listing despite coming-soon #1');
+        $this->assertSame(['وحید موسوی', 'شهر کور'], [$mdTrack->artist, $mdTrack->title]);
+        $this->assertStringContainsString('دنیای بعد خندهات دنیای من نیست', (string)$mdTrack->lyrics);
+
+        // Verify mybia2music.com track: Next.js Flight MP3 + unwrapped cover + عاشقانه section!
+        $biaTrack = MusicTrack::where('hash', hash('sha256', $biaBytes))->first();
+        $this->assertNotNull($biaTrack, 'mybia2music.com track extracted from Next.js Flight payload');
+        $this->assertSame(['آرتا', 'چشمای ایرونی'], [$biaTrack->artist, $biaTrack->title]);
+        $this->assertNotNull($biaTrack->cover, 'mybia2music.com /_next/image cover unwrapped and saved');
+        $this->assertSame([$loveSec->id], DB::table('v2_music_section_track')->where('track_id', $biaTrack->id)->pluck('section_id')->all());
+        $membersRow = DB::table('v2_agent_item')->where('source_id', $membersSrc->id)->first();
+        $this->assertSame(Agent::FAILED, $membersRow->state);
+        $this->assertStringContainsString('کاربران عضو', (string)$membersRow->note);
+
+        // Verify musics-fa.com track: original picked over bonus remix, walkman ignored, clean lyrics!
+        $mfaTrack = MusicTrack::where('hash', hash('sha256', $mfaOrigBytes))->first();
+        $this->assertNotNull($mfaTrack, 'musics-fa.com original track imported (remix & walkman skipped)');
+        $this->assertSame(['حمید عسکری', 'ستاره'], [$mfaTrack->artist, $mfaTrack->title]);
+        $this->assertStringNotContainsString('●', (string)$mfaTrack->lyrics);
+        $this->assertStringNotContainsString('ملودی :', (string)$mfaTrack->lyrics);
+
+        // Verify nicmusic.net golchin tracks: both 320 MP3s imported with clean Persian names!
+        $nic1 = MusicTrack::where('hash', hash('sha256', $nic1Bytes))->first();
+        $nic2 = MusicTrack::where('hash', hash('sha256', $nic2Bytes))->first();
+        $this->assertNotNull($nic1, 'nicmusic.net golchin track 1 (320) imported');
+        $this->assertNotNull($nic2, 'nicmusic.net golchin track 2 (320) imported');
+        $this->assertSame(['سیاوش قمیشی', 'غم پاییز'], [$nic1->artist, $nic1->title]);
+        $this->assertSame(['آرمین زارعی', 'میشه نری'], [$nic2->artist, $nic2->title]);
+
+        // 5. Multi-candidate wanted search skips a "به‌زودی" hit and picks the next candidate that actually has MP3!
+        $liveBytes = $this->song('Bargard', 'Shayan Yo', 60, 'live-bargard');
+        $liveMp3 = $this->serveFile('/live/shayan-bargard.mp3', $liveBytes, 'audio/mpeg');
+        $soonPage = $this->serve('/soon-bargard/', $this->html('دانلود آهنگ شایان یو برنگرد', '<article><p>به‌زودی منتشر می‌شود</p></article>'));
+        $realPage = $this->serve('/real-bargard/', $this->html('دانلود آهنگ شایان یو به نام برنگرد', "<article><a href=\"$liveMp3\">دانلود 320</a></article>"));
+        $this->serve('/?s=%D8%B4%D8%A7%DB%8C%D8%A7%D9%86%20%DB%8C%D9%88%20%D8%A8%D8%B1%D9%86%DA%AF%D8%B1%D8%AF&feed=rss2', [
+            'type' => 'application/rss+xml',
+            'body' => '<?xml version="1.0"?><rss version="2.0"><channel><title>Search</title>'
+                . "<item><title>دانلود آهنگ شایان یو برنگرد</title><link>$soonPage</link></item>"
+                . "<item><title>دانلود آهنگ شایان یو به نام برنگرد</title><link>$realPage</link></item>"
+                . '</channel></rss>',
+        ]);
+        $this->source(['wanted' => 'شایان یو - برنگرد', 'auto' => true]);
+        Agent::work(60);
+        $this->assertNotNull(MusicTrack::where('hash', hash('sha256', $liveBytes))->first(), 'wanted music search skipped coming-soon hit #1 and fetched real MP3 from hit #2');
+    }
 }
 

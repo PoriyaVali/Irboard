@@ -29,7 +29,7 @@ final class SongFinder
      *
      * @return array{songs: array<int, array{url: string, name: string, sound: ?string, words: string[], picture: ?string}>, state: array}
      */
-    public static function look(string $address, array $state, int $quality = 128, int $maxAgeDays = 0): array
+    public static function look(string $address, array $state, int $quality = 128, int $maxAgeDays = 0, bool $skipRemix = false): array
     {
         if (preg_match('~^https?://(?:www\.)?archive\.org/(?:details|metadata)/([A-Za-z0-9._-]+)~i', $address, $m)) {
             return self::archive($m[1], $quality);
@@ -96,7 +96,7 @@ final class SongFinder
         }
         if ($here && !$onlyFrame) {
             return [
-                'songs' => self::fromPageFiles($page, $here),
+                'songs' => self::fromPageFiles($page, $here, $skipRemix),
                 'state' => array_filter(['mode' => 'files', 'title' => $page->title(), 'next' => $page->nextPage(2)], fn ($v) => $v !== null),
             ];
         }
@@ -118,25 +118,31 @@ final class SongFinder
         $behind = self::behind($page, $quality, true);
         if ($behind) {
             return [
-                'songs' => self::fromPageFiles($page, $behind),
+                'songs' => self::fromPageFiles($page, $behind, $skipRemix),
                 'state' => ['mode' => 'files', 'title' => $page->title()],
             ];
         }
         if ($here) {
             return [
-                'songs' => self::fromPageFiles($page, $here),
+                'songs' => self::fromPageFiles($page, $here, $skipRemix),
                 'state' => ['mode' => 'files', 'title' => $page->title()],
             ];
         }
         if ($feed && $feed['songs']) return ['songs' => $feed['songs'], 'state' => ['mode' => 'feed', 'feed' => $feed['url'], 'title' => $page->title()]];
         $wpApi = self::wpApiOf($page, $quality, $maxAgeDays);
         if ($wpApi) return ['songs' => $wpApi['songs'], 'state' => ['mode' => 'wp_api', 'api' => $wpApi['url'], 'title' => $page->title()]];
-        throw new WebTrouble('در این صفحه آهنگی پیدا نشد');
+        throw new WebTrouble($page->musicRestriction() ?? 'در این صفحه آهنگی پیدا نشد');
     }
 
     /** Packs direct audio files on a song/album page together with ranked pictures, credits, JSON-LD, and lyrics. */
-    private static function fromPageFiles(WebPage $page, array $list): array
+    private static function fromPageFiles(WebPage $page, array $list, bool $skipRemix = false): array
     {
+        $originals = array_values(array_filter($list, fn ($s) => empty($s['remix'])));
+        $singleWithBonusRemix = count($originals) === 1 && count($list) === 2;
+        if ($singleWithBonusRemix && $skipRemix) {
+            $list = $originals;
+            $singleWithBonusRemix = false;
+        }
         $alone = count($list) === 1;
         $title = (string)$page->title();
         $words = $page->words();
@@ -146,18 +152,27 @@ final class SongFinder
             'pictures' => array_slice($pictures, 0, 5),
             'artists' => $artists,
         ]);
-        if ($alone) {
+        $singleExtra = $extra;
+        if ($alone || $singleWithBonusRemix) {
             $music = $page->structuredMusic();
             $credits = array_filter($page->musicCredits());
-            if (!empty($credits['genre'])) $words = array_values(array_unique(array_merge($words, [$credits['genre']])));
-            if (!empty($credits['artist'])) $extra['artists'] = array_values(array_unique(array_merge($artists, [$credits['artist']])));
-            if ($credits) $extra['credits'] = $credits;
-            if ($music['title'] !== null) $extra['ld_title'] = $music['title'];
-            if ($music['artist'] !== null) $extra['ld_artist'] = $music['artist'];
-            if ($music['album'] !== null) $extra['ld_album'] = $music['album'];
-            if (($lyrics = $page->lyrics()) !== null) $extra['lyrics'] = $lyrics;
+            foreach (['genre', 'mood'] as $ck) {
+                if (!empty($credits[$ck])) $words = array_values(array_unique(array_merge($words, [$credits[$ck]])));
+            }
+            if (!empty($credits['artist'])) $singleExtra['artists'] = array_values(array_unique(array_merge($artists, [$credits['artist']])));
+            if ($credits) $singleExtra['credits'] = $credits;
+            if ($music['title'] !== null) $singleExtra['ld_title'] = $music['title'];
+            if ($music['artist'] !== null) $singleExtra['ld_artist'] = $music['artist'];
+            if ($music['album'] !== null) $singleExtra['ld_album'] = $music['album'];
+            if (($lyrics = $page->lyrics()) !== null) $singleExtra['lyrics'] = $lyrics;
         }
-        return array_map(fn ($s) => self::song($s['url'], $alone ? ($title !== '' ? $title : $s['name']) : $s['name'], $s['url'], $words, $pictures[0] ?? null, $page->url, $extra), $list);
+        return array_map(function ($s) use ($alone, $singleWithBonusRemix, $title, $words, $pictures, $page, $extra, $singleExtra) {
+            $isPrimary = $alone || ($singleWithBonusRemix && empty($s['remix']));
+            $itemName = $isPrimary ? ($title !== '' ? $title : $s['name']) : $s['name'];
+            $itemExtra = $isPrimary ? $singleExtra : $extra;
+            if (!empty($s['files']) && count($s['files']) > 1) $itemExtra['files'] = $s['files'];
+            return self::song($s['url'], $itemName, $s['url'], $words, $pictures[0] ?? null, $page->url, $itemExtra);
+        }, $list);
     }
 
     /**
@@ -214,7 +229,7 @@ final class SongFinder
      * The songs whose files the page offers, each once, with all its files in
      * the order they should be tried.
      *
-     * @return array<int, array{url: string, name: string, files: string[]}>
+     * @return array<int, array{url: string, name: string, files: string[], remix?: bool}>
      */
     public static function onPage(WebPage $page, int $quality = 128, bool $probe = false, bool $robots = true): array
     {
@@ -227,7 +242,7 @@ final class SongFinder
     }
 
     /**
-     * @return array{0: array<int, array{url: string, name: string, files: string[]}>, 1: bool}
+     * @return array{0: array<int, array{url: string, name: string, files: string[], remix?: bool}>, 1: bool}
      */
     private static function onPageDetailed(WebPage $page, int $quality = 128, bool $probe = false, bool $robots = true): array
     {
@@ -243,30 +258,34 @@ final class SongFinder
         return [$songs, $onlyFrame];
     }
 
-    /** @return array<int, array{url: string, name: string, files: string[]}> */
+    /** @return array<int, array{url: string, name: string, files: string[], remix: bool}> */
     private static function groupFiles(array $rawFiles, int $quality): array
     {
         $groups = [];
         foreach ($rawFiles as $file) {
             $path = rawurldecode((string)parse_url($file['url'], PHP_URL_PATH));
             $label = SongNames::digits($file['text'] . ' ' . $path);
-            $sample = (bool)preg_match('/(?:^|[^a-z])(?:demo|preview|sample|teaser|intro|ringtone|snippet|clip|promo)(?:[^a-z]|$)|پیش[\x{200C} ]?نمایش|دمو|تیزر|تیکه|زنگ[\x{200C} ]?خور|رینگتون/iu', $label);
+            $sample = (bool)preg_match('/(?:^|[^a-z])(?:demo|preview|sample|teaser|intro|ringtone|snippet|clip|promo)(?:[^a-z]|$)|پیش[\x{200C} ]?نمایش|پخش\s*دمو|دمو|تیزر|تیکه|زنگ[\x{200C} ]?خور|رینگتون|پخش\s*ب[هه‌]?زودی/iu', $label);
+            $remix = (bool)preg_match('/(?<![a-z])remix(?![a-z])|ریمیکس/iu', $label);
             $rate = preg_match('/(?<!\d)(320|256|192|160|128|96|64)(?!\d)/', SongNames::digits(basename($path)), $m)
                 || preg_match('/(?<!\d)(320|256|192|160|128|96|64)(?!\d)/', $label, $m)
                 ? (int)$m[1]
                 : (preg_match('/(?<![a-z])(?:hq|high)(?![a-z])|کیفیت\s*(?:بالا|عالی|اصلی)/iu', $label) ? 320
                     : (preg_match('/(?<![a-z])(?:lq|low)(?![a-z])|کیفیت\s*(?:پایین|متوسط)/iu', $label) ? 128 : 0));
-            $groups[self::alike($path)][] = ['url' => $file['url'], 'rate' => $rate, 'sample' => $sample, 'path' => $path, 'name' => $file['name'] ?? '', 'text' => $file['text'] ?? ''];
+            $groups[self::alike($path)][] = ['url' => $file['url'], 'rate' => $rate, 'sample' => $sample, 'remix' => $remix, 'path' => $path, 'name' => $file['name'] ?? '', 'text' => $file['text'] ?? ''];
         }
         $songs = [];
         foreach ($groups as $files) {
             usort($files, fn ($a, $b) => [$a['sample'], self::distance($a['rate'], $quality)] <=> [$b['sample'], self::distance($b['rate'], $quality)]);
             // A page whose only file is a sample does not offer the song.
             if ($files[0]['sample'] && count($groups) > 1) continue;
-            $text = trim((string)($files[0]['text'] ?? ''));
-            $usefulText = $text !== '' && !preg_match('/^(?:دانلود|پخش|دریافت|لینک|کیفیت|download|play|listen|mp3|m4a|320|128|\d+\s*kbps)[\s\d۰-۹]*$/iu', $text) && count(SongNames::words($text)) >= 1;
-            $name = $files[0]['name'] !== '' ? $files[0]['name'] : ($usefulText && preg_match('/^\d{1,3}\.(?:mp3|m4a)$/i', basename($files[0]['path'])) ? $text : basename($files[0]['path']));
-            $songs[] = ['url' => $files[0]['url'], 'name' => $name, 'files' => array_column($files, 'url')];
+            $rawText = trim((string)($files[0]['text'] ?? ''));
+            $cleanText = trim(preg_replace('/\s*—\s*(?:دانلود|دریافت(?:\s+فایل)?|پخش(?:\s+آنلاین)?|کیفیت|حجم|download|mp3|320|128|64).*$/iu', '', SongNames::digits($rawText)) ?? $rawText);
+            $usefulText = $cleanText !== '' && !preg_match('/^(?:(?:دانلود|پخش|دریافت|لینک|مستقیم|کیفیت|آهنگ|موزیک|ترانه|فایل|صوت|صوتی|نسخه|اصلی|این|با|و|از|به|ریمیکس|آنلاین|download|direct|link|play|listen|song|track|music|audio|file|quality|original|remix|mp3|m4a|kbps|\d+)(?:[\s\-–—|:()]+|$))+$/iu', $cleanText) && count(SongNames::words($cleanText)) >= 1;
+            $base = basename($files[0]['path']);
+            $preferLabel = $usefulText && (preg_match('/^\d{1,4}\.(?:mp3|m4a)$/i', $base) || (preg_match('/\p{Arabic}/u', $cleanText) && !preg_match('/\p{Arabic}/u', $base)));
+            $name = $files[0]['name'] !== '' ? $files[0]['name'] : ($preferLabel ? $cleanText : $base);
+            $songs[] = ['url' => $files[0]['url'], 'name' => $name, 'files' => array_column($files, 'url'), 'remix' => $files[0]['remix']];
             if (count($songs) >= self::MOST) break;
         }
         return $songs;

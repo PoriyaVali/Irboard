@@ -1,5 +1,66 @@
 # AI work log and handoff
 
+## Active handoff - 2026-12-26 - Antigravity - App Agent Disambiguation/Farsroid/Fallback Fixes & 4 Persian Music Portals Training
+
+Owner requested two combined upgrades for `Irboard` (`main`, based on `fe7986b`):
+1. Eliminate false-positive `"در این صفحه چند برنامه هست؛ نشانی صفحهٔ همان برنامه را بدهید"` and `"در این صفحه فایل نصبی برنامه پیدا نشد"` failures on Farsroid (`ChatGPT`, `Claude`, etc.) and other Iranian/foreign app sites, with smarter parameter training.
+2. Inspect all page types of `musicdel.ir`, `mybia2music.com`, `musics-fa.com`, and `nicmusic.net` and train the Music Agent for top-level compatibility across all four portals.
+
+What changed
+- **App Agent disambiguation, Farsroid/Persian download boxes, XAPK/mod diagnostics & cross-source fallback:**
+  - `app/Services/Agent/AppFinder.php`:
+    - Expanded `PROCESSOR`, `ARM64`, `ARM32` (compact/underscore ABIs: `arm64_v8a`, `armeabi_v7a`, `armv8a`, `armv7a`, `v8a`, `v7a`, `noabi`, `nodpi`, `alldpi`), stripped `android\d+`/`api\d+`/`sdk\d+` in `bare()`, and expanded `GENERIC` download-box words while preserving distinct edition tokens (`x`, `plus`, `messenger`).
+    - Made `isBlocked()` `public static`, normalized Persian/Arabic diacritics (`پَچ` -> `پچ`, `ي`/`ك`/`آ`), and stripped chained negated phrases (`بدون نیاز به کرک و پچ`, `مود شده ای وجود ندارد`, `no mod or crack`).
+    - Added `urlFileName()` for query-string `.apk` links (`?file=ChatGPT.apk`), `allow_mod` support (`mod => bool` on entries with clean builds always ranked ahead of mod builds), and `has_bundles` / `has_blocked` tracking with actionable Persian errors in `throwNoInstaller()`.
+    - Upgraded `buttons()`, `behind()` (1-hop CDN follow without recursive download-box loops), and `fromDownloadBox()` (JSON/HTML + 1-hop buttons + bundle/mod awareness).
+    - Upgraded `apps()` with `stripHelperKeys()` (`MicroG`, `SAI`, `CPU-Z`, `ZArchiver`, `Shizuku`, etc.), `mergeRelatedKeys()` (vendor/empty keys while preserving `EDITION_WORDS`), `keyMatchScore()` (title, named title, URL slug, admin hint), and `isDirectoryTitle()` guard so single-app pages never falsely trigger `"در این صفحه چند برنامه هست"`.
+    - Upgraded `links()` probe so category/chart pages whose sample pages are XAPK-only or mod-only still register as valid app lists.
+  - `app/Services/Agent/Agent.php`:
+    - Added `fallback_search` (default `true`) and `allow_mod` (default `false`) to `options(Agent::APPS)`.
+    - Upgraded `search()` to gather candidates from up to 3 distinct searchable sources and accept `$excludeSite` for cross-source fallback.
+  - `app/Services/Agent/AppAgent.php`:
+    - Forwarded `allow_mod` across `look()`, `at()`, `newest()`, and `test()`.
+    - Added automatic cross-source fallback search (`fallback_search`, `fallbackQuery()`, `hasOtherSearchable()`) when a single-app page has no standalone APK (e.g. Farsroid XAPK-only -> falls back to APKPure/APKMirror), plus clear Persian guidance when a multi-app listing URL is placed in `wanted` instead of `address`.
+    - Enforced mandatory admin review (`$doubt`) in `settle()` whenever `$file['mod']` is true so modded builds never auto-publish.
+  - `scripts/admin_music.js`, `public/assets/admin/umi.js`, `public/assets/admin/umi-fa.js`, `resources/views/admin.blade.php`:
+    - Added `fallback_search` (`جست‌وجوی خودکار در منابع دیگر`) and `allow_mod` (`اجازهٔ نسخهٔ مودشده (با تایید ادمین)`) controls in the App Agent advanced drawer, repatched both admin bundles via `scripts/patch_admin_music.py`, and bumped the bundle cache-buster to `-music-4`.
+- **Music Agent training for `musicdel.ir`, `mybia2music.com`, `musics-fa.com`, and `nicmusic.net`:**
+  - `app/Services/Agent/WebPage.php`:
+    - Added `mini[_-]player|bottom[_-]player|random[_-]player|player[_-]queue|audio[_-]bar|walkman` to `FRAME` (ignoring `musics-fa` Walkman random player and `mybia2music` sticky queue player).
+    - Added `unwrapImageUrl()` for Next.js `/_next/image?url=...` covers (`mybia2music.com`) across `ldImage()`, `pictures()`, `source()`, and `playerTracks()`.
+    - Upgraded `hydrationData()`, `files()`, and `playerTracks()` to decode Next.js App Router `self.__next_f.push([1,"..."])` Flight payloads and double-escaped slashes `\\/`.
+    - Added `normalizePresentation()` (Unicode NFKC for `musicdel.ir` Arabic Presentation Forms-B lyrics), upgraded `cleanLyrics()` to strip decorative glyphs (`●`, `───┤`, `├───`, `♭`) and credit/CTA lines (`ملودی :`, `تنظیم قطعه :`, `نمایش کامل متن`, `کارت شعر`).
+    - Upgraded `musicCredits()` for pipe-separated `شناسنامهٔ قطعه: نام آهنگ: ... | خواننده: ...` (`musics-fa`), glued `ژانر: ...حس و حال: ...` (`mybia2music`, returning `mood`), `<table><th>خواننده</th><th>آهنگ</th>` (`musicdel`), and `کاور آهنگ X از Y` alt captions.
+    - Added `musicRestriction()` for members-only (`فقط برای کاربران عضو`), copyright-restricted, and coming-soon (`به‌زودی منتشر می‌شود`) pages.
+    - Upgraded `artists()` (stripping `دانلود آهنگ های` / `آهنگ های` / `فول آلبوم` prefixes and track counts) and `around()` / `nearbyTrackLabel()` (pairing `nicmusic.net` golchin `<p>خواننده - آهنگ</p>` siblings with generic `کیفیت 320`/`128` download links).
+    - Also wired `inDownloadBox()`, `encodedActions` / `encodedScanned` guard, query-string `.apk` matching, `bundleFiles()`, and WordPress `/api/download-box/?post_id=` fallback.
+  - `app/Services/Agent/SongNames.php`: added modern AI/app Persian->English aliases (`چت جی پی تی`, `کلود`, `جمینی`, `گروک`, `دیپ سیک`, `هیدیفای`, etc.) and upgraded `TAIL` / `fromTitle()` for all 4 portals' title templates, trailing edition tags, and parenthetical lyric hooks.
+  - `app/Services/Agent/SongFinder.php` & `app/Services/Agent/MusicAgent.php`:
+    - Added `skipRemix` handling in `SongFinder::look()` / `fromPageFiles()` (and `MusicAgent::look()` / `take()` / `test()`) so single-song pages with 1 original + 1 bonus remix (`musics-fa`, `musicdel`) drop the bonus remix when `skip_remix` is enabled (or when a wanted query doesn't ask for remix) while preserving full Persian title, credits, JSON-LD, and lyrics on the original track.
+    - Preserved multi-quality fallback `files` in `MusicAgent::asItem()`, tightened generic download-button filtering in `groupFiles()`, forwarded `mood` credits into `words`, reported `musicRestriction()`, and upgraded `MusicAgent::take()` wanted search to try up to 4 candidates so `"به‌زودی"` hits fall through to live MP3 hits.
+  - `app/Services/Agent/SitePages.php`, `AgentBrain.php`, `SongPlaces.php`:
+    - Added `/search?q=` to `searchWays()` (`mybia2music.com`), tutorial demotion in `rankSearch()`, music URL scoring (demoting `بزودی`/`پخش دمو`/`کارائوکه`/`تیزر`/`اپلیکیشن`/`فال آهنگ` and boosting `/single-tracks/\d+`, `/download-song/\d+`, `/\d{5,}/slug`), and expanded `SongPlaces` (`کرمانجی`, `بستکی`, `شوتی`, `ارکستری`, `پر انرژی`, `هوش مصنوعی`).
+- **Docs & tests:**
+  - Updated `docs/agents.md`.
+  - Added unit coverage in `tests/Unit/AgentReadingTest.php` and end-to-end feature coverage in `tests/Feature/AppAgentTest.php` and `tests/Feature/MusicAgentTest.php`.
+
+Validation performed
+- `php -l` passed on all 14 files in `app/Services/Agent/*.php`.
+- `python3 scripts/patch_admin_music.py --check` and `python3 scripts/patch_admin_products.py --check` both passed (`changed: false`).
+- PHPUnit 9.6.35 (all 7 suites executed individually, offline against `LittleSite`):
+  - `AgentReadingTest`: 22/22 passed (407 assertions)
+  - `AudioTagsTest`: 21/21 passed (2093 assertions)
+  - `AgentBrainTest`: 12/12 passed (98 assertions)
+  - `MusicTest`: 21/21 passed (474 assertions)
+  - `StoreCatalogTest`: 8/8 passed (61 assertions)
+  - `MusicAgentTest`: 22/22 passed, 1 root-only skipped (150 assertions)
+  - `AppAgentTest`: 23/23 passed (188 assertions)
+- Chromium browser suite (`node --test tests/AdminMusicBrowserTest.cjs`): 10/10 passed.
+
+Unresolved risks / not checked
+- Some live Iranian portals (`farsroid.com`, `musicdel.ir`, etc.) may enforce geo-blocking or Cloudflare Turnstile on non-Iranian datacenter IPs; `WebReader` deliberately stops cleanly on explicit anti-bot challenges without bypassing them, while `fallback_search` (Apps) and multi-candidate search (Music) automatically route around XAPK-only or coming-soon pages when multiple sources are configured.
+- `mybia2music.com` VIP/members-only albums require site login and are intentionally reported cleanly with a Persian restriction note rather than bypassed.
+
 ## Active handoff - 2026-12-26 - Antigravity - First-Class APKPure & APKMirror Compatibility Across All Page Types
 
 Owner requested highest-level compatibility with `APKPure` and `APKMirror`, plus a full analysis of every page type on both sites so operators know how to configure and train the app agent (`Irboard`, `main` based on `b04e714`).

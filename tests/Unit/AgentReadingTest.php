@@ -544,6 +544,119 @@ HTML;
         $this->assertTrue(ApkSources::isEphemeralDownload('https://www.apkmirror.com/wp-content/themes/APKMirror/download.php?id=123&key=abc'));
         $this->assertFalse(ApkSources::isEphemeralDownload('https://d.apkpure.com/b/APK/com.whatsapp?version=latest'));
     }
+
+    public function testFarsroidDisambiguationAliasesModNegationAndEncodedActions()
+    {
+        // Underscore/compact ABI and Android API tokens collapse into one app key, while Telegram X stays distinct.
+        $this->assertSame('chatgpt', AppFinder::key('ChatGPT_1.2026.10_arm64_v8a_Farsroid.apk'));
+        $this->assertSame('chatgpt', AppFinder::key('ChatGPT-1.2026.10-universal.apk'));
+        $this->assertSame('claude', AppFinder::key('Claude_Android14_v8a_noabi.apk'));
+        $this->assertSame('telegram x', AppFinder::key('Telegram-X-0.27.5.apk'));
+
+        // Negated Persian mod notes must NOT trigger false blocking; Persian diacritics ("پَچ") MUST be detected.
+        $this->assertFalse(AppFinder::isBlocked('چت جی پی تی مود شده ای وجود ندارد - دانلود فایل اصلی'));
+        $this->assertFalse(AppFinder::isBlocked('دانلود نسخه اصلی بدون نیاز به کرک و پچ'));
+        $this->assertFalse(AppFinder::isBlocked('Unmodded clean APK without crack'));
+        $this->assertTrue(AppFinder::isBlocked('دانلود فایل پَچ شده نسخه 2.1'));
+        $this->assertTrue(AppFinder::isBlocked('دانلود نسخه آنلاک شده اندروید'));
+
+        // Modern AI & app Persian-to-English aliases work in both directions.
+        $this->assertSame(1.0, SongNames::answers('chatgpt', 'دانلود چت جی پی تی اندروید'));
+        $this->assertSame(1.0, SongNames::answers('claude', 'دانلود برنامه کلود هوش مصنوعی'));
+        $this->assertSame('chatgpt', SongNames::searchFallback('چت جی پی تی'));
+        $this->assertSame('claude', SongNames::searchFallback('کلود'));
+        $this->assertSame('grok', SongNames::searchFallback('گروک'));
+
+        // #secure-json with non-extension redirect action + description note + XAPK bundle + query-string APK.
+        $payload = base64_encode(json_encode([
+            ['url' => 'https://dl.farsroid.com/go/78551e', 'title' => 'دانلود فایل اصلی برنامه با لینک مستقیم - 85 مگابایت همه‌پردازنده‌ها', 'description' => 'چت جی پی تی مود شده ای وجود ندارد'],
+            ['url' => 'https://dl.farsroid.com/ap/ChatGPT-1.2026.xapk', 'title' => 'دانلود فایل XAPK'],
+        ], JSON_UNESCAPED_UNICODE));
+        $chunks = implode('', array_map(fn ($p) => '<span data-j="' . $p . '"></span>', str_split($payload, 40)));
+        $page = new WebPage('https://www.farsroid.com/chatgpt-app-android/', 'text/html; charset=utf-8', "<html><head><link rel=\"shortlink\" href=\"https://www.farsroid.com/?p=99812\"></head><body><article><div id=\"secure-json\">$chunks</div><a href=\"/download.php?file=ChatGPT-1.2026.apk\">دانلود مستقیم</a></article></body></html>");
+
+        $files = $page->files(['apk']);
+        $this->assertCount(1, $files);
+        $this->assertStringContainsString('file=ChatGPT-1.2026.apk', $files[0]['url']);
+        $this->assertCount(1, $page->bundleFiles());
+        $actions = array_column($page->actions(), 'text', 'url');
+        $this->assertArrayHasKey('https://dl.farsroid.com/go/78551e', $actions);
+        $this->assertStringNotContainsString('وجود ندارد', $actions['https://dl.farsroid.com/go/78551e']);
+        $this->assertContains('https://www.farsroid.com/api/download-box/?post_id=99812', $page->downloadBoxUrls());
+    }
+
+    public function testFourPersianMusicPortalsParsingCreditsLyricsAndNextJsHydration()
+    {
+        // 1. musicdel.ir: metadata table, artist link prefix stripping, hook-in-parens title, Arabic Presentation Forms lyrics.
+        $musicdelHtml = '<html><head><meta property="og:site_name" content="موزیکدل"></head><body><article>'
+            . '<h1>دانلود آهنگ تب دار از شایان یو (سردی دستامو نبین این من تب دارو نبین)</h1>'
+            . '<table><tr><th>خواننده</th><th>آهنگ</th><th>مدت</th></tr><tr><td>وحید موسوی</td><td>شهر کور</td><td>3:28</td></tr></table>'
+            . '<a href="/singer/shayan-yo/">دانلود آهنگ های شایان یو۲۰ آهنگ</a>'
+            . '<div class="lyrics">دﻧﻴﺎی ﺑﻌﺪ ﺧﻨﺪﻫﺎت دﻧﻴﺎی ﻣﻦ ﻧﻴﺴﺖ<br>ﺟﺰ ﻳﺎد ﺗﻮ ﺗﺼﻮﻳﺮی ﺗﻮ ﻓﺮدای ﻣﻦ ﻧﻴﺴﺖ<br>ﭼﻪ ﻛﻨﻢ ﺑﻰ ﺗﻮ ﻛﻮه ﻏﻤﺖ روی دوﺷﻢ<br>ﺑﻮی ﺗﻨﺖ رو ﺗﻨﭙﻮﺷﻢ<br>نمایش کامل متن · ۴ بند دیگر</div>'
+            . '</article></body></html>';
+        $mdPage = new WebPage('https://musicdel.ir/single-tracks/674101/', 'text/html; charset=utf-8', $musicdelHtml);
+        $this->assertSame(['شایان یو'], $mdPage->artists());
+        $this->assertSame(['وحید موسوی', 'شهر کور'], [$mdPage->musicCredits()['artist'], $mdPage->musicCredits()['title']]);
+        $mdLyrics = $mdPage->lyrics();
+        $this->assertNotNull($mdLyrics);
+        $this->assertStringContainsString('دنیای بعد خندهات دنیای من نیست', $mdLyrics);
+        $this->assertStringNotContainsString('نمایش کامل متن', $mdLyrics);
+        $t1 = SongNames::fromTitle('دانلود آهنگ تب دار از شایان یو (سردی دستامو نبین این من تب دارو نبین)', ['شایان یو']);
+        $this->assertSame(['شایان یو', 'تب دار', true], [$t1['artist'], $t1['title'], $t1['sure']]);
+        $t2 = SongNames::fromTitle('دانلود آهنگ نشد که نشد از فرهاد (هوش مصنوعی) MP3 - موزیکدل', ['فرهاد']);
+        $this->assertSame(['فرهاد', 'نشد که نشد (هوش مصنوعی)', true], [$t2['artist'], $t2['title'], $t2['sure']]);
+
+        // 2. mybia2music.com: Next.js /_next/image unwrap, self.__next_f.push Flight MP3s, glued genre+mood, cover alt, members-only notice.
+        $flightPayload = json_encode('1:["$","div",null,{"track":{"title":"چشمای ایرونی","artist":"آرتا","link320":"https://sv2.mybia2music.com/s2/Music/Arta-320.mp3","link128":"https://sv2.mybia2music.com/s2/Music/Arta-128.mp3"}}]', JSON_UNESCAPED_UNICODE);
+        $biaHtml = '<html><head><title>دانلود آهنگ آرتا چشمای ایرونی | Arta Cheshmaye Iruni - بیاتوموزیک</title></head><body><main>'
+            . '<img src="/_next/image?url=https%3A%2F%2Fsv2.mybia2music.com%2Fs2%2FMusic%2FArta-Cover.jpg&amp;w=1080&amp;q=75" alt="کاور آهنگ چشمای ایرونی از آرتا – Arta Cheshmaye Iruni">'
+            . '<div>تاریخ انتشار: 1405/10/05ژانر: آر اند بیحس و حال: عاشقانه</div>'
+            . "<script>self.__next_f.push([1,$flightPayload])</script>"
+            . '</main></body></html>';
+        $biaPage = new WebPage('https://www.mybia2music.com/114819041/arta-cheshmaye-iruni', 'text/html; charset=utf-8', $biaHtml);
+        $this->assertSame('https://sv2.mybia2music.com/s2/Music/Arta-Cover.jpg', $biaPage->picture());
+        $biaCredits = $biaPage->musicCredits();
+        $this->assertSame(['آرتا', 'چشمای ایرونی', 'آر اند بی', 'عاشقانه'], [$biaCredits['artist'], $biaCredits['title'], $biaCredits['genre'], $biaCredits['mood']]);
+        $biaSongs = SongFinder::onPage($biaPage, 320);
+        $this->assertCount(1, $biaSongs);
+        $this->assertStringContainsString('Arta-320.mp3', $biaSongs[0]['url']);
+        $membersOnly = new WebPage('https://www.mybia2music.com/114818963/baran-almas-album', 'text/html; charset=utf-8', '<main><p>این آلبوم فقط برای کاربران عضو است</p></main>');
+        $this->assertStringContainsString('کاربران عضو', (string)$membersOnly->musicRestriction());
+
+        // 3. musics-fa.com: pipe-separated شناسنامهٔ قطعه, walkman ignored, decorative lyrics markers cleaned.
+        $mfaHtml = '<html><body><article>'
+            . '<p>شناسنامهٔ قطعه: نام آهنگ: ستاره | خواننده: حمید عسکری | تنظیم طبق متن پست: نیما وارسته</p>'
+            . '<a href="/artists/hamid-askari/">آهنگ های حمید عسکری</a>'
+            . '<a href="https://dls.musics-fa.com/tagdl/Hamid-Askari-Setare-320.mp3">دانلود آهنگ با کیفیت 320</a>'
+            . '<div class="walkman"><audio src="https://dls.musics-fa.com/random-walkman.mp3"></audio></div>'
+            . '<h2>متن آهنگ ستاره حمید عسکری</h2>'
+            . '<p>───┤ ♩♬♫♪♭ ├───<br>یه روز تو زندگیم بودی…●♪♫<br>همین جا رو به روم بودی…●♪♫<br>ملودی : حمید عسکری<br>فکر می کردم از آسمون باید بیاد●♪♫<br>تا آرزوم بشه تموم…●♪♫<br>───┤ ♩♬♫♪♭ ├───</p>'
+            . '</article></body></html>';
+        $mfaPage = new WebPage('https://musics-fa.com/download-song/6384/', 'text/html; charset=utf-8', $mfaHtml);
+        $this->assertSame(['حمید عسکری', 'ستاره'], [$mfaPage->musicCredits()['artist'], $mfaPage->musicCredits()['title']]);
+        $this->assertSame(['حمید عسکری'], $mfaPage->artists());
+        $mfaSongs = SongFinder::onPage($mfaPage, 320);
+        $this->assertCount(1, $mfaSongs, 'walkman random player audio was excluded as frame');
+        $this->assertStringContainsString('Hamid-Askari-Setare-320.mp3', $mfaSongs[0]['url']);
+        $mfaLyrics = (string)$mfaPage->lyrics();
+        $this->assertStringContainsString('یه روز تو زندگیم بودی', $mfaLyrics);
+        $this->assertStringNotContainsString('●', $mfaLyrics);
+        $this->assertStringNotContainsString('ملودی :', $mfaLyrics);
+
+        // 4. nicmusic.net: mega-playlist golchin pairs Persian sibling titles with generic quality buttons.
+        $nicHtml = '<html><body><article><h1>گلچین آهنگ دی 1405</h1>'
+            . '<p>سیاوش قمیشی - غم پاییز</p>'
+            . '<div class="dl"><a href="https://dl.nicmusic.net/Siavash-GhamePaeez-128.mp3">کیفیت 128</a> <a href="https://dl.nicmusic.net/Siavash-GhamePaeez-320.mp3">کیفیت 320</a></div>'
+            . '<p>آرمین زارعی - میشه نری</p>'
+            . '<div class="dl"><a href="https://dl.nicmusic.net/Armin-MisheNari-128.mp3">کیفیت 128</a> <a href="https://dl.nicmusic.net/Armin-MisheNari-320.mp3">کیفیت 320</a></div>'
+            . '</article></body></html>';
+        $nicPage = new WebPage('https://nicmusic.net/golchin/', 'text/html; charset=utf-8', $nicHtml);
+        $nicSongs = SongFinder::onPage($nicPage, 320);
+        $this->assertCount(2, $nicSongs);
+        $this->assertSame('سیاوش قمیشی - غم پاییز', $nicSongs[0]['name']);
+        $this->assertStringContainsString('-320.mp3', $nicSongs[0]['url']);
+        $this->assertSame('آرمین زارعی - میشه نری', $nicSongs[1]['name']);
+    }
 }
 
 

@@ -1146,6 +1146,150 @@ class AppAgentTest extends TestCase
             config(['agent.apkmirror_web' => '']);
         }
     }
+
+    public function testSingleAppDisambiguationFarsroidButtonsFallbackSearchAndAllowModWork()
+    {
+        // 1. Single-app page with helper APKs (MicroG, CPU-Z, SAI) + vendor/underscore-ABI variants must NOT fail with "در این صفحه چند برنامه هست"!
+        $this->offer('/ap/OpenAI-ChatGPT-1.3.0-arm64_v8a.apk', 'clock-1.3.0-arm64-v8a.apk');
+        $this->offer('/ap/ChatGPT-1.3.0-universal.apk', 'clock-1.3.0-universal.apk');
+        $this->offer('/ap/MicroG-0.3.1.apk', 'clock-1.2.0.apk');
+        $this->offer('/ap/CPU-Z-1.45.apk', 'clock-1.2.0.apk');
+        $this->offer('/ap/SAI-Split-APKs-Installer-4.5.apk', 'clock-1.2.0.apk');
+        $chatgptPage = $this->serve('/chatgpt-app-android/', $this->html(
+            'دانلود چت جی پی تی 1.3.0 – برنامه ChatGPT اندروید',
+            '<article><h1>ChatGPT</h1><div class="downloadbox">'
+            . '<a href="/ap/OpenAI-ChatGPT-1.3.0-arm64_v8a.apk">دانلود فایل نصبی اصلی arm64_v8a</a>'
+            . '<a href="/ap/ChatGPT-1.3.0-universal.apk">دانلود فایل نصبی اصلی همه‌پردازنده‌ها</a>'
+            . '<a href="/ap/MicroG-0.3.1.apk">دانلود MicroG کمکی</a>'
+            . '<a href="/ap/CPU-Z-1.45.apk">دانلود CPU-Z برای تشخیص پردازنده</a>'
+            . '<a href="/ap/SAI-Split-APKs-Installer-4.5.apk">دانلود برنامه SAI</a>'
+            . '</div></article>'
+        ));
+        $this->source(['wanted' => $chatgptPage, 'auto' => true, 'options' => ['platforms' => ['android']]]);
+        Agent::work(60);
+        $this->assertSame([['android', 'ساعت همراه', '1.3.0']], $this->store(), 'single-app page with helpers + variant filenames installed cleanly');
+
+        // 2. Farsroid 2026 Persian download button ("همه‌پردازنده‌ها") + #secure-json non-extension redirect token.
+        StoreCatalog::save(['banners' => [], 'categories' => []]);
+        DB::table('v2_agent_item')->delete();
+        DB::table('v2_agent_source')->delete();
+        $this->offer('/real/Claude-1.2.0.apk', 'clock-1.2.0.apk');
+        $this->serve('/dl/claude-78551e', ['to' => self::$site . '/real/Claude-1.2.0.apk']);
+        $claudePayload = base64_encode(json_encode([
+            ['url' => self::$site . '/dl/claude-78551e', 'title' => 'دانلود فایل اصلی برنامه با لینک مستقیم - 85 مگابایت همه‌پردازنده‌ها', 'description' => 'نسخه مود شده ای وجود ندارد'],
+        ], JSON_UNESCAPED_UNICODE));
+        $claudeChunks = implode('', array_map(fn ($p) => '<span data-j="' . $p . '"></span>', str_split($claudePayload, 36)));
+        $claudePage = $this->serve('/claude/', $this->html(
+            'دانلود برنامه کلود Claude 1.2.0 برای اندروید - فارسروید',
+            "<article><h1>Claude</h1><div class=\"downloadbox\"><div id=\"secure-json\">$claudeChunks</div></div></article>"
+        ));
+        $this->source(['wanted' => $claudePage, 'auto' => true, 'options' => ['platforms' => ['android']]]);
+        Agent::work(60);
+        $this->assertSame([['android', 'ساعت همراه', '1.2.0']], $this->store(), 'Farsroid #secure-json non-extension redirect resolved cleanly');
+
+        // 3. Farsroid XAPK-only page: clear Persian XAPK message alone, then automatic cross-source recovery via APKPure!
+        StoreCatalog::save(['banners' => [], 'categories' => []]);
+        DB::table('v2_agent_item')->delete();
+        DB::table('v2_agent_source')->delete();
+        $xapkPage = $this->serve('/farsroid-chatgpt-xapk/', $this->html(
+            'دانلود ChatGPT 1.3.0 برای اندروید',
+            '<article><h1>ChatGPT</h1><div class="downloadbox"><a href="/ap/ChatGPT-1.3.0.xapk">دانلود فایل نصبی XAPK</a></div></article>'
+        ));
+        $xapkSrc = $this->source(['wanted' => "ChatGPT $xapkPage", 'auto' => true, 'options' => ['platforms' => ['android']]]);
+        Agent::work(60);
+        $failedRow = DB::table('v2_agent_item')->where('source_id', $xapkSrc->id)->first();
+        $this->assertSame(Agent::FAILED, $failedRow->state);
+        $this->assertStringContainsString('XAPK/APKS', (string)$failedRow->note);
+
+        // Now add APKPure as a searchable source and retry the XAPK-only item -> automatic fallback_search recovers standalone APK!
+        config([
+            'agent.apkpure_web' => self::$site . '/apkpure',
+            'agent.apkpure_cdn' => self::$site . '/apkpure-cdn',
+            'agent.apkpure_api' => self::$site . '/apkpure-api',
+        ]);
+        try {
+            $pureApk = $this->offer('/apkpure-cdn/b/APK/com.openai.chatgpt?version=latest', 'clock-1.3.0.apk', [
+                'headers' => ['Content-Disposition: attachment; filename="ChatGPT_1.3.0_APKPure.apk"'],
+            ]);
+            $this->serve('/apkpure-api/v3/search_query_new?key=chatgpt', [
+                'type' => 'application/json',
+                'body' => json_encode([
+                    'data' => ['data' => [[
+                        'data' => [
+                            ['ad' => false, 'app_info' => ['package_name' => 'com.openai.chatgpt', 'title' => 'ChatGPT']],
+                        ],
+                    ]]],
+                ]),
+            ]);
+            $this->serve('/apkpure-api/v3/get_app_his_version?package_name=com.openai.chatgpt&hl=en', [
+                'type' => 'application/json',
+                'body' => json_encode([
+                    'version_list' => [
+                        ['title' => 'ChatGPT', 'version_name' => '1.3.0', 'version_code' => 130, 'native_code' => ['universal'], 'asset' => ['type' => 'APK', 'url' => $pureApk]],
+                    ],
+                ], JSON_UNESCAPED_UNICODE),
+            ]);
+            $this->serve('/apkpure/chatgpt/com.openai.chatgpt', $this->html(
+                'Download ChatGPT 1.3.0 Android APK File - APKPure',
+                '<main><div class="version-info">1.3.0</div><a href="' . $pureApk . '">Download APK</a></main>'
+            ));
+            $this->serve('/apkpure/app', $this->html('Top Apps - APKPure', '<ul class="apk-list"><li><article><h2><a href="/apkpure/chatgpt/com.openai.chatgpt">ChatGPT</a></h2></article></li></ul>'));
+            $this->source(['address' => 'https://apkpure.com/app', 'per_day' => 0, 'options' => ['platforms' => ['android'], 'search' => true]]);
+
+            Agent::again([$failedRow->id]);
+            Agent::work(60);
+            $this->assertSame([['android', 'ساعت همراه', '1.3.0']], $this->store(), 'XAPK-only Farsroid page automatically fell back to APKPure standalone APK');
+
+            // 4. Multi-source wanted search: Farsroid returns tutorial (demoted) + XAPK-only (score=1.0), Agent::search does NOT stop early and falls through to APKPure!
+            StoreCatalog::save(['banners' => [], 'categories' => []]);
+            DB::table('v2_agent_item')->delete();
+            DB::table('v2_agent_source')->delete();
+            $this->serve('/farsroid-home/', $this->html('فارسروید', "<article><h2><a href=\"$xapkPage\">دانلود ChatGPT 1.3.0</a></h2></article><article><h2><a href=\"$claudePage\">دانلود Claude 1.2.0</a></h2></article>"));
+            $this->serve('/?s=chatgpt&feed=rss2', [
+                'type' => 'application/rss+xml',
+                'body' => '<?xml version="1.0"?><rss version="2.0"><channel><title>Search</title>'
+                    . '<item><title>آموزش کامل ChatGPT</title><link>' . self::$site . '/tutorial-chatgpt/</link></item>'
+                    . '<item><title>دانلود ChatGPT اندروید</title><link>' . $xapkPage . '</link></item>'
+                    . '</channel></rss>',
+            ]);
+            $this->source(['address' => self::$site . '/farsroid-home/', 'per_day' => 0, 'options' => ['platforms' => ['android'], 'search' => true]]);
+            $this->source(['address' => 'https://apkpure.com/app', 'per_day' => 0, 'options' => ['platforms' => ['android'], 'search' => true]]);
+            $this->source(['wanted' => 'ChatGPT', 'auto' => true, 'options' => ['platforms' => ['android']]]);
+            Agent::work(60);
+            $this->assertSame([['android', 'ساعت همراه', '1.3.0']], $this->store(), 'multi-source search skipped Farsroid tutorial/XAPK-only and installed from APKPure');
+        } finally {
+            config(['agent.apkpure_web' => '', 'agent.apkpure_cdn' => '', 'agent.apkpure_api' => '']);
+        }
+
+        // 5. Mod-only page with Persian diacritic ("پَچ شده"): blocked by default, accepted ONLY to waiting with warning when allow_mod=true!
+        StoreCatalog::save(['banners' => [], 'categories' => []]);
+        DB::table('v2_agent_item')->delete();
+        DB::table('v2_agent_source')->delete();
+        $this->offer('/ap/Tool-1.2.0-Patched.apk', 'clock-1.2.0.apk');
+        $modPage = $this->serve('/mod-tool/', $this->html(
+            'دانلود Tool 1.2.0 اندروید',
+            '<article><h1>Tool</h1><a href="/ap/Tool-1.2.0-Patched.apk">دانلود فایل پَچ شده</a></article>'
+        ));
+        $strictSrc = $this->source(['wanted' => $modPage, 'auto' => true, 'options' => ['platforms' => ['android'], 'fallback_search' => false]]);
+        Agent::work(60);
+        $strictRow = DB::table('v2_agent_item')->where('source_id', $strictSrc->id)->first();
+        $this->assertSame(Agent::FAILED, $strictRow->state);
+        $this->assertStringContainsString('مود/پچ‌شده', (string)$strictRow->note);
+
+        $modSrc = $this->source(['wanted' => $modPage, 'auto' => true, 'options' => ['platforms' => ['android'], 'allow_mod' => true, 'fallback_search' => false]]);
+        Agent::work(60);
+        $modRow = DB::table('v2_agent_item')->where('source_id', $modSrc->id)->where('state', Agent::WAITS)->first();
+        $this->assertNotNull($modRow, 'allow_mod=true fetched patched APK but held it in waiting for admin approval');
+        $this->assertStringContainsString('مود/پچ‌شده', (string)$modRow->note);
+        $this->assertSame([], $this->store(), 'modded APK never auto-published even with auto=true');
+
+        // 6. Listing page pasted into "wanted" gives clear guidance to move it to "نشانی سایت".
+        $listSrc = $this->source(['wanted' => self::$site . '/farsroid-home/', 'options' => ['platforms' => ['android'], 'fallback_search' => false]]);
+        Agent::work(60);
+        $listRow = DB::table('v2_agent_item')->where('source_id', $listSrc->id)->first();
+        $this->assertSame(Agent::FAILED, $listRow->state);
+        $this->assertStringContainsString('فیلد «نشانی سایت»', (string)$listRow->note);
+    }
 }
 
 
