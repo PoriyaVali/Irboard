@@ -172,4 +172,145 @@ class AgentReadingTest extends TestCase
         $this->assertSame('https://b.example/c?x=1&y=2', $join('//b.example/c?x=1&amp;y=2'));
         foreach (['#top', 'javascript:void(0)', 'mailto:a@b.example', 'data:text/html,x', 'file:///etc/passwd', ''] as $link) $this->assertNull($join($link), $link);
     }
+
+    // ── Smart Iranian & foreign compatibility ──────────────────────────────
+
+    public function testPersianZwnjLeadingSiteNamesAndForeignSongTitlesAreParsed()
+    {
+        foreach ([
+            'دانلود تک‌آهنگ جدید محسن چاوشی به‌نام بهت قول میدم (1404)' => ['محسن چاوشی', 'بهت قول میدم'],
+            'موزیک فا | دانلود آهنگ جدید سارا به نام باران با کیفیت ۳۲۰' => ['سارا', 'باران'],
+            'Delbar | Sara' => ['Sara', 'Delbar'],
+            'Blinding Lights - Single by The Weeknd (2020)' => ['The Weeknd', 'Blinding Lights'],
+            'The Weeknd - Blinding Lights (Official Audio)' => ['The Weeknd', 'Blinding Lights'],
+            'The Weeknd - Save Your Tears (Lyric Video)' => ['The Weeknd', 'Save Your Tears'],
+        ] as $title => [$artist, $song]) {
+            $read = SongNames::fromTitle($title, ['سارا', 'Sara', 'محسن چاوشی']);
+            $this->assertSame([$artist, $song, true], [$read['artist'], $read['title'], $read['sure']], $title);
+        }
+        $sections = [1 => 'لوفای', 2 => 'راک', 3 => 'فولکلور'];
+        $this->assertSame([1], SongPlaces::choose($sections, ['Lo-Fi Beats', 'Chill'], [], 0));
+    }
+
+    public function testCrossScriptPersianAndLatinNamesMatchAndBuildSearchFallbacks()
+    {
+        $this->assertSame(1.0, SongNames::answers('تلگرام', 'Download Telegram Messenger'));
+        $this->assertSame(1.0, SongNames::answers('WhatsApp', 'دانلود برنامه واتساپ برای اندروید'));
+        $this->assertSame(1.0, SongNames::answers('دیجی کالا', 'Download Digikala APK'));
+        $this->assertSame(1.0, SongNames::answers('محسن چاوشی', 'Mohsen Chavoshi - Behet Ghol Midam'));
+        $this->assertSame(0.0, SongNames::answers('باران', 'برف'));
+        $this->assertSame(0.0, SongNames::answers('سارا', 'Kamran'));
+
+        $this->assertSame('telegram', SongNames::searchFallback('تلگرام'));
+        $this->assertSame('telegram', SongNames::searchFallback('دانلود تلگرام Telegram'));
+        $this->assertNotNull(SongNames::searchFallback('سارا باران'));
+        $this->assertNull(SongNames::searchFallback('Telegram'));
+    }
+
+    public function testElementorHeadersJsonLdPlaylistsBandcampAndActionsAreRead()
+    {
+        $html = <<<'HTML'
+<!doctype html><html><head>
+<meta property="og:site_name" content="موزیک‌فا">
+<link rel="next" href="/songs/page/2/">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@graph":[
+  {"@type":"MusicRecording","name":"باران","byArtist":{"@type":"MusicGroup","name":"سارا"},"inAlbum":{"@type":"MusicAlbum","name":"فصل‌ها"},"genre":["پاپ","Pop"],"image":"https://music.example/ld-cover.jpg","audio":{"@type":"AudioObject","contentUrl":"https://dl.music.example/ld-baran.mp3"}},
+  {"@type":"SoftwareApplication","name":"Clock Pro","softwareVersion":"2.1.0","description":"Smart alarm","image":"https://app.example/icon.png","downloadUrl":"https://app.example/dl/clock.apk"}
+]}
+</script>
+</head><body>
+<div class="elementor-widget-container">
+  <article class="post-card">
+    <header class="entry-header"><h2><a href="/song/baran/">دانلود آهنگ سارا به نام باران</a></h2></header>
+    <button data-url="/dl/baran?q=320">دانلود با کیفیت ۳۲۰</button>
+  </article>
+</div>
+<div class="sticky-player"><audio src="/bg/sticky.mp3"></audio></div>
+<form action="/find" method="get"><input type="search" name="q" placeholder="جستجو در آهنگ‌ها"></form>
+<script>var track = "https://dl.music.example/Sara - Baran 320.mp3?token=abc&sig=1";</script>
+</body></html>
+HTML;
+        $page = new WebPage('https://music.example/songs/', 'text/html; charset=utf-8', $html);
+
+        $songLinks = array_values(array_filter($page->links(), fn ($l) => str_ends_with($l['url'], '/song/baran/')));
+        $this->assertCount(1, $songLinks);
+        $this->assertFalse($songLinks[0]['frame'], 'Elementor widget + <article><header> is content, not site chrome');
+
+        $files = $page->files(['mp3']);
+        $byUrl = [];
+        foreach ($files as $f) $byUrl[$f['url']] = $f;
+        $this->assertArrayHasKey('https://dl.music.example/Sara%20-%20Baran%20320.mp3?token=abc&sig=1', $byUrl);
+        $this->assertArrayHasKey('https://dl.music.example/ld-baran.mp3', $byUrl);
+        $this->assertTrue($byUrl['https://music.example/bg/sticky.mp3']['frame'], 'sticky player audio is marked as frame');
+
+        $ldMusic = $page->structuredMusic();
+        $this->assertSame(['باران', 'سارا', 'فصل‌ها', 'https://music.example/ld-cover.jpg'], [$ldMusic['title'], $ldMusic['artist'], $ldMusic['album'], $ldMusic['picture']]);
+        $ldApp = $page->structuredApp();
+        $this->assertSame(['Clock Pro', '2.1.0', 'Smart alarm', 'https://app.example/icon.png'], [$ldApp['name'], $ldApp['version'], $ldApp['about'], $ldApp['picture']]);
+        $this->assertSame(['https://app.example/dl/clock.apk'], $ldApp['files']);
+
+        $this->assertSame('https://music.example/songs/page/2/', $page->nextPage(2));
+        $this->assertSame(['https://music.example/find', 'q', []], $page->searchForm());
+        $this->assertNotEmpty(array_filter($page->actions(), fn ($a) => $a['url'] === 'https://music.example/dl/baran?q=320'));
+
+        // M3U, HLS exclusion, and PLS playlists.
+        $m3u = new WebPage('https://radio.example/list.m3u', 'audio/x-mpegurl', "#EXTM3U\n#EXTINF:180,Sara - Baran\n/audio/baran.mp3\n");
+        $this->assertTrue($m3u->isPlaylist());
+        $this->assertSame([['url' => 'https://radio.example/audio/baran.mp3', 'name' => 'Sara - Baran']], $m3u->playlistEntries());
+
+        $hls = new WebPage('https://radio.example/stream.m3u8', 'application/vnd.apple.mpegurl', "#EXTM3U\n#EXT-X-TARGETDURATION:10\nseg1.ts\n");
+        $this->assertSame([], $hls->playlistEntries(), 'HLS segment playlists are skipped');
+
+        $pls = new WebPage('https://radio.example/list.pls', 'audio/x-scpls', "[playlist]\nFile1=https://radio.example/a.mp3\nTitle1=Kamran - Darya\nNumberOfEntries=1\n");
+        $this->assertTrue($pls->isPlaylist());
+        $this->assertSame([['url' => 'https://radio.example/a.mp3', 'name' => 'Kamran - Darya']], $pls->playlistEntries());
+
+        // Bandcamp data-tralbum metadata.
+        $tralbum = htmlspecialchars(json_encode([
+            'artist' => 'Kiosk',
+            'current' => ['title' => 'Album One'],
+            'trackinfo' => [
+                ['title' => 'Track A', 'file' => ['mp3-128' => 'https://t4.bcbits.com/stream/a.mp3?t=1']],
+                ['title' => 'Track B', 'file' => ['mp3-128' => 'https://t4.bcbits.com/stream/b.mp3?t=2']],
+            ],
+        ]), ENT_QUOTES, 'UTF-8');
+        $bc = new WebPage('https://kiosk.bandcamp.com/album/one', 'text/html', "<head><meta property=\"og:image\" content=\"https://f4.bcbits.com/img/cover.jpg\"></head><script data-tralbum=\"$tralbum\"></script>");
+        $bcData = $bc->bandcampTracks();
+        $this->assertNotNull($bcData);
+        $this->assertCount(2, $bcData['tracks']);
+        $this->assertSame('Kiosk - Track A', $bcData['tracks'][0]['name']);
+        $this->assertSame('https://f4.bcbits.com/img/cover.jpg', $bcData['picture']);
+    }
+
+    public function testMultiCategoryHomepagesAndDottedPackageIdsGroupCleanly()
+    {
+        $this->assertSame('/en/packages/{s}', SitePages::shape('https://f-droid.org/en/packages/ir.example.clock/'));
+
+        $nested = new WebPage('https://soft.example/', 'text/html', '<main>
+            <a href="/software/internet/firefox-130.html">دانلود فایرفاکس</a>
+            <a href="/software/media/vlc-player.html">دانلود وی ال سی</a>
+            <a href="/software/tools/winrar-7.html">دانلود وین رر</a>
+        </main>');
+        $groups = SitePages::groups($nested);
+        $this->assertArrayHasKey('/software/{s}/{s}.html', $groups);
+        $this->assertCount(3, $groups['/software/{s}/{s}.html']);
+
+        $mixed = new WebPage('https://dl.example/', 'text/html', '<main>
+            <article class="post"><h2><a href="/mobile/telegram-11/">دانلود تلگرام 11</a></h2></article>
+            <article class="post"><h2><a href="/windows/winrar-7/">دانلود وین رر 7</a></h2></article>
+        </main>');
+        $mixedGroups = SitePages::groups($mixed);
+        $this->assertArrayHasKey('@cards', $mixedGroups);
+        $this->assertCount(2, $mixedGroups['@cards']);
+    }
+
+    public function testAppNameKeysSiteStampsAndPersianTitlesAreNormalized()
+    {
+        $this->assertSame(['winrar', '7.01'], [AppFinder::key('Soft98.iR-WinRAR-7.01.exe'), AppFinder::version('Soft98.iR-WinRAR-7.01.exe')]);
+        $this->assertSame('واتساپ', AppFinder::named('سافت۹۸ | دانلود برنامه واتساپ ۲.۲۴.۲۵ برای اندروید'));
+        $this->assertSame('تلگرام', AppFinder::named('دانلود تلگرام برای اندروید'));
+        $this->assertSame('2.24.25', AppFinder::version('WhatsApp-۲.۲۴.۲۵.apk'));
+    }
 }
+

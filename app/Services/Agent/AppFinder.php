@@ -4,12 +4,14 @@ namespace App\Services\Agent;
 
 /**
  * Finds the installers behind an address an admin gives: a file, a project on
- * GitHub, the page of one app, or a site that lists many.
+ * GitHub/GitLab/Codeberg/F-Droid/SourceForge, the page of one app, a feed,
+ * or a site that lists many.
  *
- * A page is asked for its files and, when it names none, its download buttons
- * are followed. Which file is the right one is read from the names: the newest
- * version, for as many devices as one file can serve. What the file really is
- * says only the file itself (AppPackage).
+ * A page is asked for its files and, when it names none, its download buttons,
+ * actions, meta-refresh redirects, and structured metadata are followed.
+ * Which file is the right one is read from the names: the newest version, for
+ * as many devices as one file can serve. What the file really is says only the
+ * file itself (AppPackage).
  */
 final class AppFinder
 {
@@ -27,14 +29,17 @@ final class AppFinder
     private const MOST = 80;
 
     /** Pages opened to learn which links of a list lead to apps. */
-    private const PROBES = 4;
+    private const PROBES = 5;
 
     /** Download buttons tried on one page, and pages behind them. */
-    private const BUTTONS = 8;
+    private const BUTTONS = 10;
     private const DEEPER = 3;
 
-    /** Nothing a store should ever hand out, whatever page offers it. */
-    private const NEVER = '/crack|keygen|key-?gen|activat|patch|serial|loader|\bkms/i';
+    /** Nothing a store should ever hand out, whatever page offers it (English + Persian). */
+    private const NEVER = '/crack|keygen|key-?gen|activator|pre-?activated|serial|\bkms|(?<![a-z])(?:patch(?:ed|er)?|loader|mod|modded|hack|hacked|unlock(?:ed)?|repack)(?![a-z])|کرک|(?<![\p{L}])(?:مود|مودشده|هک|هک[\x{200C} ]?شده|آنلاک|فعال[\x{200C} ]?ساز|کیجن|پچ|سریال)(?![\p{L}])/iu';
+
+    /** Buttons pointing to data bundles or non-target OS installers, skipped before probing. */
+    private const SKIP_BUTTON = '/(?<![a-z])(?:obb|xapk|apks|apkm|dmg|pkg|ipa|ios|macos|linux|appimage|deb|rpm|flatpak|snap|tar\.gz|tar\.xz|source\s*code)(?![a-z])|فایل\s*دیتا|دیتا|آیفون|مک[\x{200C} ]?اواس|لینوکس/iu';
 
     /** The processor a file is for, as names write it. */
     private const PROCESSOR = '/(?<![a-z0-9])(?:arm64(?:-?v8a)?|aarch64|armeabi(?:-?v7a)?|arm-?v[78]a?(?:hf)?|arm(?:32)?|x86[_-]64|x86|x64|amd64|win(?:dows)?[_-]?(?:64|32|x64|x86)|ia32|i[36]86|(?:64|32)[ _-]?bit|universal|noarch|all)(?![a-z0-9])/i';
@@ -51,13 +56,16 @@ final class AppFinder
     /** Not for phones. */
     private const SPECIAL = '(?:android)?-?tv|wear(?:os)?|automotive|car';
 
-    private const DOWNLOAD = '/(?:^| )(?:دانلود|دریافت|نصب|downloads?|dl|get|apk|exe|installer|setup)(?: |$)/u';
+    private const DOWNLOAD = '/(?:^| )(?:دانلود|دریافت|نصب|downloads?|dl|get|apk|exe|msi|installer|setup)(?: |$)/u';
 
     /** Words of download buttons and file names that name no app; in SongNames::plain spelling. */
     private const GENERIC = ['دانلود', 'دریافت', 'نصب', 'نصبی', 'لینک', 'لینکهای', 'مستقیم', 'غیرمستقیم', 'فایل', 'فایلهای', 'نسخه', 'ورژن', 'برنامه', 'اپلیکیشن', 'اپ', 'نرم', 'افزار', 'نرمافزار', 'بازی',
         'اندروید', 'ویندوز', 'کامپیوتر', 'رایگان', 'کم', 'حجم', 'مگابایت', 'مگ', 'سرور', 'کمکی', 'اصلی', 'برای', 'از', 'با', 'و', 'به', 'یا', 'در', 'جدید', 'جدیدترین', 'اخرین', 'اخر', 'رسمی', 'بیت', 'بیتی', 'معماری', 'گوشی', 'گوشیهای', 'ها', 'های', 'کنید', 'اینجا',
+        'ایران', 'ایرانی', 'اورجینال', 'سالم', 'افلاین', 'انلاین', 'دوم', 'اول', 'سوم', 'مخصوص', 'پردازنده', 'تست', 'نصاب', 'موبایل', 'تبلت', 'سیستم', 'دسکتاپ', 'رایانه', 'اینه', 'مستقل', 'پیشنهادی', 'بهترین', 'کامل', 'گیتهاب', 'گیتلب', 'افدروید', 'ریلیز', 'گیت', 'هاب', 'لب', 'اف', 'دروید',
         'download', 'downloads', 'dl', 'get', 'install', 'installer', 'setup', 'apk', 'exe', 'msi', 'file', 'direct', 'link', 'for', 'android', 'windows', 'win', 'pc', 'desktop', 'mobile', 'phone', 'app', 'apps', 'application', 'free', 'latest', 'version', 'ver', 'new', 'official',
-        'mb', 'gb', 'kb', 'bit', 'server', 'mirror', 'here', 'click', 'now', 'the', 'and', 'or', 'our', 'to', 'from', 'release', 'signed', 'final', 'stable', 'full', 'portable', 'universal', 'arm', 'all', 'com', 'org', 'net', 'io', 'www'];
+        'mb', 'gb', 'kb', 'bit', 'server', 'mirror', 'here', 'click', 'now', 'the', 'and', 'or', 'our', 'to', 'from', 'on', 'it', 'release', 'releases', 'assets', 'repo', 'repository', 'source', 'signed', 'final', 'stable', 'full', 'portable', 'universal', 'arm', 'all', 'com', 'org', 'net', 'io', 'www',
+        'github', 'gitlab', 'codeberg', 'fdroid', 'f', 'droid', 'sourceforge',
+        'fast', 'safe', 'start', 'original', 'arm64', 'armv7', 'armeabi', 'aarch64', '64bit', '32bit', 'x64', 'x86', 'amd64', 'win64', 'win32', 'cdn', 'button'];
 
     /** @var array<string, array> what was at the addresses opened in this run, without the pages themselves */
     private static array $opened = [];
@@ -78,16 +86,32 @@ final class AppFinder
      */
     public static function look(string $address, array $platforms, array $state = [], bool $robots = true): array
     {
+        if (($state['mode'] ?? '') === 'feed' && !empty($state['feed'])) {
+            try {
+                $feedPage = WebReader::page($state['feed'], $robots);
+                $listed = $feedPage->isFeed() ? self::fromFeed($feedPage) : [];
+                if ($listed) return ['apps' => $listed, 'offers' => true, 'state' => $state];
+            } catch (WebTrouble $e) {
+                if ($e->passing) throw $e;
+            }
+        }
         if (($state['mode'] ?? '') === 'links' && !empty($state['shape'])) {
             $listed = self::listed(SitePages::groups(WebReader::page($address, $robots))[$state['shape']] ?? []);
             if ($listed) return ['apps' => $listed, 'offers' => true, 'state' => $state];
         }
         $opened = self::read($address, $robots);
         self::$opened[$address] = ['page' => null] + $opened;
+        if ($opened['how'] === 'feed') {
+            return ['apps' => $opened['offers'], 'offers' => true, 'state' => ['mode' => 'feed', 'feed' => $address, 'title' => $opened['title']]];
+        }
         $apps = self::apps($opened, $platforms);
         // What stands in the frame of every page is the site's own app; a list counts for more.
         $list = $opened['page'] && (!$apps || $opened['framed']) ? self::links($opened['page']) : null;
         if ($list) return ['apps' => $list['apps'], 'offers' => true, 'state' => ['mode' => 'links', 'shape' => $list['shape'], 'title' => $opened['title']]];
+        if (!$apps && $opened['page']) {
+            $feed = self::feedOffers($opened['page'], $robots);
+            if ($feed) return ['apps' => $feed['apps'], 'offers' => true, 'state' => ['mode' => 'feed', 'feed' => $feed['url'], 'title' => $opened['title']]];
+        }
         if (!$apps) {
             throw new WebTrouble($opened['files'] ? 'اینجا فایل نصبی برای سیستم‌عامل‌هایی که انتخاب کرده‌اید نیست' : 'در این صفحه فایل نصبی برنامه (APK، EXE یا MSI) پیدا نشد');
         }
@@ -160,16 +184,40 @@ final class AppFinder
     private static function read(string $address, bool $robots): array
     {
         if (preg_match('~^https?://(?:www\.)?github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?(?:[/?#]|$)~i', $address, $m)) return self::github($m[1], $m[2]);
+        if (preg_match('~^https?://(?:www\.)?gitlab\.com/([\w.-]+(?:/[\w.-]+)+?)(?:/-/.*|\.git)?(?:[?#]|$)~i', $address, $m)) return self::gitlab($m[1]);
+        if (preg_match('~^https?://(?:www\.)?codeberg\.org/([\w.-]+)/([\w.-]+?)(?:\.git)?(?:[/?#]|$)~i', $address, $m)) return self::codeberg($m[1], $m[2]);
+        if (preg_match('~^https?://(?:www\.)?f-droid\.org/(?:[a-z_-]+/)?packages/([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)(?:/|$|\?)~i', $address, $m)) return self::fdroid($m[1], $address, $robots);
+        if (preg_match('~^https?://(?:www\.)?sourceforge\.net/projects/([A-Za-z0-9._-]+)(?:/|$|\?)~i', $address, $m)) return self::sourceforge($m[1]);
+
         $page = WebReader::page($address, $robots);
         if (!WebPage::isText($page->type)) {
             $platform = self::platform($page->type, $page->name);
             if ($platform === null) throw new WebTrouble('این نشانی نه صفحه است و نه فایل نصبی برنامه');
             return ['how' => 'file', 'title' => null, 'about' => null, 'pictures' => [], 'framed' => false, 'files' => [self::file($address, $page->name, $platform, null)], 'page' => null];
         }
+        if ($page->isFeed()) {
+            $offers = self::fromFeed($page);
+            if ($offers) return ['how' => 'feed', 'title' => $page->title(), 'about' => null, 'pictures' => [], 'framed' => false, 'files' => [], 'offers' => $offers, 'page' => null];
+        }
+        $ld = $page->structuredApp();
         $files = self::onPage($page);
         $inside = array_values(array_filter($files, fn ($file) => !$file['frame'])) ?: self::behind($page, $robots);
-        return ['how' => 'page', 'title' => $page->title(), 'about' => $page->describes(), 'pictures' => array_values(array_filter([$page->picture(), $page->icon()])),
-            'framed' => !$inside && $files, 'files' => $inside ?: $files, 'page' => $page];
+        $pictures = array_values(array_unique(array_filter([$page->picture(), $ld['picture'], $page->icon()])));
+        return [
+            'how' => 'page',
+            'title' => $page->title() ?? $ld['name'],
+            'about' => $page->describes() ?? $ld['about'],
+            'pictures' => $pictures,
+            'framed' => !$inside && $files,
+            'files' => $inside ?: $files,
+            'page' => $page,
+        ];
+    }
+
+    /** Whether [url] points to a known software release platform that AppFinder can read natively. */
+    private static function isReleaseHost(string $url): bool
+    {
+        return (bool)preg_match('~^https?://(?:www\.)?(?:github\.com/[\w.-]+/[\w.-]+|gitlab\.com/[\w.-]+/[\w.-]+|codeberg\.org/[\w.-]+/[\w.-]+|f-droid\.org/(?:[a-z_-]+/)?packages/[A-Za-z0-9._-]+|sourceforge\.net/projects/[A-Za-z0-9._-]+)~i', $url);
     }
 
     // ── Files ──────────────────────────────────────────────────────────────
@@ -201,28 +249,60 @@ final class AppFinder
         return $found;
     }
 
-    /** Files behind buttons: at addresses that do not name one, or on a page in between. */
+    /** Files behind buttons, data-url actions, meta-refresh, Schema.org downloadUrl, or official release links. */
     private static function behind(WebPage $page, bool $robots, bool $deeper = true): array
     {
         $found = [];
         $pages = [];
-        foreach (self::buttons($page) as $link) {
+        $candidates = [];
+        $add = function (string $url, string $text) use (&$candidates, $page) {
+            if ($url === $page->url || isset($candidates[$url])) return;
+            $check = $text . ' ' . rawurldecode((string)parse_url($url, PHP_URL_PATH));
+            if (preg_match(self::NEVER, $check) || preg_match(self::SKIP_BUTTON, $check)) return;
+            $candidates[$url] = ['url' => $url, 'text' => $text];
+        };
+        if (($refresh = $page->metaRefresh()) !== null) $add($refresh, 'download');
+        foreach ($page->structuredApp()['files'] as $u) $add($u, 'download');
+        foreach ($page->actions() as $action) {
+            if (!$action['frame']) $add($action['url'], $action['text']);
+        }
+        foreach (self::buttons($page) as $link) $add($link['url'], $link['text']);
+
+        foreach (array_slice(array_values($candidates), 0, self::BUTTONS) as $link) {
+            if ($deeper && self::isReleaseHost($link['url']) && WebReader::site($link['url']) !== WebReader::site($page->url)) {
+                try {
+                    $external = self::read($link['url'], $robots);
+                    if ($external['files']) return $external['files'];
+                } catch (WebTrouble $e) {
+                    continue;
+                }
+            }
             try {
                 $about = WebReader::about($link['url'], $robots, $page->url);
             } catch (WebTrouble $e) {
                 continue;
             }
             if (WebPage::isText($about['type'])) {
-                if (SitePages::near($about['url'], $page->url)) $pages[$about['url']] = true;
+                if (SitePages::near($about['url'], $page->url) || self::isReleaseHost($about['url'])) $pages[$about['url']] = true;
                 continue;
             }
             $platform = self::platform($about['type'], $about['name']);
-            if ($platform !== null && !preg_match(self::NEVER, $about['name'])) $found[] = self::file($link['url'], $about['name'], $platform, $page->url, $link['text']);
+            if ($platform !== null && !preg_match(self::NEVER, $about['name'] . ' ' . $link['text'])) {
+                $found[] = self::file($link['url'], $about['name'], $platform, $page->url, $link['text']);
+            }
         }
         if ($found || !$deeper) return $found;
         foreach (array_slice(array_keys($pages), 0, self::DEEPER) as $url) {
+            if (self::isReleaseHost($url) && WebReader::site($url) !== WebReader::site($page->url)) {
+                try {
+                    $external = self::read($url, $robots);
+                    if ($external['files']) return $external['files'];
+                } catch (WebTrouble $e) {
+                    continue;
+                }
+            }
             try {
-                $inside = WebReader::page($url, $robots);
+                $inside = WebReader::page($url, $robots, 30, $page->url);
             } catch (WebTrouble $e) {
                 continue;
             }
@@ -238,20 +318,31 @@ final class AppFinder
      */
     private static function buttons(WebPage $page): array
     {
-        $own = array_flip(SongNames::words((string)$page->title(), false));
+        $title = (string)$page->title();
+        $own = array_flip(SongNames::words($title, false));
         $generic = array_flip(self::GENERIC);
         $found = [];
         foreach ($page->links() as $link) {
             if ($link['frame'] || $link['url'] === $page->url) continue;
+            $check = $link['text'] . ' ' . rawurldecode((string)parse_url($link['url'], PHP_URL_PATH));
+            if (preg_match(self::NEVER, $check) || preg_match(self::SKIP_BUTTON, $check)) continue;
             $path = SongNames::plain(rawurldecode((string)parse_url($link['url'], PHP_URL_PATH)));
-            if (!preg_match(self::DOWNLOAD, SongNames::plain($link['text']) . ' ' . $path)) continue;
-            foreach (SongNames::words($link['text'], false) as $word) {
-                if (!isset($own[$word]) && !isset($generic[$word]) && !preg_match('/\d/', $word)) continue 2;
+            $plainText = SongNames::plain($link['text']);
+            if (!preg_match(self::DOWNLOAD, $plainText . ' ' . $path) && !self::isReleaseHost($link['url'])) continue;
+            $words = SongNames::words($link['text'], false);
+            $unknown = 0;
+            foreach ($words as $word) {
+                if (isset($own[$word]) || isset($generic[$word]) || preg_match('/\d/', $word)) continue;
+                if ($title !== '' && SongNames::answers($word, $title) >= 1.0) continue;
+                $unknown++;
             }
+            // Reject buttons naming another app ("دانلود رادیو"); allow 1 benign qualifier on multi-word direct/mirror buttons.
+            $strongSignal = (bool)preg_match('/مستقیم|سرور|direct|mirror|apk|exe|msi|arm64|64|32/iu', $plainText . ' ' . $path);
+            if ($unknown > ($strongSignal && count($words) >= 3 ? 1 : 0)) continue;
             $found[] = $link;
         }
         // The buttons for one of the platforms before "all downloads".
-        usort($found, fn ($a, $b) => preg_match('/android|apk|win|exe|اندروید|ویندوز/iu', $b['text'] . $b['url']) <=> preg_match('/android|apk|win|exe|اندروید|ویندوز/iu', $a['text'] . $a['url']));
+        usort($found, fn ($a, $b) => preg_match('/android|apk|win|exe|msi|اندروید|ویندوز/iu', $b['text'] . $b['url']) <=> preg_match('/android|apk|win|exe|msi|اندروید|ویندوز/iu', $a['text'] . $a['url']));
         return array_slice($found, 0, self::BUTTONS);
     }
 
@@ -269,7 +360,7 @@ final class AppFinder
                 if ($own) $keys = [$own[0] => $keys[$own[0]]];
             }
             // A project's release is one app, whatever it calls the files.
-            if ($opened['how'] === 'github') {
+            if (in_array($opened['how'], ['github', 'gitlab', 'codeberg', 'fdroid', 'sourceforge'], true)) {
                 uasort($keys, fn ($a, $b) => count($b) <=> count($a));
                 $keys = array_slice($keys, 0, 1, true);
             }
@@ -310,14 +401,17 @@ final class AppFinder
     private static function bare(string $name): string
     {
         $name = preg_replace('/\.(?:apk|exe|msi)$/i', '', $name);
-        // "Telegram-v11.2(Farsroid.Com)", "Telegram.5.8_Soft98.iR"
-        $name = preg_replace('/[(\[][^)\]]*\.[a-z]{2,4}[)\]]|[_\s@-](?:www\.)?[a-z0-9-]+\.(?:com|ir|net|org|co|info|me|app)$/i', ' ', $name);
+        // Strip site stamps in brackets, at start ("Soft98.iR-WinRAR-7.01"), or at end ("Telegram.5.8_Soft98.iR").
+        $domains = '(?:com|ir|net|org|co|info|me|app|site|xyz|top|cc|pro|club|download)';
+        $name = preg_replace('/[(\[][^)\]]*\.[a-z]{2,4}[)\]]/i', ' ', $name);
+        $name = preg_replace('/^(?:www\.)?[a-z0-9-]+\.' . $domains . '[_\s@-]+/i', ' ', $name);
+        $name = preg_replace('/[_\s@-](?:www\.)?[a-z0-9-]+\.' . $domains . '$/i', ' ', $name);
         return preg_replace([self::PROCESSOR, self::VERSION, self::EARLY, '/\+/'], [' ', ' ', ' ', ' plus '], $name);
     }
 
     public static function version(string $name): ?string
     {
-        return preg_match(self::VERSION, (string)preg_replace(self::PROCESSOR, ' ', $name), $m) ? strtr($m[1], '_', '.') : null;
+        return preg_match(self::VERSION, (string)preg_replace(self::PROCESSOR, ' ', SongNames::digits($name)), $m) ? strtr($m[1], '_', '.') : null;
     }
 
     /** Whether [title] names the app the files of [key] are of. */
@@ -336,10 +430,20 @@ final class AppFinder
     public static function named(string $title): string
     {
         $text = WebPage::line($title);
-        $bare = preg_replace('/^(?:دانلود|دریافت|download)\s+/iu', '', $text);
+        $parts = preg_split('/\s*[|»•]\s*/u', $text) ?: [$text];
+        if (count($parts) > 1 && !preg_match('/^(?:دانلود|دریافت|download)\b/iu', $parts[0])) {
+            foreach (array_slice($parts, 1) as $segment) {
+                if (preg_match('/^(?:دانلود|دریافت|download)\b/iu', $segment)) {
+                    $text = $segment;
+                    break;
+                }
+            }
+        }
+        $bare = preg_replace('/^(?:دانلود|دریافت|download)\s+/iu', '', SongNames::digits($text));
         $bare = preg_replace('/^(?:(?:رایگان|آخرین|جدیدترین|نسخه(?:‌?ی| ی)?|برنامه(?:‌?ی| ی)?|نرم[\x{200C} ]?افزار|اپلیکیشن|بازی)\s+)+(?=\S)/u', '', $bare);
         $bare = preg_replace('/\s+(?:v\.?\s?|نسخه(?:‌?ی| ی)?\s+|ورژن\s+)?\d+(?:\.\d+)+.*$/iu', '', $bare);
         $bare = preg_replace('/\s*(?:[–—|»•:]|\s-)\s.*$/u', '', $bare);
+        $bare = preg_replace('/\s+(?:برای\s+(?:اندروید|ویندوز|کامپیوتر|گوشی)|(?:apk|exe)\s+download|free\s+download|for\s+(?:android|windows)).*$/iu', '', $bare);
         $bare = preg_replace('/^[\s\-–—|:،]+|[\s\-–—|:،]+$/u', '', $bare);
         return mb_substr($bare !== '' ? $bare : $text, 0, 80);
     }
@@ -351,13 +455,13 @@ final class AppFinder
         return mb_substr($bare !== '' ? $bare : $name, 0, 80);
     }
 
-    // ── Lists ──────────────────────────────────────────────────────────────
+    // ── Lists & Feeds ──────────────────────────────────────────────────────
 
     /** The links of [page] that lead to apps, found out by opening one of each likely kind. */
     private static function links(WebPage $page): ?array
     {
         $groups = SitePages::groups($page);
-        foreach (array_slice(SitePages::likely($groups, '/دانلود|برنامه|نرم|بازی|android|download|apps?\b|software|apk/iu'), 0, self::PROBES) as $shape) {
+        foreach (array_slice(SitePages::likely($groups, '/دانلود|برنامه|نرم|بازی|اندروید|ویندوز|android|windows|download|apps?\b|software|apk|packages/iu'), 0, self::PROBES) as $shape) {
             $links = array_values(array_filter($groups[$shape], fn ($link) => !$link['frame'])) ?: $groups[$shape];
             // One link is no list.
             if (count($links) < 2) continue;
@@ -381,21 +485,82 @@ final class AppFinder
         return array_slice($found, 0, self::MOST);
     }
 
-    // ── GitHub ─────────────────────────────────────────────────────────────
+    private static function fromFeed(WebPage $feed): array
+    {
+        $found = [];
+        foreach ($feed->entries() as $entry) {
+            if ($entry['url'] === '') continue;
+            $name = self::named($entry['title']);
+            if ($name === '') continue;
+            $found[] = ['url' => $entry['url'], 'name' => $name, 'data' => array_filter(['title' => $entry['title'], 'picture' => $entry['picture']])];
+            if (count($found) >= self::MOST) break;
+        }
+        return $found;
+    }
 
-    /** The newest release of a project, from GitHub's own interface for programs. */
+    private static function feedOffers(WebPage $page, bool $robots): ?array
+    {
+        $own = rtrim(preg_replace('#[?\#].*$#', '', $page->url), '/');
+        $root = (parse_url($page->url, PHP_URL_PATH) ?: '/') === '/';
+        $try = array_filter($page->feeds(), fn ($feed) => $root || strncmp(rawurldecode($feed), rawurldecode($own) . '/', strlen(rawurldecode($own)) + 1) === 0);
+        if (!$try && preg_match('#/wp-(?:content|includes)/#', $page->body)) $try = ["$own/feed/"];
+        foreach (array_slice(array_values($try), 0, 2) as $url) {
+            try {
+                $feed = WebReader::page($url, $robots);
+                $apps = $feed->isFeed() ? self::fromFeed($feed) : [];
+                if ($apps) return ['url' => $feed->url, 'apps' => $apps];
+            } catch (WebTrouble $e) {
+                continue;
+            }
+        }
+        return null;
+    }
+
+    // ── GitHub, GitLab, Codeberg, F-Droid, SourceForge ─────────────────────
+
+    /** The newest release of a project, from GitHub's API with automatic HTML fallback on rate limit. */
     private static function github(string $owner, string $project): array
     {
         $api = rtrim((string)config('agent.github_api', 'https://api.github.com'), '/') . '/repos/' . rawurlencode($owner) . '/' . rawurlencode($project);
-        $about = self::json($api);
+        $token = (string)config('agent.github_token', env('GITHUB_TOKEN', ''));
+        $headers = $token !== '' ? ["Authorization: Bearer $token", 'Accept: application/vnd.github+json'] : ['Accept: application/vnd.github+json'];
+        try {
+            $about = self::json($api, $headers);
+        } catch (WebTrouble $e) {
+            if ($e->status === 403) return self::githubHtml($owner, $project);
+            throw $e;
+        }
         if (!$about) throw new WebTrouble('این پروژه در GitHub پیدا نشد');
-        $release = self::json("$api/releases/latest");
-        // Projects that call every release a test have no "latest".
-        if (!$release) foreach (self::json("$api/releases?per_page=5") ?? [] as $one) if (is_array($one) && !empty($one['assets'])) {
-            $release = $one;
-            break;
+        try {
+            $release = self::json("$api/releases/latest", $headers);
+            $files = $release ? self::githubAssets($release) : [];
+            // Projects that tag prereleases or ship separate platform releases need a look at recent releases.
+            if (!$files) {
+                $recent = self::json("$api/releases?per_page=8", $headers) ?? [];
+                foreach ([false, true] as $allowPre) {
+                    foreach ($recent as $one) {
+                        if (!is_array($one) || empty($one['assets']) || (!empty($one['prerelease']) && !$allowPre)) continue;
+                        $candidate = self::githubAssets($one);
+                        if ($candidate) {
+                            $release = $one;
+                            $files = $candidate;
+                            break 2;
+                        }
+                    }
+                }
+            }
+        } catch (WebTrouble $e) {
+            if ($e->status === 403) return self::githubHtml($owner, $project);
+            throw $e;
         }
         if (!$release) throw new WebTrouble('این پروژه در GitHub فایلی منتشر نکرده است');
+        $words = fn ($text) => is_string($text) && trim($text) !== '' ? WebPage::line($text) : null;
+        return ['how' => 'github', 'title' => $words($about['name'] ?? null) ?? $project, 'about' => $words($about['description'] ?? null),
+            'pictures' => array_values(array_filter([$about['owner']['avatar_url'] ?? null], 'is_string')), 'framed' => false, 'files' => $files, 'page' => null];
+    }
+
+    private static function githubAssets(array $release): array
+    {
         $files = [];
         foreach (is_array($release['assets'] ?? null) ? $release['assets'] : [] as $asset) {
             $name = (string)($asset['name'] ?? '');
@@ -403,19 +568,179 @@ final class AppFinder
             if ($platform === null || !is_string($asset['browser_download_url'] ?? null)) continue;
             $files[] = ['version' => self::version((string)($release['tag_name'] ?? '')) ?? self::version($name)] + self::file($asset['browser_download_url'], $name, $platform, $release['html_url'] ?? null);
         }
-        $words = fn ($text) => is_string($text) && trim($text) !== '' ? WebPage::line($text) : null;
-        return ['how' => 'github', 'title' => $words($about['name'] ?? null) ?? $project, 'about' => $words($about['description'] ?? null),
-            'pictures' => array_values(array_filter([$about['owner']['avatar_url'] ?? null], 'is_string')), 'framed' => false, 'files' => $files, 'page' => null];
+        return $files;
     }
 
-    private static function json(string $url): ?array
+    /** HTML fallback when GitHub API returns 403 rate limit (60 req/hr unauthenticated). */
+    private static function githubHtml(string $owner, string $project): array
+    {
+        $web = rtrim((string)config('agent.github_web', 'https://github.com'), '/');
+        $repoPath = rawurlencode($owner) . '/' . rawurlencode($project);
+        $latest = WebReader::page("$web/$repoPath/releases/latest", false);
+        $files = self::onPage($latest);
+        $tag = preg_match('#/releases/tag/([^/?\#]+)#', $latest->url, $m) ? rawurldecode($m[1]) : null;
+        if (!$files && $tag !== null) {
+            try {
+                $expanded = WebReader::page("$web/$repoPath/releases/expanded_assets/" . rawurlencode($tag), false, 30, $latest->url);
+                $files = self::onPage($expanded);
+            } catch (WebTrouble $e) {
+                // Keep whatever was on the release page.
+            }
+        }
+        if ($tag !== null) {
+            $ver = self::version($tag);
+            foreach ($files as $i => $f) if ($f['version'] === null && $ver !== null) $files[$i]['version'] = $ver;
+        }
+        if (!$files) throw new WebTrouble('GitHub فعلا به این سرور جواب نمی‌دهد؛ کمی بعد دوباره امتحان می‌شود', true, 403);
+        return ['how' => 'github', 'title' => $project, 'about' => $latest->describes(), 'pictures' => array_values(array_filter([$latest->picture()])), 'framed' => false, 'files' => $files, 'page' => null];
+    }
+
+    /** GitLab public releases API (gitlab.com/group/project). */
+    private static function gitlab(string $projectPath): array
+    {
+        $api = rtrim((string)config('agent.gitlab_api', 'https://gitlab.com/api/v4'), '/');
+        $encoded = rawurlencode(trim($projectPath, '/'));
+        $about = self::json("$api/projects/$encoded");
+        $releases = self::json("$api/projects/$encoded/releases?per_page=5") ?? [];
+        $files = [];
+        foreach ($releases as $release) {
+            if (!is_array($release)) continue;
+            $tag = (string)($release['tag_name'] ?? '');
+            $from = is_string($release['_links']['self'] ?? null) ? $release['_links']['self'] : null;
+            foreach ((array)($release['assets']['links'] ?? []) as $link) {
+                if (!is_array($link)) continue;
+                $url = is_string($link['direct_asset_url'] ?? null) ? $link['direct_asset_url'] : (is_string($link['url'] ?? null) ? $link['url'] : null);
+                if ($url === null) continue;
+                $name = basename(rawurldecode((string)parse_url($url, PHP_URL_PATH))) ?: (string)($link['name'] ?? '');
+                $platform = self::platform('', $name);
+                if ($platform === null) continue;
+                $files[] = ['version' => self::version($tag) ?? self::version($name)] + self::file($url, $name, $platform, $from, (string)($link['name'] ?? ''));
+            }
+            if (!$files && is_string($release['description'] ?? null)) {
+                $descPage = new WebPage($from ?? "https://gitlab.com/$projectPath", 'text/html', $release['description']);
+                foreach (self::onPage($descPage) as $f) {
+                    $files[] = ['version' => self::version($tag) ?? $f['version']] + $f;
+                }
+            }
+            if ($files) break;
+        }
+        if (!$files) throw new WebTrouble('این پروژه در GitLab فایل نصبی منتشر نکرده است');
+        $name = is_string($about['name'] ?? null) ? WebPage::line($about['name']) : basename($projectPath);
+        $desc = is_string($about['description'] ?? null) ? WebPage::line($about['description']) : null;
+        return ['how' => 'gitlab', 'title' => $name, 'about' => $desc, 'pictures' => array_values(array_filter([$about['avatar_url'] ?? null], 'is_string')), 'framed' => false, 'files' => $files, 'page' => null];
+    }
+
+    /** Codeberg / Forgejo public releases API (codeberg.org/owner/repo). */
+    private static function codeberg(string $owner, string $project): array
+    {
+        $api = rtrim((string)config('agent.codeberg_api', 'https://codeberg.org/api/v1'), '/') . '/repos/' . rawurlencode($owner) . '/' . rawurlencode($project);
+        $about = self::json($api);
+        if (!$about) throw new WebTrouble('این پروژه در Codeberg پیدا نشد');
+        $releases = self::json("$api/releases?limit=5") ?? [];
+        $files = [];
+        foreach ($releases as $release) {
+            if (!is_array($release) || empty($release['assets'])) continue;
+            $files = self::githubAssets($release);
+            if ($files) break;
+        }
+        if (!$files) throw new WebTrouble('این پروژه در Codeberg فایل نصبی منتشر نکرده است');
+        $words = fn ($text) => is_string($text) && trim($text) !== '' ? WebPage::line($text) : null;
+        return ['how' => 'codeberg', 'title' => $words($about['name'] ?? null) ?? $project, 'about' => $words($about['description'] ?? null),
+            'pictures' => array_values(array_filter([$about['avatar_url'] ?? ($about['owner']['avatar_url'] ?? null)], 'is_string')), 'framed' => false, 'files' => $files, 'page' => null];
+    }
+
+    /** F-Droid official package API (f-droid.org/packages/<id>/). */
+    private static function fdroid(string $pkg, string $address, bool $robots): array
+    {
+        $base = rtrim((string)config('agent.fdroid_api', 'https://f-droid.org'), '/');
+        $data = self::json("$base/api/v1/packages/" . rawurlencode($pkg));
+        if (!$data || empty($data['packages']) || !is_array($data['packages'])) {
+            throw new WebTrouble('این برنامه در F-Droid پیدا نشد');
+        }
+        $suggested = (int)($data['suggestedVersionCode'] ?? 0);
+        $files = [];
+        foreach ($data['packages'] as $p) {
+            if (!is_array($p) || empty($p['versionCode'])) continue;
+            $code = (int)$p['versionCode'];
+            if ($suggested > 0 && $code !== $suggested) continue;
+            $ver = is_string($p['versionName'] ?? null) ? $p['versionName'] : (string)$code;
+            $name = "{$pkg}_{$code}.apk";
+            $files[] = ['version' => self::version($ver) ?? $ver] + self::file("$base/repo/$name", $name, 'android', $address);
+        }
+        if (!$files) {
+            $first = $data['packages'][0];
+            $code = (int)($first['versionCode'] ?? 0);
+            if ($code > 0) {
+                $ver = is_string($first['versionName'] ?? null) ? $first['versionName'] : (string)$code;
+                $name = "{$pkg}_{$code}.apk";
+                $files[] = ['version' => self::version($ver) ?? $ver] + self::file("$base/repo/$name", $name, 'android', $address);
+            }
+        }
+        if (!$files) throw new WebTrouble('در F-Droid فایل APK برای این برنامه پیدا نشد');
+        $title = $pkg;
+        $about = null;
+        $pictures = [];
+        try {
+            $htmlUrl = $base === 'https://f-droid.org' ? $address : "$base/en/packages/" . rawurlencode($pkg) . '/';
+            $html = WebReader::page($htmlUrl, $robots);
+            $title = $html->title() ?? $title;
+            $about = $html->describes();
+            $pictures = array_values(array_filter([$html->picture(), $html->icon()]));
+        } catch (WebTrouble $e) {
+            // Package API alone is enough; APK carries name and icon inside.
+        }
+        return ['how' => 'fdroid', 'title' => $title, 'about' => $about, 'pictures' => $pictures, 'framed' => false, 'files' => $files, 'page' => null];
+    }
+
+    /** SourceForge project best_release.json & RSS feed (sourceforge.net/projects/<name>/). */
+    private static function sourceforge(string $project): array
+    {
+        $web = rtrim((string)config('agent.sourceforge_web', 'https://sourceforge.net'), '/');
+        $slug = rawurlencode($project);
+        $files = [];
+        $best = self::json("$web/projects/$slug/best_release.json");
+        if ($best) {
+            $releases = array_filter([
+                $best['platform_releases']['windows'] ?? null,
+                $best['release'] ?? null,
+            ], 'is_array');
+            foreach ($releases as $rel) {
+                $url = is_string($rel['url'] ?? null) ? $rel['url'] : null;
+                $fname = is_string($rel['filename'] ?? null) ? basename($rel['filename']) : '';
+                $platform = self::platform('', $fname);
+                if ($url !== null && $platform !== null && !preg_match(self::NEVER, $fname)) {
+                    $files[] = self::file($url, $fname, $platform, "$web/projects/$slug/");
+                }
+            }
+        }
+        if (!$files) {
+            try {
+                $rss = WebReader::page("$web/projects/$slug/rss", false);
+                foreach ($rss->entries() as $entry) {
+                    $url = $entry['url'];
+                    $path = preg_replace('#/download$#i', '', rawurldecode((string)parse_url($url, PHP_URL_PATH)));
+                    $fname = basename($path);
+                    $platform = self::platform('', $fname);
+                    if ($platform === null || preg_match(self::NEVER, $fname)) continue;
+                    $files[] = self::file($url, $fname, $platform, "$web/projects/$slug/");
+                    if (count($files) >= 12) break;
+                }
+            } catch (WebTrouble $e) {
+                // Fall through to error below.
+            }
+        }
+        if (!$files) throw new WebTrouble('در این پروژهٔ SourceForge فایل نصبی پیدا نشد');
+        return ['how' => 'sourceforge', 'title' => $project, 'about' => null, 'pictures' => [], 'framed' => false, 'files' => $files, 'page' => null];
+    }
+
+    private static function json(string $url, array $headers = []): ?array
     {
         try {
-            $data = json_decode(WebReader::page($url, false)->body, true);
+            $data = json_decode(WebReader::page($url, false, 30, null, $headers)->body, true);
         } catch (WebTrouble $e) {
             if ($e->status === 404) return null;
-            // 60 questions an hour, shared by everybody behind this address.
-            if ($e->status === 403) throw new WebTrouble('GitHub فعلا به این سرور جواب نمی‌دهد؛ کمی بعد دوباره امتحان می‌شود', true, 403);
+            // Rate-limited APIs (e.g. GitHub's 60 req/hr unauthenticated limit) are passing troubles; GitHub falls back to HTML above.
+            if ($e->status === 403) throw new WebTrouble('سایت فعلا به این سرور جواب نمی‌دهد؛ کمی بعد دوباره امتحان می‌شود', true, 403);
             throw $e;
         }
         return is_array($data) ? $data : null;

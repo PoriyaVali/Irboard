@@ -13,7 +13,7 @@ $dir = getenv('LITTLE_SITE');
 $uri = $_SERVER['REQUEST_URI'];
 $range = $_SERVER['HTTP_RANGE'] ?? null;
 file_put_contents("$dir/log", json_encode([
-    'uri' => $uri, 'range' => $range, 'from' => $_SERVER['HTTP_REFERER'] ?? null, 'agent' => $_SERVER['HTTP_USER_AGENT'] ?? null,
+    'uri' => $uri, 'range' => $range, 'from' => $_SERVER['HTTP_REFERER'] ?? null, 'agent' => $_SERVER['HTTP_USER_AGENT'] ?? null, 'cookie' => $_SERVER['HTTP_COOKIE'] ?? null,
 ]) . "\n", FILE_APPEND | LOCK_EX);
 
 $pages = json_decode((string)file_get_contents("$dir/site.json"), true) ?: [];
@@ -24,13 +24,23 @@ if ($page === null) {
     echo 'not here';
     return true;
 }
+if (!empty($page['need_browser']) && stripos((string)($_SERVER['HTTP_USER_AGENT'] ?? ''), 'Mozilla/5.0') === false) {
+    http_response_code(403);
+    echo 'blocked bot';
+    return true;
+}
+if (!empty($page['need_cookie']) && strpos((string)($_SERVER['HTTP_COOKIE'] ?? ''), (string)$page['need_cookie']) === false) {
+    http_response_code(403);
+    echo 'missing cookie';
+    return true;
+}
+foreach ($page['headers'] ?? [] as $header) header($header, false);
 if (isset($page['to'])) {
     header('Location: ' . $page['to'], true, 302);
     return true;
 }
 $body = isset($page['file']) ? (string)file_get_contents($page['file']) : (string)($page['body'] ?? '');
 header('Content-Type: ' . ($page['type'] ?? 'text/html; charset=UTF-8'));
-foreach ($page['headers'] ?? [] as $header) header($header);
 if (isset($page['status'])) {
     http_response_code($page['status']);
     echo $body;

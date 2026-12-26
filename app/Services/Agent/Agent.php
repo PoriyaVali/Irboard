@@ -139,7 +139,7 @@ final class Agent
         if ($address !== '') {
             if (!preg_match('#^https?://#i', $address)) $address = 'https://' . ltrim($address, '/');
             $address = WebReader::encoded($address);
-            if (!filter_var($address, FILTER_VALIDATE_URL) || strlen($address) > 1000) abort(422, 'این نشانی معتبر نیست');
+            if (!filter_var($address, FILTER_VALIDATE_URL) || strlen($address) > 2048) abort(422, 'این نشانی معتبر نیست');
         } elseif ($wanted === '') {
             abort(422, $kind === self::APPS ? 'نشانی صفحهٔ برنامه را وارد کنید' : 'نشانی سایت یا فهرست آهنگ‌ها را وارد کنید');
         }
@@ -395,7 +395,7 @@ final class Agent
     public static function searchable(string $kind): array
     {
         return DB::table('v2_agent_source')->where('kind', $kind)->where('enabled', 1)->whereNotNull('address')->orderBy('id')->get()
-            ->filter(fn ($s) => self::options($kind, self::unpack($s->options))['search'] && WebReader::site($s->address) !== 'github.com')->all();
+            ->filter(fn ($s) => self::options($kind, self::unpack($s->options))['search'] && !in_array(WebReader::site($s->address), ['github.com', 'gitlab.com', 'codeberg.org', 'sourceforge.net'], true))->all();
     }
 
     /** Pages of those sites that may be the [wanted] one, the likeliest first. */

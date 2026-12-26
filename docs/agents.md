@@ -53,32 +53,55 @@ a linked Telegram account get one message an hour at most (setting `notify`).
 
 ## Songs
 
-The address may be a site, a page of new songs, an album, an RSS feed, a
-playlist file or a folder of files. Of a list only the newest songs are taken
-at first; with the option `old` the older pages follow little by little.
+The address may be a site, a page of new songs, an album, an RSS/Atom feed, a
+WordPress REST API site, an M3U/M3U8 or PLS playlist file (excluding HLS `.ts`
+streams), a Bandcamp album/track page (`data-tralbum`), an Internet Archive
+audio item (`archive.org/details/...`), or a folder of files. Of a list only
+the newest songs are taken at first; with the option `old` the older pages
+follow little by little (using `rel="next"`, pager links, `/page/N/`, or
+`?page=N`).
 
-- Names come from the file's tags and the title of its page, cleaned of
-  adverts and site names. A song whose title or singer cannot be told, or that
-  is not what a wanted name asked for, waits whatever the source is set to.
-- `quality` is 128 or 320. Samples, files under 45 seconds and pages that only
-  look like files are left out; length and format are read from the file.
+- Names come from the file's tags, Schema.org JSON-LD (`MusicRecording`),
+  artist links, and the title of its page — cleaned of adverts, site stamps,
+  Persian ZWNJ variants, Persian/Arabic digits, and foreign video/audio
+  suffixes (`Official Audio`, `Lyric Video`, `(2025)`). A song whose title or
+  singer cannot be told, or that is not what a wanted name asked for, waits
+  whatever the source is set to.
+- `quality` is 128 or 320 (also recognizing Persian digits `۳۲۰`/`۱۲۸` and
+  `hq`/`lq`). Sticky/header site players do not hide a homepage's song list,
+  indirect audio download buttons and 1-hop interstitials are probed when no
+  direct `.mp3`/`.m4a` link appears, and query tokens on CDN links are kept.
+  Samples, files under 45 seconds and pages that only look like files are left
+  out; length and format are read from the file.
 - A song the library has is recognised by its content, or by singer, title and
   length in any spelling. A remix is another song.
-- The section is chosen from the admin's own by what page and file say, or by
-  where the singer's other songs are. `sections` fixes it.
+- The section is chosen from the admin's own by what page, JSON-LD genres and
+  file say, or by where the singer's other songs are. `sections` fixes it.
 - A picture that comes with many singers is the site's and is not used.
-- Wanted names are searched for on every site the panel has as a source. One
-  whose song came another way, from a site's own list or an admin, is found.
+- Wanted names are searched for on every site the panel has as a source (RSS
+  search, WP REST search, HTML search forms, `/?s=`, `/search/`, and Internet
+  Archive search), with automatic Persian↔English/Finglish fallback and
+  cross-script matching. One whose song came another way, from a site's own
+  list or an admin, is found.
 
 ## Apps
 
-The address may be the page of one app, a list of apps, a project on GitHub or
-the file itself.
+The address may be the page of one app, a single- or multi-category list of
+apps (including mixed-category homepages grouped via semantic post cards), an
+RSS/Atom feed, a project on GitHub (API with optional `GITHUB_TOKEN` and
+automatic HTML `/releases/latest` + `expanded_assets` fallback on 403 rate
+limit), GitLab, Codeberg, F-Droid, SourceForge, or the file itself. Official
+app landing pages linking out to those release hosts are followed too.
 
 - An installer is opened before anything else happens: package, version, name,
   picture, processors and signer come from the APK, EXE or MSI. A web page
   under the name of an installer, or a package for another platform, is left
   out. At most 400 MB.
+- Download gateways using `data-url`/`data-href`/`onclick`/GET forms,
+  `<meta http-equiv="refresh">`, HTTP `Refresh:` headers, Schema.org
+  `SoftwareApplication` metadata, and in-memory redirect cookies are followed.
+  Cracked/modded/keygen builds (Persian and English) as well as OBB/data packs
+  and non-target OS buttons (`iOS`/`macOS`/`Linux`) are skipped.
 - One app means one item for Android and one for Windows; a list gives offers,
   and an accepted offer goes into the store as soon as it is fetched and in
   order.
@@ -103,11 +126,15 @@ https addresses, so `app_url` must be one.
 ## What keeps it safe
 
 Pages are written by strangers, and the panel stands inside its own network.
-Every address, each redirect included, is resolved first; one that is not on
-the public internet is refused, and the connection goes to the address that
-was checked. Only the usual web ports are used. Pages are read up to 4 MB, at
-one request a second for each site, as `DrMobileAgent`, and `robots.txt` is
-respected for what the agent finds by itself.
+Every address, each redirect (including `Refresh`) included, is resolved first;
+one that is not on the public internet is refused, and the connection goes to
+the address that was checked. Only the usual web ports are used. Pages are read
+up to 4 MB, at one request a second for each site, as `DrMobileAgent` (with a
+single browser-UA retry on bot-filtering HTTP `403`/`406` responses only when
+`robots.txt` permits the URL and not on API rate limits), and `robots.txt` is
+respected for what the agent finds by itself. Cookies collected during a
+redirect chain live only in memory for that single request and are scoped by
+host, path, and `Secure`.
 
 A file is never run on the server. That an installer is what it says it is
 does not make it harmless: the hash is shown so that an admin can look it up

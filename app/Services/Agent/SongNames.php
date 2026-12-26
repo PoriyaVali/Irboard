@@ -11,13 +11,13 @@ use App\Services\AudioTags;
  */
 final class SongNames
 {
-    private const SONG = '(?:آهنگ|اهنگ|موزیک|ترانه|تک ?آهنگ|موزیک ?ویدیو|قطعه|نماهنگ|song|music|track|mp3)';
+    private const SONG = '(?:آهنگ|اهنگ|موزیک|ترانه|تک[\x{200C} ]?آهنگ|موزیک[\x{200C} ]?ویدیو|قطعه|نماهنگ|مداحی|نوحه|پادکست|آلبوم|song|music|track|mp3|single|audio)';
 
     /** Praise and dates that stand between "دانلود آهنگ" and the name. */
-    private const PRAISE = '(?:های|ی|جدید(?:ترین)?|تازه|زیبا(?:ی)?|شنیدنی|شاد|غمگین|عاشقانه|احساسی|قدیمی|خاطره ?انگیز|معروف|محبوب|پرطرفدار|فوق ?العاده|بسیار|دلنشین|سوزناک|ریتمیک|کامل|اصلی|ایرانی|فارسی|رایگان|new|latest|free)';
+    private const PRAISE = '(?:های|ی|جدید(?:ترین)?|تازه|زیبا(?:ی)?|شنیدنی|شاد|غمگین|عاشقانه|احساسی|قدیمی|خاطره[\x{200C} ]?انگیز|معروف|محبوب|پرطرفدار|فوق[\x{200C} ]?العاده|بسیار|دلنشین|سوزناک|ریتمیک|کامل|اصلی|ایرانی|فارسی|خارجی|ترکی|عربی|رایگان|نوستالژی|پرانرژی|new|latest|free|full)';
 
     /** From here on a page's title is about the page: quality, lyrics, the site. */
-    private const TAIL = '/(?<=\S)\s*(?:[(\[|»•+]|[-–—]\s*(?=(?:کیفیت|320|128|mp3)))?\s*(?:همراه (?:با )?متن|با متن|به همراه|\+?\s*متن (?:آهنگ|ترانه|کامل)|و متن|با (?:دو )?کیفیت|کیفیت (?:اصلی|عالی|بالا|320|128)|با لینک|لینک مستقیم|با پخش|و پخش|پخش آنلاین|دانلود رایگان|320 ?kbps|128 ?kbps|(?<!\d)320(?!\d)|(?<!\d)128(?!\d)|mp3|m4a|with (?:text|lyrics)|lyrics?\b|free download|direct link|high quality).*$/iu';
+    private const TAIL = '/(?<=\S)\s*(?:[(\[|»•+]|[-–—]\s*(?=(?:کیفیت|320|128|mp3|official|lyric|visualizer|audio)))?\s*(?:همراه (?:با )?متن|با متن|به[\x{200C} ]?همراه|\+?\s*متن (?:آهنگ|ترانه|کامل)|و متن|با (?:دو )?کیفیت|کیفیت (?:اصلی|عالی|بالا|320|128)|با لینک|لینک مستقیم|با پخش|و پخش|پخش آنلاین|دانلود رایگان|320 ?kbps|128 ?kbps|(?<!\d)320(?!\d)|(?<!\d)128(?!\d)|mp3(?:\s+download)?|download\s+mp3|free\s+mp3|m4a|with (?:text|lyrics)|lyrics?\b|free download|direct link|high quality|official\s+(?:audio|music\s+video|video|lyric\s+video)|lyric\s+video|visualizer|audio\s+only|explicit).*$/iu';
 
     /** Other spellings of the same thing in names. */
     private const SAME = ['ي' => 'ی', 'ك' => 'ک', 'ى' => 'ی', 'ة' => 'ه', 'ۀ' => 'ه', 'أ' => 'ا', 'إ' => 'ا', 'آ' => 'ا', 'ٱ' => 'ا', 'ؤ' => 'و', 'ئ' => 'ی', 'ء' => ''];
@@ -27,7 +27,19 @@ final class SongNames
 
     /** Words that say nothing about which song it is. */
     private const EMPTY = ['دانلود', 'اهنگ', 'موزیک', 'ترانه', 'جدید', 'تک', 'به', 'نام', 'بنام', 'از', 'با', 'صدای', 'کیفیت', 'متن', 'و', 'همراه', 'پخش', 'انلاین', 'خواننده',
-        'download', 'song', 'music', 'mp3', 'new', 'by', 'the', 'a', 'and', 'ft', 'feat', '320', '128', 'official', 'audio', 'video'];
+        'download', 'song', 'music', 'mp3', 'new', 'by', 'the', 'a', 'and', 'ft', 'feat', '320', '128', 'official', 'audio', 'video', 'lyric', 'lyrics', 'single'];
+
+    /** Common Persian-to-English aliases for cross-script search fallback on foreign app/music sites. */
+    private const ALIASES = [
+        'تلگرام' => 'telegram', 'واتساپ' => 'whatsapp', 'واتس اپ' => 'whatsapp', 'اینستاگرام' => 'instagram',
+        'یوتیوب' => 'youtube', 'اسپاتیفای' => 'spotify', 'دیسکورد' => 'discord', 'فایرفاکس' => 'firefox',
+        'کروم' => 'chrome', 'روبیکا' => 'rubika', 'ایتا' => 'eitaa', 'سروش' => 'soroush', 'بله' => 'bale',
+        'دیوار' => 'divar', 'اسنپ' => 'snapp', 'تپسی' => 'tapsi', 'دیجی کالا' => 'digikala', 'آپارات' => 'aparat',
+        'فیلیمو' => 'filimo', 'سیگنال' => 'signal', 'توییتر' => 'twitter', 'فیسبوک' => 'facebook',
+        'تیک تاک' => 'tiktok', 'پینترست' => 'pinterest', 'ردیت' => 'reddit', 'اسنپ چت' => 'snapchat',
+        'نتفلیکس' => 'netflix', 'وین رر' => 'winrar', 'فتوشاپ' => 'photoshop', 'کلش آف کلنز' => 'clash of clans',
+        'پابجی' => 'pubg', 'ماینکرافت' => 'minecraft', 'تلگرام ایکس' => 'telegram x', 'وی ال سی' => 'vlc',
+    ];
 
     /**
      * Singer and song in a page's title. `sure` is false when the words could
@@ -42,20 +54,37 @@ final class SongNames
         $text = strtr($text, self::DIGITS);
         // «Name» is a quotation; a lone » separates, as in "Home » Music".
         $text = preg_replace('/«\s*([^«»]+?)\s*»/u', '"$1"', $text) ?? $text;
+        // Handle leading site names ("موزیک فا | دانلود آهنگ ...") and Bandcamp ("Song | Artist").
+        $parts = preg_split('/\s*[|»•]\s*/u', $text) ?: [$text];
+        if (count($parts) > 1) {
+            if (count($parts) === 2 && self::known($parts[1], $singers) !== null && !preg_match('/دانلود|download/iu', $parts[0])) {
+                $text = $parts[1] . ' - ' . $parts[0];
+            } else {
+                $picked = $parts[0];
+                foreach ($parts as $i => $segment) {
+                    if ($i > 0 && preg_match('/(?:دانلود|پخش|download|به[\x{200C} ]?نام|بنام|با صدای|\s[-–—]\s)/iu', $segment) && !preg_match('/(?:دانلود|پخش|download|به[\x{200C} ]?نام|بنام|با صدای|\s[-–—]\s)/iu', $picked)) {
+                        $picked = $segment;
+                        break;
+                    }
+                }
+                $text = $picked;
+            }
+        }
         // "Nostalgia: download the song ..."
-        $text = preg_replace('/^.{1,30}?[:–-]\s*(?=(?:دانلود|پخش)\s)/u', '', $text) ?? $text;
+        $text = preg_replace('/^.{1,30}?[:–-]\s*(?=(?:دانلود|پخش|شنیدن|گوش دادن)\s)/u', '', $text) ?? $text;
         // The end first: what follows the name is about the page.
         $text = preg_replace(self::TAIL, '', $text) ?? $text;
-        $text = preg_replace('/\s*[|»•].*$/u', '', $text) ?? $text;
+        $text = preg_replace('/\s*[\(\[]\s*(?:13[7-9]\d|14[0-2]\d|19[5-9]\d|20[0-3]\d)\s*[\)\]]\s*$/u', '', $text) ?? $text;
         $before = $text;
         $text = preg_replace('/^متن\s+(?=' . self::SONG . '\s)/iu', '', $text) ?? $text;
-        $text = preg_replace('/^(?:متن (?:و )?|پخش (?:آنلاین )?(?:و )?|معرفی )?(?:دانلود|download)(?: (?:و|and) (?:پخش|play)(?: آنلاین)?)?(?: فول ?آلبوم)?\s+/iu', '', $text) ?? $text;
+        $text = preg_replace('/^(?:listen to\s+|play\s+|stream\s+|شنیدن\s+|گوش دادن به\s+|متن (?:و )?|پخش (?:آنلاین )?(?:و )?|معرفی )?(?:دانلود|download)(?: (?:و|and) (?:پخش|play)(?: آنلاین)?)?(?: فول[\x{200C} ]?آلبوم)?\s+/iu', '', $text) ?? $text;
+        $text = preg_replace('/^(?:listen to|stream)\s+/iu', '', $text) ?? $text;
         $remix = false;
         $text = preg_replace('/^(?:ریمیکس|remix)\s+(?:' . self::SONG . '\s+)?/iu', '', $text, 1, $remix) ?? $text;
         $text = preg_replace('/^' . self::SONG . '(?:\s+(?:' . self::PRAISE . '|و)(?=\s))*\s+/iu', '', $text) ?? $text;
         $text = preg_replace('/^(?:' . self::PRAISE . '\s+)+' . self::SONG . '\s+/iu', '', $text) ?? $text;
         // "(the song) of Sara called Delbar"
-        $text = preg_replace('/^(?:از|by)\s+(?=.+\s(?:به نام|بنام|به اسم|با نام|called|named|titled)\s)/iu', '', $text) ?? $text;
+        $text = preg_replace('/^(?:از|by)\s+(?=.+\s(?:به[\x{200C} ]?نام|بنام|به[\x{200C} ]?اسم|با نام|called|named|titled)\s)/iu', '', $text) ?? $text;
         $offered = $text !== $before;
         $text = AudioTags::bare($text, ':،,."\'');
         if ($text === '') return ['title' => null, 'artist' => null, 'sure' => false];
@@ -66,10 +95,13 @@ final class SongNames
 
     private static function apart(string $text, array $singers, bool $offered): array
     {
-        if (preg_match('/^(?<artist>.+?)\s*[«"]?\s*\b(?:به ?نام|بنام|به اسم|با نام|با عنوان|تحت عنوان|به عنوان|called|titled|named)\b\s*[:«"]?\s*(?<title>.+)$/iu', $text, $m)) {
+        if (preg_match('/^(?<artist>.+?)\s*[«"]?\s*(?:به[\x{200C} ]?نام|بنام|به[\x{200C} ]?اسم|با نام|با عنوان|تحت عنوان|به[\x{200C} ]?عنوان|\b(?:called|titled|named)\b)\s*[:«"]?\s*(?<title>.+)$/iu', $text, $m)) {
             return self::pair($m['artist'], $m['title'], true);
         }
         if (preg_match('/^(?<title>.+?)\s+(?:با صدای|با اجرای|با خوانندگی|از خواننده)\s+(?<artist>.+)$/iu', $text, $m)) {
+            return self::pair($m['artist'], $m['title'], true);
+        }
+        if (preg_match('/^(?<title>.+?)\s*[-–—]\s*(?:single|ep|album)\s+by\s+(?<artist>.+)$/iu', $text, $m)) {
             return self::pair($m['artist'], $m['title'], true);
         }
         $known = self::known($text, $singers);
@@ -136,6 +168,12 @@ final class SongNames
         return trim(preg_replace('/[^\p{L}\p{N}]+/u', ' ', $text) ?? '');
     }
 
+    /** Replace Persian/Arabic digits with ASCII digits. */
+    public static function digits(string $text): string
+    {
+        return strtr($text, self::DIGITS);
+    }
+
     /** @return string[] */
     public static function words(string $text, bool $telling = true): array
     {
@@ -150,6 +188,46 @@ final class SongNames
     {
         $name = preg_replace('/[\(\[]?\s*\b(?:ft|feat|featuring|with|و|همراهی)\b\.?\s.*$/iu', '', (string)$name) ?? (string)$name;
         return str_replace(' ', '', self::plain($name));
+    }
+
+    /** Transliterates a plain Persian word into Latin phonetics for cross-script matching. */
+    public static function romanize(string $text): string
+    {
+        static $map = [
+            'ا' => 'a', 'ب' => 'b', 'پ' => 'p', 'ت' => 't', 'ث' => 's', 'ج' => 'j', 'چ' => 'ch', 'ح' => 'h', 'خ' => 'kh',
+            'د' => 'd', 'ذ' => 'z', 'ر' => 'r', 'ز' => 'z', 'ژ' => 'zh', 'س' => 's', 'ش' => 'sh', 'ص' => 's', 'ض' => 'z',
+            'ط' => 't', 'ظ' => 'z', 'ع' => 'a', 'غ' => 'gh', 'ف' => 'f', 'ق' => 'gh', 'ک' => 'k', 'گ' => 'g', 'ل' => 'l',
+            'م' => 'm', 'ن' => 'n', 'و' => 'v', 'ه' => 'h', 'ی' => 'y',
+        ];
+        return strtr(self::plain($text), $map);
+    }
+
+    /** Consonant skeleton shared by Persian and Latin/Finglish spellings of one word. */
+    private static function skeleton(string $word): string
+    {
+        $latin = preg_match('/\p{Arabic}/u', $word) ? self::romanize($word) : self::plain($word);
+        $latin = strtr($latin, ['ph' => 'f', 'ck' => 'k', 'ch' => 'C', 'sh' => 'X', 'kh' => 'K', 'zh' => 'j', 'gh' => 'g', 'qu' => 'k', 'x' => 'ks', 'w' => 'v', 'q' => 'g', 'c' => 'k']);
+        // Strip internal vowels & silent trailing 'h' ("Behet" / "Yeganeh" / "Telegram").
+        $latin = preg_replace('/(?<=.)[aeiouy]/', '', $latin) ?? $latin;
+        $latin = preg_replace('/(.)\1+/', '$1', $latin) ?? $latin;
+        return strtolower($latin);
+    }
+
+    /** Fallback English query when searching foreign sites with a Persian or bilingual wanted name. */
+    public static function searchFallback(string $wanted): ?string
+    {
+        $plain = self::plain($wanted);
+        if (!preg_match('/\p{Arabic}/u', $plain)) return null;
+        if (isset(self::ALIASES[$plain])) return self::ALIASES[$plain];
+        // Bilingual name ("دانلود تلگرام Telegram") -> extract the Latin tokens.
+        if (preg_match_all('/[a-z][a-z0-9+.-]{1,}/i', $wanted, $m)) {
+            $latin = implode(' ', array_diff(array_map('strtolower', $m[0]), self::EMPTY));
+            if ($latin !== '') return $latin;
+        }
+        $mapped = [];
+        foreach (self::words($wanted) as $w) $mapped[] = self::ALIASES[$w] ?? self::romanize($w);
+        $alt = trim(implode(' ', $mapped));
+        return $alt !== '' && $alt !== $plain ? $alt : null;
     }
 
     /**
@@ -192,16 +270,72 @@ final class SongNames
         return 1 - $row[$m] / max($n, $m);
     }
 
-    /** How well [found] answers a search for [wanted]: the share of the wanted words it has. */
+    /** How well [found] answers a search for [wanted]: the share of the wanted words it has (including Persian↔Latin phonetic matches). */
     public static function answers(string $wanted, string $found): float
     {
         $want = array_unique(self::words($wanted));
         if (!$want) return 0.0;
         $have = self::words($found, false);
         $joined = implode('', $have);
+        $plainWanted = self::plain($wanted);
+        if (isset(self::ALIASES[$plainWanted])) {
+            $aliasJoined = str_replace(' ', '', self::ALIASES[$plainWanted]);
+            if (strpos($joined, $aliasJoined) !== false) return 1.0;
+        }
+        static $reverseAliases = null;
+        if ($reverseAliases === null) {
+            $reverseAliases = [];
+            foreach (self::ALIASES as $fa => $en) $reverseAliases[$en][] = str_replace(' ', '', self::plain($fa));
+        }
+        if (isset($reverseAliases[$plainWanted])) {
+            foreach ($reverseAliases[$plainWanted] as $faJoined) {
+                if (strpos($joined, $faJoined) !== false) return 1.0;
+            }
+        }
+        $haveSkel = null;
         $hits = 0;
         foreach ($want as $word) {
-            if (in_array($word, $have, true) || (mb_strlen($word) >= 4 && strpos($joined, $word) !== false)) $hits++;
+            if (in_array($word, $have, true) || (mb_strlen($word) >= 4 && strpos($joined, $word) !== false)) {
+                $hits++;
+                continue;
+            }
+            $alias = self::ALIASES[$word] ?? null;
+            if ($alias !== null && (in_array($alias, $have, true) || strpos($joined, str_replace(' ', '', $alias)) !== false)) {
+                $hits++;
+                continue;
+            }
+            if (isset($reverseAliases[$word])) {
+                $matchedAlias = false;
+                foreach ($reverseAliases[$word] as $faJoined) {
+                    if (strpos($joined, $faJoined) !== false) {
+                        $matchedAlias = true;
+                        break;
+                    }
+                }
+                if ($matchedAlias) {
+                    $hits++;
+                    continue;
+                }
+            }
+            // Cross-script Persian <-> Latin/Finglish phonetic matching.
+            $wantArabic = (bool)preg_match('/\p{Arabic}/u', $word);
+            $foundHasOtherScript = $wantArabic ? (bool)preg_match('/[a-z]/', $joined) : (bool)preg_match('/\p{Arabic}/u', $joined);
+            if (!$foundHasOtherScript) continue;
+            $wSkel = self::skeleton($word);
+            $wRom = $wantArabic ? self::romanize($word) : $word;
+            if ($haveSkel === null) {
+                $haveSkel = array_map(fn ($h) => [self::skeleton($h), preg_match('/\p{Arabic}/u', $h) ? self::romanize($h) : $h], $have);
+            }
+            foreach ($haveSkel as [$hSkel, $hRom]) {
+                if ($wRom === $hRom && strlen($wRom) >= 3) {
+                    $hits++;
+                    break;
+                }
+                if (strlen($wSkel) >= 3 && strlen($hSkel) >= 3 && ($wSkel === $hSkel || self::close($wSkel, $hSkel) >= 0.85)) {
+                    $hits++;
+                    break;
+                }
+            }
         }
         return $hits / count($want);
     }

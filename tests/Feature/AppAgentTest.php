@@ -488,4 +488,126 @@ class AppAgentTest extends TestCase
         $ask(['x-mirror-address' => 'http://not-safe.example'])->assertOk();
         $this->assertStringStartsWith(self::PANEL, $link());
     }
+
+    // ── Smart Iranian & foreign app sites ──────────────────────────────────
+
+    public function testIranianMultiCategorySiteModFilteringActionButtonsAndRefreshCookiesWork()
+    {
+        $this->offer('/dl/clock-mod-1.3.0.apk', 'clock-1.3.0-other-signer.apk');
+        $this->offer('/real/clock-1.2.0.apk', 'clock-1.2.0.apk', ['need_cookie' => 'dl_ok=1']);
+        $this->serve('/ticket/clock', [
+            'body' => 'redirecting...',
+            'headers' => ['Set-Cookie: dl_ok=1; Path=/', 'Refresh: 0; url=' . self::$site . '/real/clock-1.2.0.apk'],
+        ]);
+        $this->serve('/gate/clock', $this->html('در حال آماده سازی لینک', '<p>لطفا صبر کنید</p>', '<meta http-equiv="refresh" content="0;url=/ticket/clock">'));
+        $this->serve('/mobile/clock-app/', $this->html(
+            'سافت۹۸ | دانلود ساعت همراه ۱.۲.۰ برای اندروید',
+            '<article><h1>ساعت همراه</h1>
+                <a href="/dl/clock-mod-1.3.0.apk">دانلود نسخه مود شده</a>
+                <a href="/dl/clock-obb.zip">دانلود فایل دیتا OBB</a>
+                <button data-url="/gate/clock">دانلود با لینک مستقیم (سرور ایران)</button>
+            </article>'
+        ));
+
+        $this->offer('/dl/messenger-crack.exe', 'messenger-5.9.0-unsigned.exe');
+        $this->offer('/dl/messenger-5.8.3.exe', 'messenger-5.8.3.exe');
+        $this->serve('/windows/messenger-pc/', $this->html(
+            'دانلود Test Messenger 5.8.3 برای ویندوز',
+            '<article><h1>Test Messenger</h1>
+                <a href="/dl/messenger-crack.exe">دانلود کرک و فعالساز</a>
+                <a href="/dl/messenger-5.8.3.exe">دانلود نسخه سالم ویندوز</a>
+            </article>'
+        ));
+
+        $home = $this->serve('/iran-apps/', $this->html('مرجع دانلود ایرانی', '
+            <article class="post"><h2><a href="/mobile/clock-app/">دانلود ساعت همراه ۱.۲.۰ برای اندروید</a></h2></article>
+            <article class="post"><h2><a href="/windows/messenger-pc/">دانلود Test Messenger 5.8.3 برای ویندوز</a></h2></article>
+        '));
+
+        $this->source(['address' => $home]);
+        Agent::work(60);
+        $this->assertSame([['ساعت همراه', 'offered'], ['Test Messenger', 'offered']], $this->items());
+
+        Agent::accept([1, 2]);
+        Agent::work(60);
+        $this->assertSame([['android', 'ساعت همراه', '1.2.0'], ['windows', 'Test Messenger', '5.8.3']], $this->store());
+    }
+
+    public function testGitHubRateLimitFallsBackToHtmlExpandedAssetsAndExternalReleaseLinksWork()
+    {
+        config(['agent.github_api' => self::$site . '/gh-api', 'agent.github_web' => self::$site . '/gh-web']);
+        $this->serve('/gh-api/repos/someone/clock', ['status' => 403, 'body' => '{"message":"API rate limit exceeded"}', 'type' => 'application/json', 'headers' => ['X-RateLimit-Remaining: 0']]);
+        $this->offer('/gh-web/someone/clock/releases/download/v1.3.0/clock-1.3.0.apk', 'clock-1.3.0.apk');
+        $this->serve('/gh-web/someone/clock/releases/latest', ['to' => self::$site . '/gh-web/someone/clock/releases/tag/v1.3.0']);
+        $this->serve('/gh-web/someone/clock/releases/tag/v1.3.0', $this->html('Release v1.3.0', '<p>Assets loading...</p>'));
+        $this->serve('/gh-web/someone/clock/releases/expanded_assets/v1.3.0', '<ul><li><a href="/gh-web/someone/clock/releases/download/v1.3.0/clock-1.3.0.apk">clock-1.3.0.apk</a></li></ul>');
+
+        // Official landing page links out to GitHub releases; GitHub API 403 triggers HTML expanded_assets fallback.
+        $landing = $this->serve('/official-clock/', $this->html(
+            'Clock Official Site',
+            '<article><h1>Clock</h1><a href="https://github.com/someone/clock/releases">Download from GitHub</a></article>'
+        ));
+        $this->source(['address' => $landing, 'auto' => true]);
+        Agent::work(60);
+
+        $this->assertSame([['android', 'ساعت همراه', '1.3.0']], $this->store());
+    }
+
+    public function testGitLabCodebergFDroidSourceForgeAndRssFeedsWork()
+    {
+        config([
+            'agent.gitlab_api' => self::$site . '/gl',
+            'agent.codeberg_api' => self::$site . '/cb',
+            'agent.fdroid_api' => self::$site . '/fd',
+            'agent.sourceforge_web' => self::$site . '/sf',
+        ]);
+
+        // GitLab
+        $glExe = $this->offer('/gl-files/messenger-5.8.3.exe', 'messenger-5.8.3.exe');
+        $this->serve('/gl/projects/team/messenger', ['type' => 'application/json', 'body' => json_encode(['name' => 'Messenger', 'description' => 'Fast chat'])]);
+        $this->serve('/gl/projects/team/messenger/releases', ['type' => 'application/json', 'body' => json_encode([
+            ['tag_name' => 'v5.8.3', 'assets' => ['links' => [['name' => 'Windows installer', 'direct_asset_url' => $glExe]]]],
+        ])]);
+
+        // F-Droid
+        $this->offer('/fd/repo/ir.example.clock_13.apk', 'clock-1.3.0.apk');
+        $this->serve('/fd/api/v1/packages/ir.example.clock', ['type' => 'application/json', 'body' => json_encode([
+            'packageName' => 'ir.example.clock',
+            'suggestedVersionCode' => 13,
+            'packages' => [['versionName' => '1.3.0', 'versionCode' => 13], ['versionName' => '1.2.0', 'versionCode' => 12]],
+        ])]);
+
+        // Codeberg
+        $cbApk = $this->offer('/cb-files/clock-1.2.0.apk', 'clock-1.2.0.apk');
+        $this->serve('/cb/repos/dev/clock', ['type' => 'application/json', 'body' => json_encode(['name' => 'Clock', 'description' => 'Open clock'])]);
+        $this->serve('/cb/repos/dev/clock/releases', ['type' => 'application/json', 'body' => json_encode([
+            ['tag_name' => 'v1.2.0', 'assets' => [['name' => 'clock-1.2.0.apk', 'browser_download_url' => $cbApk]]],
+        ])]);
+
+        // SourceForge
+        $sfExe = $this->offer('/sf-files/messenger-5.9.0.exe', 'messenger-5.9.0.exe');
+        $this->serve('/sf/projects/testmsg/best_release.json', ['type' => 'application/json', 'body' => json_encode([
+            'platform_releases' => ['windows' => ['filename' => '/v5.9.0/messenger-5.9.0.exe', 'url' => $sfExe]],
+        ])]);
+
+        $this->assertSame(1, $this->appTest('https://codeberg.org/dev/clock')['found']);
+        $this->assertSame(1, $this->appTest('https://sourceforge.net/projects/testmsg/')['found']);
+
+        $this->source(['address' => 'https://gitlab.com/team/messenger', 'auto' => true]);
+        $this->source(['address' => 'https://f-droid.org/en/packages/ir.example.clock/', 'auto' => true]);
+        Agent::work(60);
+        $this->assertSame([['windows', 'Test Messenger', '5.8.3'], ['android', 'ساعت همراه', '1.3.0']], $this->store());
+
+        // RSS feed of app pages
+        $feedUrl = $this->serve('/apps-feed.xml', [
+            'type' => 'application/rss+xml',
+            'body' => '<?xml version="1.0"?><rss version="2.0"><channel><title>Apps</title>'
+                . '<item><title>دانلود تلگرام ۱۱.۲.۰ برای اندروید</title><link>' . self::$site . '/p/tg/</link></item>'
+                . '<item><title>دانلود وین رر ۷.۰۱ برای ویندوز</title><link>' . self::$site . '/p/rar/</link></item>'
+                . '</channel></rss>',
+        ]);
+        $feedCheck = $this->appTest($feedUrl);
+        $this->assertSame([2, 'feed', ['تلگرام', 'وین رر']], [$feedCheck['found'], $feedCheck['how'], $feedCheck['names']]);
+    }
 }
+

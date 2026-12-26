@@ -10,10 +10,10 @@ namespace App\Services\Agent;
 final class SitePages
 {
     /** Parts of addresses that lead to anything but the page of one song or app. */
-    private const ELSEWHERE = '#/(?:tag|tags|category|categories|cat|author|page|login|register|signup|wp-login\.php|wp-admin|wp-content|wp-json|contact|contact-us|about|about-us|privacy|dmca|rules|terms|feed|comments?|cart|account|ads|advertis\w*|search|archive|archives)(?:/|$|\?)#i';
+    private const ELSEWHERE = '#/(?:tag|tags|category|categories|cat|author|authors|page|login|signin|register|signup|wp-login\.php|wp-admin|wp-content|wp-includes|wp-json|wp-cron\.php|contact|contact-us|about|about-us|privacy|privacy-policy|dmca|rules|terms|terms-of-service|faq|help|support|feed|comments?|cart|checkout|basket|wishlist|account|profile|users?|members?|forum|forums|ticket|ads|advertis\w*|search|archive|archives|sitemap[^/]*|cdn-cgi|rss|atom)(?:/|$|\?)#i';
 
     /** Pages of a search that are worth a look. */
-    private const ANSWERS = 5;
+    private const ANSWERS = 6;
 
     // ── Links of one kind ──────────────────────────────────────────────────
 
@@ -24,7 +24,7 @@ final class SitePages
             if (ctype_digit($part)) return '{n}';
             $ending = preg_match('/\.(?:html?|php|aspx?)$/i', $part, $m) ? $m[0] : '';
             $part = substr($part, 0, strlen($part) - strlen($ending));
-            return (preg_match('/[-%_\d]|[^\x00-\x7F]/', $part) || strlen($part) > 15 ? '{s}' : $part) . $ending;
+            return (preg_match('/[-%_\d.]|[^\x00-\x7F]/', $part) || strlen($part) > 15 ? '{s}' : $part) . $ending;
         }, array_values(array_filter(explode('/', (string)parse_url($url, PHP_URL_PATH)), fn ($p) => $p !== '')));
         parse_str((string)parse_url($url, PHP_URL_QUERY), $query);
         return '/' . implode('/', $parts) . ($query ? '?' . implode('&', array_keys($query)) : '');
@@ -32,7 +32,9 @@ final class SitePages
 
     /**
      * Links of [page] to pages of its own site, by the shape of their
-     * addresses: pages of one kind share it.
+     * addresses: pages of one kind share it. When a homepage mixes several
+     * categories (e.g. Soft98, YasDL, Music-FA), semantic post cards are
+     * offered as the `@cards` group as well.
      *
      * @return array<string, array>
      */
@@ -45,10 +47,18 @@ final class SitePages
             if (preg_match('/\b(?:tag|category|nofollow author|prev|next)\b/', $link['rel'])) continue;
             $groups[self::shape($link['url'])][] = $link;
         }
-        return self::merged($groups);
+        $groups = self::merged($groups);
+
+        $cards = array_values(array_filter($page->cardLinks(), fn ($l) => !preg_match(self::ELSEWHERE, $l['url']) && !preg_match('/\b(?:tag|category|prev|next)\b/', $l['rel'])));
+        if (count($cards) >= 2) {
+            $cardShapes = array_unique(array_map(fn ($l) => self::shape($l['url']), $cards));
+            // Only add @cards when cards span multiple URL shapes (otherwise their shared shape already covers them).
+            if (count($cardShapes) >= 2) $groups['@cards'] = $cards;
+        }
+        return $groups;
     }
 
-    /** One-word names ("/song/entekhab") have a shape of their own until several stand side by side. */
+    /** One-word names ("/song/entekhab") and sibling category buckets ("/software/net/{s}.html") share one shape when several stand side by side. */
     private static function merged(array $groups): array
     {
         $beside = [];
@@ -59,6 +69,20 @@ final class SitePages
             if (count($shapes) < 3) continue;
             foreach ($shapes as $shape) {
                 $groups[$before . '{s}'] = array_merge($groups[$before . '{s}'] ?? [], $groups[$shape]);
+                unset($groups[$shape]);
+            }
+        }
+        // Merge category-nested post URLs like /software/internet/{s}.html + /software/media/{s}.html + /software/tools/{s}.html.
+        $nested = [];
+        foreach ($groups as $shape => $links) {
+            if (preg_match('#^(.*)/[^/{}?]+/(\{[sn]\}(?:\.[a-z]+)?)$#i', $shape, $m)) {
+                $nested[$m[1] . '/{s}/' . $m[2]][] = $shape;
+            }
+        }
+        foreach ($nested as $mergedShape => $shapes) {
+            if (count($shapes) < 3) continue;
+            foreach ($shapes as $shape) {
+                $groups[$mergedShape] = array_merge($groups[$mergedShape] ?? [], $groups[$shape]);
                 unset($groups[$shape]);
             }
         }
@@ -79,7 +103,10 @@ final class SitePages
             $body = array_filter($links, fn ($l) => !$l['frame']);
             $links = $body ?: $links;
             $named = count(array_filter($links, fn ($l) => $l['picture'] || count(SongNames::words($l['text'], false)) >= 2));
-            if ($named) $likely[$shape] = $named * ($body ? 3 : 1) * (preg_match($telling, implode(' ', array_column($links, 'text')) . $shape) ? 2 : 1);
+            if ($named) {
+                $boost = $shape === '@cards' ? 1.5 : 1.0;
+                $likely[$shape] = $named * ($body ? 3 : 1) * (preg_match($telling, implode(' ', array_column($links, 'text')) . $shape) ? 2 : 1) * $boost;
+            }
         }
         arsort($likely);
         return array_map('strval', array_keys($likely));
@@ -102,50 +129,102 @@ final class SitePages
      */
     public static function search(string $address, string $wanted, array &$state): array
     {
-        $parts = parse_url($address);
-        $root = $parts['scheme'] . '://' . $parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : '');
-        $query = rawurlencode(implode(' ', SongNames::words($wanted)) ?: $wanted);
-        $ways = [
-            // WordPress, which most of these sites are, answers a search as a feed.
-            'feed' => fn () => array_map(fn ($e) => [$e['url'], $e['title']], WebReader::page("$root/?s=$query&feed=rss2")->entries()),
-            'json' => function () use ($root, $query) {
-                $found = json_decode(WebReader::page("$root/wp-json/wp/v2/search?per_page=20&subtype=post&search=$query")->body, true);
-                return array_map(fn ($e) => [(string)($e['url'] ?? ''), (string)($e['title'] ?? '')], array_filter(is_array($found) ? $found : [], 'is_array'));
-            },
-            'form' => function () use ($root, $query, &$state) {
-                $form = $state['form'] ?? WebReader::page("$root/")->searchForm();
-                if (!$form) return [];
-                $state['form'] = $form;
-                [$url, $field, $others] = $form;
-                $all = http_build_query($others, '', '&', PHP_QUERY_RFC3986);
-                $page = WebReader::page(explode('?', $url)[0] . "?$field=$query" . ($all === '' ? '' : "&$all"));
-                return array_map(fn ($l) => [$l['url'], $l['text']], array_filter($page->links(), fn ($l) => !$l['frame'] && WebReader::site($l['url']) === WebReader::site($root)));
-            },
-        ];
+        $root = WebReader::root($address);
+        $site = WebReader::site($address);
+        $queries = array_values(array_unique(array_filter([
+            implode(' ', SongNames::words($wanted)) ?: $wanted,
+            SongNames::searchFallback($wanted),
+        ])));
         $last = null;
-        foreach (array_unique(array_merge(isset($state['search']) ? [$state['search']] : [], array_keys($ways))) as $way) {
-            if (!isset($ways[$way])) continue;
-            try {
-                $found = $ways[$way]();
-            } catch (WebTrouble $e) {
-                $last = $e;
-                continue;
+        foreach ($queries as $rawQuery) {
+            $query = rawurlencode($rawQuery);
+            $ways = self::searchWays($root, $site, $query, $state);
+            foreach (array_unique(array_merge(isset($state['search']) ? [$state['search']] : [], array_keys($ways))) as $way) {
+                if (!isset($ways[$way])) continue;
+                try {
+                    $found = $ways[$way]();
+                } catch (WebTrouble $e) {
+                    $last = $e;
+                    continue;
+                }
+                if (!$found) continue;
+                $good = self::rankSearch($found, $wanted);
+                if ($good) {
+                    $state['search'] = $way;
+                    return array_slice($good, 0, self::ANSWERS);
+                }
             }
-            if (!$found) continue;
-            $state['search'] = $way;
-            $good = [];
-            foreach ($found as [$url, $title]) {
-                if ($url === '' || preg_match(self::ELSEWHERE, $url)) continue;
-                $title = WebPage::line($title);
-                $words = $title . ' ' . strtr(rawurldecode((string)parse_url($url, PHP_URL_PATH)), '-_/', '   ');
-                $score = SongNames::answers($wanted, $words);
-                // Of two that have every word the plainer one is meant: "Telegram", not "Telegram X".
-                if ($score >= 0.6 && !isset($good[$url])) $good[$url] = ['url' => $url, 'name' => $title, 'score' => $score, 'more' => count(SongNames::words($title))];
-            }
-            usort($good, fn ($a, $b) => [$b['score'], $a['more']] <=> [$a['score'], $b['more']]);
-            if ($good) return array_slice($good, 0, self::ANSWERS);
         }
         if ($last && $last->passing) throw $last;
         return [];
+    }
+
+    /** @return array<string, callable> */
+    private static function searchWays(string $root, string $site, string $query, array &$state): array
+    {
+        $extractHtml = function (WebPage $page) use ($root) {
+            $cards = $page->cardLinks();
+            $links = $cards ?: array_filter($page->links(), fn ($l) => !$l['frame'] && self::near($l['url'], $root));
+            return array_map(fn ($l) => [$l['url'], $l['text']], $links);
+        };
+        $ways = [];
+        if ($site === 'f-droid.org') {
+            $fdroidSearch = rtrim((string)config('agent.fdroid_search', 'https://search.f-droid.org'), '/');
+            $ways['fdroid'] = function () use ($fdroidSearch, $query) {
+                $page = WebReader::page("$fdroidSearch/?q=$query&lang=en");
+                return array_values(array_filter(
+                    array_map(fn ($l) => [$l['url'], $l['text']], $page->links()),
+                    fn ($pair) => (bool)preg_match('#/packages/[A-Za-z0-9._-]+#', $pair[0])
+                ));
+            };
+        }
+        if ($site === 'archive.org') {
+            $archiveApi = rtrim((string)config('agent.archive_api', 'https://archive.org'), '/');
+            $ways['archive'] = function () use ($archiveApi, $query) {
+                $data = json_decode(WebReader::page("$archiveApi/advancedsearch.php?q=($query)+AND+mediatype:(audio)&fl[]=identifier,title,creator&rows=12&output=json", false)->body, true);
+                $docs = is_array($data['response']['docs'] ?? null) ? $data['response']['docs'] : [];
+                return array_values(array_filter(array_map(function ($doc) {
+                    if (!is_array($doc) || empty($doc['identifier'])) return null;
+                    $title = trim((string)(is_array($doc['creator'] ?? null) ? ($doc['creator'][0] ?? '') : ($doc['creator'] ?? '')) . ' - ' . (is_array($doc['title'] ?? null) ? ($doc['title'][0] ?? '') : ($doc['title'] ?? '')), ' -');
+                    return ['https://archive.org/details/' . rawurlencode((string)$doc['identifier']), $title ?: (string)$doc['identifier']];
+                }, $docs)));
+            };
+        }
+        // WordPress, which most Iranian and many foreign sites use, answers a search as a feed, REST API, or HTML.
+        $ways['feed'] = fn () => array_map(fn ($e) => [$e['url'], $e['title']], WebReader::page("$root/?s=$query&feed=rss2")->entries());
+        $ways['json'] = function () use ($root, $query) {
+            $found = json_decode(WebReader::page("$root/wp-json/wp/v2/search?per_page=20&type=post&search=$query")->body, true);
+            return array_map(fn ($e) => [(string)($e['url'] ?? ''), (string)($e['title'] ?? '')], array_filter(is_array($found) ? $found : [], 'is_array'));
+        };
+        $ways['form'] = function () use ($root, $query, &$state, $extractHtml) {
+            $form = $state['form'] ?? WebReader::page("$root/")->searchForm();
+            if (!$form) return [];
+            $state['form'] = $form;
+            [$url, $field, $others] = $form;
+            $all = http_build_query($others, '', '&', PHP_QUERY_RFC3986);
+            $page = WebReader::page(explode('?', $url)[0] . "?$field=$query" . ($all === '' ? '' : "&$all"), true, 30, "$root/");
+            return $extractHtml($page);
+        };
+        $ways['wp_html'] = fn () => $extractHtml(WebReader::page("$root/?s=$query", true, 30, "$root/"));
+        $ways['path'] = fn () => $extractHtml(WebReader::page("$root/search/$query", true, 30, "$root/"));
+        return $ways;
+    }
+
+    /** @return array<int, array{url: string, name: string, score: float, more: int}> */
+    private static function rankSearch(array $found, string $wanted): array
+    {
+        $good = [];
+        foreach ($found as [$url, $title]) {
+            if ($url === '' || preg_match(self::ELSEWHERE, $url)) continue;
+            $title = WebPage::line($title);
+            $words = $title . ' ' . strtr(rawurldecode((string)parse_url($url, PHP_URL_PATH)), '-_/.', '    ');
+            $score = SongNames::answers($wanted, $words);
+            // Of two that have every word the plainer one is meant: "Telegram", not "Telegram X".
+            if ($score >= 0.6 && !isset($good[$url])) {
+                $good[$url] = ['url' => $url, 'name' => $title, 'score' => $score, 'more' => count(SongNames::words($title))];
+            }
+        }
+        usort($good, fn ($a, $b) => [$b['score'], $a['more']] <=> [$a['score'], $b['more']]);
+        return $good;
     }
 }

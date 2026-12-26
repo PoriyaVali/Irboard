@@ -149,28 +149,53 @@ final class MusicAgent
 
         $files = $data['files'] ?? [];
         if (!$files) {
-            // An address an admin typed is opened for the admin, as a browser would.
-            $page = WebReader::page($item->url, $source->address !== null || $item->name === $wanted);
-            if (!WebPage::isText($page->type)) {
-                if (!SongFinder::isSound($page->type, $page->name)) throw new WebTrouble('این نشانی آهنگ نیست');
-                $files = [$page->url];
-            } else {
-                $songs = SongFinder::onPage($page, $options['quality']);
-                if (!$songs) throw new WebTrouble('در این صفحه فایل آهنگ پیدا نشد');
-                if (count($songs) > 1) {
-                    if ($wanted === null || $source->address === null && $item->name !== $wanted) {
-                        self::split($item, $source, $page, $songs);
-                        return;
-                    }
-                    // The one that was asked for, among several.
-                    usort($songs, fn ($a, $b) => SongNames::answers($wanted, $b['name']) <=> SongNames::answers($wanted, $a['name']));
-                    if (SongNames::answers($wanted, $songs[0]['name']) < 0.5) throw new WebTrouble('این صفحه چند آهنگ دارد و آهنگ خواسته‌شده میان آن‌ها مشخص نیست');
+            if (preg_match('~^https?://(?:www\.)?archive\.org/(?:details|metadata)/([A-Za-z0-9._-]+)~i', (string)$item->url, $m)) {
+                $arch = SongFinder::archive($m[1]);
+                if (count($arch['songs']) > 1 && ($wanted === null || ($source->address === null && $item->name !== $wanted))) {
+                    Agent::note($source, array_reverse(array_map([self::class, 'asItem'], $arch['songs'])));
+                    Agent::change($item, ['state' => Agent::OPENED, 'done_at' => time(), 'note' => count($arch['songs']) . ' آهنگ در این صفحه بود']);
+                    return;
                 }
-                $files = $songs[0]['files'];
-                $data['title'] = $page->title() ?? $data['title'] ?? null;
-                $data['words'] = array_values(array_unique(array_merge($data['words'] ?? [], $page->words())));
-                $data['picture'] = $page->picture() ?? $data['picture'] ?? null;
-                $data['from'] = $page->url;
+                $pick = $arch['songs'][0];
+                if ($wanted !== null && count($arch['songs']) > 1) {
+                    usort($arch['songs'], fn ($a, $b) => SongNames::answers($wanted, $b['name']) <=> SongNames::answers($wanted, $a['name']));
+                    $pick = $arch['songs'][0];
+                }
+                $files = [$pick['sound']];
+                $data['title'] = $pick['name'] ?: ($data['title'] ?? null);
+                $data['words'] = array_values(array_unique(array_merge($data['words'] ?? [], $pick['words'])));
+                $data['picture'] = $pick['picture'] ?? $data['picture'] ?? null;
+                $data['from'] = $pick['from'] ?? $item->url;
+            } else {
+                // An address an admin typed is opened for the admin, as a browser would.
+                $robots = $source->address !== null || $item->name === $wanted;
+                $page = WebReader::page($item->url, $robots, 30, $data['from'] ?? $source->address);
+                if (!WebPage::isText($page->type)) {
+                    if (!SongFinder::isSound($page->type, $page->name)) throw new WebTrouble('این نشانی آهنگ نیست');
+                    $files = [$page->url];
+                } else {
+                    $songs = SongFinder::onPage($page, $options['quality'], true, $robots);
+                    if (!$songs) throw new WebTrouble('در این صفحه فایل آهنگ پیدا نشد');
+                    if (count($songs) > 1) {
+                        if ($wanted === null || $source->address === null && $item->name !== $wanted) {
+                            self::split($item, $source, $page, $songs);
+                            return;
+                        }
+                        // The one that was asked for, among several.
+                        usort($songs, fn ($a, $b) => SongNames::answers($wanted, $b['name']) <=> SongNames::answers($wanted, $a['name']));
+                        if (SongNames::answers($wanted, $songs[0]['name']) < 0.5) throw new WebTrouble('این صفحه چند آهنگ دارد و آهنگ خواسته‌شده میان آن‌ها مشخص نیست');
+                    }
+                    $music = $page->structuredMusic();
+                    $files = $songs[0]['files'];
+                    $data['title'] = $page->title() ?? $music['title'] ?? $data['title'] ?? null;
+                    $data['words'] = array_values(array_unique(array_merge($data['words'] ?? [], $page->words())));
+                    $data['artists'] = array_values(array_unique(array_merge($data['artists'] ?? [], $page->artists())));
+                    if ($music['title'] !== null) $data['ld_title'] = $music['title'];
+                    if ($music['artist'] !== null) $data['ld_artist'] = $music['artist'];
+                    if ($music['album'] !== null) $data['ld_album'] = $music['album'];
+                    $data['picture'] = $page->picture() ?? $data['picture'] ?? null;
+                    $data['from'] = $page->url;
+                }
             }
         }
 
@@ -185,9 +210,10 @@ final class MusicAgent
     private static function split(object $item, object $source, WebPage $page, array $songs): void
     {
         $words = $page->words();
+        $artists = $page->artists();
         $title = $page->title();
         Agent::note($source, array_map(fn ($song) => ['url' => $song['url'], 'name' => $song['name'], 'data' => array_filter([
-            'files' => $song['files'], 'words' => $words, 'picture' => $page->picture(), 'from' => $page->url, 'album' => $title,
+            'files' => $song['files'], 'words' => $words, 'artists' => $artists, 'picture' => $page->picture(), 'from' => $page->url, 'album' => $title,
         ])], array_reverse($songs)));
         Agent::change($item, ['state' => Agent::OPENED, 'done_at' => time(), 'note' => count($songs) . ' آهنگ در این صفحه بود']);
     }
@@ -298,20 +324,31 @@ final class MusicAgent
      */
     private static function names(array $tags, array $data, string $file): array
     {
-        $singers = array_values(array_unique(array_filter(array_merge(array_map(fn ($s) => $s->artist, self::library()), $data['words'] ?? [], [$tags['artist'], $tags['album']]))));
+        $singers = array_values(array_unique(array_filter(array_merge(
+            array_map(fn ($s) => $s->artist, self::library()),
+            $data['artists'] ?? [],
+            $data['words'] ?? [],
+            [$data['ld_artist'] ?? null, $tags['artist'], $tags['album']]
+        ))));
         $page = SongNames::fromTitle((string)($data['title'] ?? ''), $singers);
         $named = AudioTags::fromName($file);
+        $ldTitle = isset($data['ld_title']) ? AudioTags::name((string)$data['ld_title']) : null;
+        $ldArtist = isset($data['ld_artist']) ? AudioTags::name((string)$data['ld_artist']) : null;
+        $album = $tags['album'] ?? (isset($data['ld_album']) ? AudioTags::name((string)$data['ld_album']) : null);
         $persian = fn (?string $s) => $s !== null && preg_match('/\p{Arabic}/u', $s);
         $whole = $tags['title'] !== null && $tags['artist'] !== null;
         if ($page['sure'] && (!$whole || ($persian($page['title']) && !$persian($tags['title']) && !$persian($tags['artist'])))) {
-            return [['title' => $page['title'], 'artist' => $page['artist'], 'album' => $tags['album']], null];
+            return [['title' => $page['title'], 'artist' => $page['artist'], 'album' => $album], null];
+        }
+        if ($ldTitle !== null && $ldArtist !== null && (!$whole || ($persian($ldTitle) && !$persian($tags['title']) && !$persian($tags['artist'])))) {
+            return [['title' => $ldTitle, 'artist' => $ldArtist, 'album' => $album], null];
         }
         // "Singer - Song" in the title field, with nothing in the singer's.
         $inside = $tags['title'] !== null && $tags['artist'] === null ? AudioTags::fromName($tags['title']) : ['title' => null, 'artist' => null];
-        $title = $inside['artist'] !== null ? $inside['title'] : ($tags['title'] ?? $page['title'] ?? $named['title']);
-        $artist = $tags['artist'] ?? $inside['artist'] ?? ($tags['title'] === null || $page['sure'] ? ($page['artist'] ?? $named['artist']) : $named['artist']);
+        $title = $inside['artist'] !== null ? $inside['title'] : ($tags['title'] ?? $ldTitle ?? $page['title'] ?? $named['title']);
+        $artist = $tags['artist'] ?? $inside['artist'] ?? $ldArtist ?? ($tags['title'] === null || $page['sure'] ? ($page['artist'] ?? $named['artist']) : $named['artist']);
         $doubt = $title === null ? 'نام آهنگ پیدا نشد' : ($artist === null ? 'نام خواننده پیدا نشد' : null);
-        return [['title' => $title, 'artist' => $artist, 'album' => $tags['album']], $doubt];
+        return [['title' => $title, 'artist' => $artist, 'album' => $album], $doubt];
     }
 
     /** The page's picture, when the file has none or only the site's own. */

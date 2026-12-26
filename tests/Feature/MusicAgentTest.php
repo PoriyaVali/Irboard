@@ -479,4 +479,139 @@ class MusicAgentTest extends TestCase
         $call('POST', 'source/drop', ['id' => $id])->assertOk();
         $call('POST', 'source/run', ['id' => $id])->assertStatus(404);
     }
+
+    // ── Smart Iranian & foreign music sites ────────────────────────────────
+
+    public function testIranianElementorSiteWithStickyPlayerJsTokensJsonLdAndPaginationWorks()
+    {
+        $pop = $this->section('پاپ');
+        $cover = $this->png(40, 120, 210);
+        $this->serveFile('/cover-ld.png', $cover, 'image/png');
+        $this->serveFile('/bg/jingle.mp3', $this->song('جینگل', 'سایت', 60, 'jingle'), 'audio/mpeg');
+        $this->serveFile('/files/Sara - Baran 128.mp3', $this->song(null, null, 60, 'baran-128'), 'audio/mpeg');
+        $this->serveFile('/files/Sara - Baran 320.mp3', $this->song(null, null, 60, 'baran-320') . 'hq', 'audio/mpeg');
+        $this->serveFile('/files/Kamran - Darya 128.mp3', $this->song('دریا', 'کامران', 60, 'darya-128'), 'audio/mpeg');
+
+        $ld = json_encode([
+            '@context' => 'https://schema.org',
+            '@type' => 'MusicRecording',
+            'name' => 'باران',
+            'byArtist' => ['@type' => 'Person', 'name' => 'سارا'],
+            'inAlbum' => ['@type' => 'MusicAlbum', 'name' => 'فصل بهار'],
+            'genre' => 'پاپ',
+            'image' => self::$site . '/cover-ld.png',
+        ], JSON_UNESCAPED_UNICODE);
+        $this->serve('/song/baran/', $this->html(
+            'موزیک فا | پخش آنلاین',
+            '<article><header class="entry-header"><h1>باران</h1></header><script>var tracks = ["' . self::$site . '/files/Sara - Baran 320.mp3?token=t320", "' . self::$site . '/files/Sara - Baran 128.mp3?token=t128"];</script></article>',
+            '<script type="application/ld+json">' . $ld . '</script>'
+        ));
+        $this->serve('/song/darya/', $this->html(
+            'دانلود آهنگ جدید کامران به‌نام دریا با کیفیت ۱۲۸',
+            '<article><a href="/files/Kamran%20-%20Darya%20128.mp3">دانلود با کیفیت ۱۲۸</a></article>'
+        ));
+
+        $page1 = $this->serve('/iran-music/', $this->html(
+            'سایت موزیک ایرانی',
+            '<div class="elementor-widget-container">
+                <article><header class="entry-header"><h2><a href="/song/baran/">دانلود آهنگ سارا به نام باران</a></h2></header></article>
+                <article><header class="entry-header"><h2><a href="/song/darya/">دانلود آهنگ کامران به نام دریا</a></h2></header></article>
+             </div>
+             <div class="sticky-player"><audio src="/bg/jingle.mp3"></audio></div>',
+            '<link rel="next" href="/iran-music/more?p=2">'
+        ));
+        $this->serveFile('/files/Mehrad - Shab 128.mp3', $this->song('شب', 'مهراد', 60, 'shab'), 'audio/mpeg');
+        $this->serve('/song/shab/', $this->html('دانلود آهنگ مهراد به نام شب', '<article><a href="/files/Mehrad%20-%20Shab%20128.mp3">دانلود</a></article>'));
+        $this->serve('/iran-music/more?p=2', $this->html(
+            'صفحه دوم',
+            '<div class="elementor-widget-container"><article><header class="entry-header"><h2><a href="/song/shab/">دانلود آهنگ مهراد به نام شب</a></h2></header></article></div>'
+        ));
+
+        $this->source(['address' => $page1, 'auto' => true, 'per_day' => 0, 'options' => ['old' => true]]);
+        Agent::work(60);
+
+        $tracks = MusicTrack::orderBy('id')->get();
+        $this->assertCount(3, $tracks, 'sticky player did not mask song links, and rel=next fetched page 2');
+        $baran = $tracks->firstWhere('title', 'باران');
+        $this->assertNotNull($baran);
+        $this->assertSame(['سارا', 'فصل بهار'], [$baran->artist, $baran->album]);
+        $this->assertNotNull($baran->cover);
+        $this->assertSame([$pop], DB::table('v2_music_section_track')->where('track_id', $baran->id)->pluck('section_id')->map(fn ($id) => (int)$id)->all());
+        $this->assertContains('شب', $tracks->pluck('title')->all());
+    }
+
+    public function testIndirectAudioButtonWafBrowserRetryAndRedirectCookiesWork()
+    {
+        $song = $this->song('ساحل', 'سارا', 60, 'sahel');
+        $this->serve('/robots.txt', ['body' => "User-agent: *\nDisallow: /blocked-by-robots/", 'type' => 'text/plain']);
+        $this->serve('/blocked-by-robots/', ['body' => $this->html('بسته', '<a href="/x.mp3">دانلود</a>'), 'need_browser' => true]);
+        $this->serveFile('/stream/sahel.mp3', $song, 'audio/mpeg', ['need_cookie' => 'audio_gate=ok']);
+        $this->serve('/dl-gate/1', ['to' => self::$site . '/stream/sahel.mp3', 'headers' => ['Set-Cookie: audio_gate=ok; Path=/']]);
+        $wafPage = $this->serve('/waf-song/', [
+            'need_browser' => true,
+            'body' => $this->html('دانلود آهنگ جدید سارا به نام ساحل', '<article><button data-url="/dl-gate/1?q=320">دانلود با کیفیت ۳۲۰</button></article>'),
+        ]);
+
+        // robots.txt Disallow is still obeyed even when WAF fallback is enabled.
+        $this->source(['address' => self::$site . '/blocked-by-robots/']);
+        $this->source(['address' => $wafPage, 'auto' => true]);
+        Agent::work(60);
+
+        $this->assertSame(['ساحل'], $this->heard());
+        $blockedSource = Agent::forAdmin('music')['sources'][0]['last'];
+        $this->assertStringContainsString('robots.txt', (string)$blockedSource['trouble']);
+    }
+
+    public function testPlaylistsBandcampInternetArchiveAndCrossScriptSearchWork()
+    {
+        // 1. M3U playlist
+        $this->serveFile('/pl/a.mp3', $this->song('آسمان', 'سارا', 60, 'pl-a'), 'audio/mpeg');
+        $this->serveFile('/pl/b.mp3', $this->song('ستاره', 'کامران', 60, 'pl-b'), 'audio/mpeg');
+        $m3u = $this->serve('/mix.m3u', ['type' => 'audio/x-mpegurl', 'body' => "#EXTM3U\n#EXTINF:60,سارا - آسمان\n/pl/a.mp3\n#EXTINF:60,کامران - ستاره\n/pl/b.mp3\n"]);
+        $this->source(['address' => $m3u, 'auto' => true]);
+
+        // 2. Bandcamp data-tralbum
+        $bcCover = $this->png(180, 90, 20);
+        $this->serveFile('/bc/cover.png', $bcCover, 'image/png');
+        $this->serveFile('/bc/track1.mp3', $this->song(null, null, 60, 'bc-1'), 'audio/mpeg');
+        $tralbum = htmlspecialchars(json_encode([
+            'artist' => 'Kiosk',
+            'current' => ['title' => 'Tehran'],
+            'trackinfo' => [['title' => 'Yarom Bia', 'file' => ['mp3-128' => self::$site . '/bc/track1.mp3?tok=1']]],
+        ]), ENT_QUOTES, 'UTF-8');
+        $bcPage = $this->serve('/bc/album', $this->html('Tehran | Kiosk', "<script data-tralbum=\"$tralbum\"></script>", '<meta property="og:image" content="' . self::$site . '/bc/cover.png">'));
+        $this->source(['address' => $bcPage, 'auto' => true]);
+
+        // 3. Internet Archive adapter (archive.org/details/...)
+        config(['agent.archive_api' => self::$site . '/ia']);
+        $this->serveFile('/ia/download/persian-set/01.mp3', $this->song('کویر', 'مهراد', 60, 'ia-1'), 'audio/mpeg');
+        $this->serve('/ia/metadata/persian-set', ['type' => 'application/json', 'body' => json_encode([
+            'metadata' => ['title' => 'Persian Set', 'creator' => 'مهراد', 'subject' => ['سنتی']],
+            'files' => [
+                ['name' => '01.mp3', 'title' => 'کویر', 'creator' => 'مهراد', 'bitrate' => '128'],
+            ],
+        ])]);
+        $this->source(['address' => 'https://archive.org/details/persian-set', 'auto' => true]);
+
+        Agent::work(60);
+        $titles = MusicTrack::orderBy('id')->pluck('title')->all();
+        $this->assertContains('آسمان', $titles);
+        $this->assertContains('ستاره', $titles);
+        $this->assertContains('Yarom Bia', $titles);
+        $this->assertContains('کویر', $titles);
+
+        // 4. Cross-script search fallback (Persian query -> Finglish/English WP HTML search)
+        $this->serveFile('/en/sara-baran.mp3', $this->song('Baran', 'Sara', 60, 'en-sb'), 'audio/mpeg');
+        $this->serve('/track/sara-baran/', $this->html('Sara - Baran (Official Audio)', '<article><a href="/en/sara-baran.mp3">Download MP3</a></article>'));
+        $this->serve('/?s=sara baran', $this->html('Search', '<article><h2><a href="/track/sara-baran/">Sara - Baran (Official Audio)</a></h2></article>'));
+        $this->serve('/en-catalog/', $this->html('Catalog', '<a href="/en/none.mp3">x</a>'));
+        $this->source(['address' => self::$site . '/en-catalog/', 'per_day' => 0]);
+        $this->source(['wanted' => 'سارا - باران']);
+        Agent::work(60);
+
+        $foundItem = DB::table('v2_agent_item')->where('url', self::$site . '/track/sara-baran/')->first();
+        $this->assertNotNull($foundItem, 'cross-script search fallback found the English track page');
+        $this->assertSame('waiting', $foundItem->state);
+    }
 }
+

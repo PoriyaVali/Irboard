@@ -1,5 +1,86 @@
 # AI work log and handoff
 
+## Active handoff - 2026-12-26 - Antigravity - Smart compatibility upgrade for Music & App agents (Iranian & foreign sites)
+
+Owner asked to make the music and app agents smart and compatible with most
+Iranian and foreign music & app websites (`Irboard`, `main` based on `3ae94f2`).
+
+What changed
+- `app/Services/Agent/WebReader.php`:
+  - Raised redirect limit to `10` and URL length limit to `2048` (long Persian
+    percent-encoded and signed CDN URLs).
+  - Added per-request in-memory cookie jar (`Set-Cookie` -> domain/path/Secure
+    scoped `Cookie` replay across redirect chains), HTTP `Refresh:` redirect
+    support (skipping interstitial body bytes), `Content-Range` total size on
+    `206`, improved RFC 5987 `Content-Disposition` decoding, URL query filename
+    fallback, `Referer` + extra request headers on `page()`, single Chrome-UA
+    retry on bot-blocking HTTP `403`/`406` (only when `robots.txt` permits and
+    not on `x-ratelimit-remaining: 0`), and bounded `429` `Retry-After` retry.
+- `app/Services/Agent/WebPage.php`:
+  - Fixed Elementor (`elementor-widget*`) and `<article><header>` content links
+    being misclassified as site chrome (`frame`), while still marking sticky
+    players and sidebars as `frame`.
+  - Added Schema.org JSON-LD parsing (`@graph`, `MusicRecording`,
+    `SoftwareApplication`, `ItemList`), M3U/M3U8 & PLS playlists (excluding HLS
+    `#EXT-X-*` streams), Bandcamp `data-tralbum`, `<meta http-equiv="refresh">`,
+    action buttons (`data-url`/`data-href`/`data-download`/`onclick`/GET forms),
+    semantic `cardLinks()`, `artists()`, `nextPage()`, broader `searchForm()`,
+    leading/trailing site-name cleanup in `title()`, `srcset` cover extraction,
+    and JS URL extraction supporting spaces & query tokens.
+- `app/Services/Agent/SitePages.php`:
+  - Dotted package IDs in `shape()`, multi-category sibling URL merging
+    (`/software/{s}/{s}.html`), and `@cards` grouping for heterogeneous
+    homepages.
+  - Upgraded `search()` with Persian↔English fallback queries, WP REST
+    `type=post`, `wp_html` (`/?s=`), `/search/` path search, F-Droid search,
+    and Internet Archive search.
+- `app/Services/Agent/SongNames.php` & `app/Services/Agent/SongPlaces.php`:
+  - Fixed Persian ZWNJ (`\x{200C}`) handling, leading site names, Bandcamp
+    `Song | Artist` splitting, foreign media suffixes (`Official Audio`,
+    `Lyric Video`, `(2025)`), bidirectional Persian↔Latin alias + phonetic
+    consonant-skeleton matching in `answers()`, `searchFallback()`, and
+    expanded genre mapping.
+- `app/Services/Agent/SongFinder.php` & `app/Services/Agent/MusicAgent.php`:
+  - Added Internet Archive (`archive.org/details/...`) metadata adapter,
+    M3U/PLS playlists, Bandcamp tracks, WP REST `/wp-json/wp/v2/posts` fallback,
+    indirect audio button/interstitial probing (`behind()`), frame-only sticky
+    player filtering, Persian digit bitrate detection (`۳۲۰`/`۱۲۸` + `hq`/`lq`),
+    smart `rel="next"` pagination, and JSON-LD / artist link metadata merging.
+- `app/Services/Agent/AppFinder.php` & `app/Services/Agent/Agent.php`:
+  - Added native adapters for GitHub (multi-release scan + optional
+    `GITHUB_TOKEN` + automatic HTML `/releases/latest` + `expanded_assets`
+    fallback on 403 rate limit), GitLab, Codeberg, F-Droid, and SourceForge,
+    plus external official release host following and RSS/Atom app feeds.
+  - Added bilingual mod/crack/keygen filtering, OBB/data & non-target OS
+    button skipping, `data-url`/`meta refresh`/JSON-LD probing, prefix+suffix
+    site-stamp stripping, Persian digit version/title parsing, and `2048`-char
+    source URL validation.
+- Tests & Docs:
+  - Extended `tests/fixtures/little-site.php` with `need_browser`, `need_cookie`,
+    and redirect headers.
+  - Added unit tests in `tests/Unit/AgentReadingTest.php` and real-HTTP feature
+    tests in `tests/Feature/MusicAgentTest.php` and `tests/Feature/AppAgentTest.php`.
+  - Updated `docs/agents.md`.
+
+Validation performed
+- `php -l` passed on all 16 modified/agent PHP files (PHP 8.3.6).
+- PHPUnit 9.6.35 (all offline against `LittleSite` local HTTP server):
+  - `tests/Unit/AgentReadingTest.php`: 17/17 passed (254 assertions)
+  - `tests/Feature/MusicAgentTest.php`: 20/20 passed, 1 skipped (root-only `posix_geteuid() === 0` test) (113 assertions)
+  - `tests/Feature/AppAgentTest.php`: 18/18 passed (110 assertions)
+  - `tests/Unit/AudioTagsTest.php`: 21/21 passed (2093 assertions)
+  - `tests/Feature/MusicTest.php`: 20/20 passed (440 assertions)
+  - `tests/Feature/StoreCatalogTest.php`: 7/7 passed (35 assertions)
+
+Unresolved risks / not checked
+- Live external internet websites (Iranian or foreign) were NOT probed from
+  this sandbox; all HTTP flows and platform adapters were verified against
+  `LittleSite` test fixtures reproducing real-world site behaviors.
+- Sites gated by interactive JavaScript challenges (Cloudflare Turnstile /
+  CAPTCHA / SPA-only client rendering without SSR/JSON-LD/RSS/API) remain
+  intentionally unsupported without a headless browser and cannot be bypassed.
+- Production server has not been touched or deployed.
+
 ## Active handoff - 2026-12-25 - Claude - music page of the app, and agents that fetch songs and apps
 
 Owner asked for an online music player in the app (sections the admin makes,

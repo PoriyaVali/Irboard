@@ -22,10 +22,12 @@ use Throwable;
 final class WebReader
 {
     private const NAME = 'Mozilla/5.0 (compatible; DrMobileAgent/1.0)';
+    private const BROWSER = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
     private const TOKEN = 'drmobileagent';
 
     private const PAGE_BYTES = 4 * 1024 * 1024;
-    private const STEPS = 6;
+    private const STEPS = 10;
+    private const URL_LIMIT = 2048;
 
     /** Where web servers listen; anything else is some other service. */
     private const PORTS = [80, 443, 8080, 8443, 2053, 2083, 2087, 2096];
@@ -51,13 +53,16 @@ final class WebReader
      * The page at [url]. An address that turns out to be a file comes back
      * with its type, size and name, and no body.
      */
-    public static function page(string $url, bool $robots = true, int $seconds = 30): WebPage
+    public static function page(string $url, bool $robots = true, int $seconds = 30, ?string $from = null, array $extraHeaders = []): WebPage
     {
         $body = '';
-        $answer = self::get($url, [
+        $headers = [
             'Accept: text/html,application/xhtml+xml,application/rss+xml,application/atom+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.5',
-            'Accept-Language: fa,en;q=0.8',
-        ], function (string $bytes, array $answer) use (&$body) {
+            'Accept-Language: fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7',
+        ];
+        if ($from !== null) $headers[] = 'Referer: ' . self::encoded($from);
+        foreach ($extraHeaders as $header) $headers[] = $header;
+        $answer = self::get($url, $headers, function (string $bytes, array $answer) use (&$body) {
             if (!WebPage::isText($answer['type'])) return false;
             $body .= $bytes;
             return strlen($body) < self::PAGE_BYTES;
@@ -91,7 +96,7 @@ final class WebReader
                 $answer = self::get($url, $headers, function (string $bytes, array $answer) use (&$out, &$total, &$full, $part, $about, $max, $have) {
                     if ($out === null) {
                         $rest = $answer['status'] === 206 && $have > 0;
-                        $total = $answer['size'] === null ? null : $answer['size'] + ($rest ? $have : 0);
+                        $total = $answer['range_total'] ?? ($answer['size'] === null ? null : $answer['size'] + ($rest ? $have : 0));
                         if ($total !== null && $total > $max) throw new WebTrouble('حجم این فایل بیش از حد مجاز است (' . self::mega($total) . ')');
                         file_put_contents($about, $answer['mark']);
                         $out = @fopen($part, $rest ? 'ab' : 'wb');
@@ -162,7 +167,7 @@ final class WebReader
         } catch (Throwable $e) {
             return null;
         }
-        return preg_match('#^https?://[^/]#i', $url) && strlen($url) <= 1000 ? $url : null;
+        return preg_match('#^https?://[^/]#i', $url) && strlen($url) <= self::URL_LIMIT ? $url : null;
     }
 
     /** Letters and spaces a browser would send as %XX; what is already encoded stays. */
@@ -183,6 +188,13 @@ final class WebReader
         return preg_replace('/^www\d?\./', '', $host);
     }
 
+    /** Scheme, host and optional port of [url]. */
+    public static function root(string $url): string
+    {
+        $parts = parse_url($url) ?: [];
+        return strtolower(($parts['scheme'] ?? 'https') . '://' . ($parts['host'] ?? '')) . (isset($parts['port']) ? ':' . $parts['port'] : '');
+    }
+
     public static function mega(int $bytes): string
     {
         return $bytes < 1048576 ? max(1, (int)round($bytes / 1024)) . ' کیلوبایت' : round($bytes / 1048576, $bytes < 10485760 ? 1 : 0) . ' مگابایت';
@@ -194,23 +206,39 @@ final class WebReader
      * Follows redirects to the answer and hands its body to [take], which
      * says whether to go on.
      *
-     * @return array{status: int, type: string, size: ?int, url: string, name: string, mark: string}
+     * @return array{status: int, type: string, size: ?int, range_total: ?int, url: string, name: string, mark: string}
      */
     private static function get(string $url, array $headers, callable $take, int $seconds, bool $robots, bool $unpack): array
     {
         $url = self::encoded($url);
+        $cookies = [];
+        $browser = false;
+        $retriedRate = false;
         for ($step = 0; $step < self::STEPS; $step++) {
             [$host, $port, $addresses] = self::checked($url);
             if ($robots && !self::allowed($url)) throw new WebTrouble('این سایت خواندن خودکار این صفحه را بسته است (robots.txt)');
             self::pause($host);
-            $answer = ['status' => 0, 'type' => '', 'size' => null, 'url' => $url, 'name' => '', 'mark' => ''];
+            $answer = ['status' => 0, 'type' => '', 'size' => null, 'range_total' => null, 'url' => $url, 'name' => '', 'mark' => '', 'retry_after' => null, 'rate_limited' => false];
             $location = null;
+            $refresh = null;
             $enough = false;
             $trouble = null;
+            $scheme = strtolower((string)parse_url($url, PHP_URL_SCHEME));
+            $path = (string)(parse_url($url, PHP_URL_PATH) ?: '/');
+            $sendHeaders = $headers;
+            if ($browser) {
+                $sendHeaders[] = 'Upgrade-Insecure-Requests: 1';
+                $sendHeaders[] = 'Sec-Fetch-Dest: ' . ($unpack ? 'document' : 'empty');
+                $sendHeaders[] = 'Sec-Fetch-Mode: ' . ($unpack ? 'navigate' : 'no-cors');
+                $sendHeaders[] = 'Sec-Fetch-Site: none';
+            }
+            $cookieHeader = self::cookieHeader($cookies, $host, $path, $scheme === 'https');
+            if ($cookieHeader !== '') $sendHeaders[] = 'Cookie: ' . $cookieHeader;
+
             $curl = curl_init($url);
             curl_setopt_array($curl, [
-                CURLOPT_USERAGENT => self::NAME,
-                CURLOPT_HTTPHEADER => $headers,
+                CURLOPT_USERAGENT => $browser ? self::BROWSER : self::NAME,
+                CURLOPT_HTTPHEADER => $sendHeaders,
                 CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
                 CURLOPT_FOLLOWLOCATION => false,
                 CURLOPT_CONNECTTIMEOUT => 12,
@@ -219,26 +247,36 @@ final class WebReader
                 CURLOPT_LOW_SPEED_TIME => 45,
                 CURLOPT_NOSIGNAL => true,
                 CURLOPT_RESOLVE => ["$host:$port:" . implode(',', $addresses)],
-                CURLOPT_HEADERFUNCTION => function ($curl, string $line) use (&$answer, &$location) {
+                CURLOPT_HEADERFUNCTION => function ($curl, string $line) use (&$answer, &$location, &$refresh, &$cookies, $host) {
                     if (preg_match('#^HTTP/\S+\s+(\d{3})#', $line, $m)) {
-                        $answer = ['status' => (int)$m[1], 'type' => '', 'size' => null, 'name' => '', 'mark' => ''] + $answer;
+                        $answer = ['status' => (int)$m[1], 'type' => '', 'size' => null, 'range_total' => null, 'name' => '', 'mark' => '', 'retry_after' => null, 'rate_limited' => false] + $answer;
                         $location = null;
-                    } elseif (preg_match('/^([a-z-]+):\s*(.*?)\s*$/i', $line, $m)) {
+                        $refresh = null;
+                    } elseif (preg_match('/^([a-z0-9-]+):\s*(.*?)\s*$/i', $line, $m)) {
                         $value = $m[2];
                         switch (strtolower($m[1])) {
                             case 'location': $location = $value; break;
+                            case 'refresh':
+                                if (preg_match('/url\s*=\s*["\']?([^"\';\s]+)/i', $value, $r)) $refresh = $r[1];
+                                break;
+                            case 'set-cookie': self::storeCookie($cookies, $host, $value); break;
                             case 'content-type': $answer['type'] = strtolower(trim(explode(';', $value)[0])) . (preg_match('/charset=["\']?([\w-]+)/i', $value, $c) ? ';' . strtolower($c[1]) : ''); break;
                             case 'content-length': $answer['size'] = ctype_digit($value) ? (int)$value : null; break;
+                            case 'content-range':
+                                if (preg_match('#bytes\s+\d+-\d+/(\d+)#i', $value, $r)) $answer['range_total'] = (int)$r[1];
+                                break;
                             case 'content-disposition': $answer['name'] = self::named($value); break;
                             // A weak mark does not promise the same bytes.
                             case 'etag': if (strncmp($value, 'W/', 2) !== 0) $answer['mark'] = $value; break;
                             case 'last-modified': $answer['mark'] = $answer['mark'] ?: $value; break;
+                            case 'retry-after': if (ctype_digit($value)) $answer['retry_after'] = (int)$value; break;
+                            case 'x-ratelimit-remaining': if ($value === '0') $answer['rate_limited'] = true; break;
                         }
                     }
                     return strlen($line);
                 },
-                CURLOPT_WRITEFUNCTION => function ($curl, string $bytes) use (&$answer, &$enough, &$trouble, $take) {
-                    if ($answer['status'] !== 200 && $answer['status'] !== 206) return strlen($bytes);
+                CURLOPT_WRITEFUNCTION => function ($curl, string $bytes) use (&$answer, &$enough, &$trouble, &$refresh, $take) {
+                    if (($answer['status'] !== 200 && $answer['status'] !== 206) || $refresh !== null) return strlen($bytes);
                     try {
                         if ($take($bytes, $answer)) return strlen($bytes);
                     } catch (WebTrouble $e) {
@@ -257,17 +295,85 @@ final class WebReader
             if ($error && !$enough) throw self::explained($error, $times);
 
             $status = $answer['status'];
-            if (in_array($status, [301, 302, 303, 307, 308], true) && $location !== null) {
-                $next = self::join($url, $location);
+            // Many Iranian and foreign CDNs/WAFs reject non-browser UAs with 403/406 even when robots.txt allows access.
+            if (!$browser && in_array($status, [403, 406], true) && !$answer['rate_limited']) {
+                $browser = true;
+                $step--;
+                continue;
+            }
+            if (!$retriedRate && $status === 429 && $answer['retry_after'] !== null && $answer['retry_after'] >= 1 && $answer['retry_after'] <= 5) {
+                $retriedRate = true;
+                if ((float)config('agent.pause', self::PAUSE) > 0) sleep($answer['retry_after']);
+                $step--;
+                continue;
+            }
+            $target = in_array($status, [301, 302, 303, 307, 308], true) ? $location : ($status === 200 ? $refresh : null);
+            if ($target !== null) {
+                $next = self::join($url, $target);
                 if ($next === null) throw new WebTrouble('این نشانی به جای نامعتبری می‌رود');
                 $url = $next;
                 continue;
             }
             if ($status !== 200 && $status !== 206) throw self::refused($status);
-            if ($answer['name'] === '') $answer['name'] = rawurldecode(basename((string)parse_url($url, PHP_URL_PATH)));
+            if ($answer['name'] === '') $answer['name'] = self::nameFromUrl($url);
             return ['url' => $url] + $answer;
         }
         throw new WebTrouble('این نشانی پیوسته به جای دیگری می‌رود');
+    }
+
+    private static function storeCookie(array &$cookies, string $host, string $header): void
+    {
+        $parts = array_map('trim', explode(';', $header));
+        $pair = array_shift($parts);
+        if (!$pair || strpos($pair, '=') === false) return;
+        [$name, $value] = explode('=', $pair, 2);
+        $name = trim($name);
+        if ($name === '' || count($cookies) >= 40) return;
+        $domain = $host;
+        $subdomains = false;
+        $path = '/';
+        $secure = false;
+        foreach ($parts as $attr) {
+            if (stripos($attr, 'domain=') === 0) {
+                $d = strtolower(ltrim(trim(substr($attr, 7)), '.'));
+                if ($d !== '' && ($host === $d || str_ends_with($host, ".$d"))) {
+                    $domain = $d;
+                    $subdomains = true;
+                }
+            } elseif (stripos($attr, 'path=') === 0) {
+                $p = trim(substr($attr, 5));
+                if ($p !== '' && $p[0] === '/') $path = $p;
+            } elseif (strcasecmp($attr, 'secure') === 0) {
+                $secure = true;
+            }
+        }
+        $cookies["$domain|$path|$name"] = ['name' => $name, 'value' => trim($value), 'domain' => $domain, 'subdomains' => $subdomains, 'path' => $path, 'secure' => $secure];
+    }
+
+    private static function cookieHeader(array $cookies, string $host, string $path, bool $https): string
+    {
+        $pairs = [];
+        foreach ($cookies as $c) {
+            if ($c['secure'] && !$https) continue;
+            $domainMatch = $host === $c['domain'] || ($c['subdomains'] && str_ends_with($host, '.' . $c['domain']));
+            $cp = $c['path'];
+            $pathMatch = $path === $cp || (str_ends_with($cp, '/') ? strncmp($path, $cp, strlen($cp)) === 0 : strncmp($path, "$cp/", strlen($cp) + 1) === 0);
+            if (!$domainMatch || !$pathMatch) continue;
+            $pairs[$c['name']] = $c['name'] . '=' . $c['value'];
+        }
+        return implode('; ', $pairs);
+    }
+
+    private static function nameFromUrl(string $url): string
+    {
+        $base = rawurldecode(basename((string)parse_url($url, PHP_URL_PATH)));
+        if (preg_match('/\.(?:mp3|m4a|apk|exe|msi)$/i', $base)) return $base;
+        parse_str((string)parse_url($url, PHP_URL_QUERY), $query);
+        foreach (['filename', 'file', 'name', 'download', 'f'] as $key) {
+            $v = is_string($query[$key] ?? null) ? basename(rawurldecode($query[$key])) : '';
+            if ($v !== '' && preg_match('/\.(?:mp3|m4a|apk|exe|msi)$/i', $v)) return $v;
+        }
+        return $base;
     }
 
     private static function explained(int $error, string $text): WebTrouble
@@ -292,8 +398,15 @@ final class WebReader
     /** The file name in a Content-Disposition header. */
     private static function named(string $value): string
     {
-        if (preg_match("/filename\*\s*=\s*(?:UTF-8)?''([^;]+)/i", $value, $m)) return basename(rawurldecode(trim($m[1], " \"")));
-        if (preg_match('/filename\s*=\s*"([^"]+)"/i', $value, $m) || preg_match('/filename\s*=\s*([^;]+)/i', $value, $m)) return basename(trim($m[1]));
+        if (preg_match("/filename\*\s*=\s*([^']*)'[^']*'([^;]+)/i", $value, $m)) {
+            $raw = rawurldecode(trim($m[2], " \"'"));
+            $charset = strtolower(trim($m[1]));
+            if ($charset !== '' && $charset !== 'utf-8' && $charset !== 'utf8') $raw = @iconv($charset, 'UTF-8//IGNORE', $raw) ?: $raw;
+            return basename(str_replace('\\', '/', $raw));
+        }
+        if (preg_match('/filename\s*=\s*"([^"]+)"/i', $value, $m) || preg_match('/filename\s*=\s*([^;]+)/i', $value, $m)) {
+            return basename(str_replace('\\', '/', trim($m[1], " \"'")));
+        }
         return '';
     }
 
