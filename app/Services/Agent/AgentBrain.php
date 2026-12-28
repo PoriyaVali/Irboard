@@ -831,7 +831,7 @@ final class AgentBrain
         uasort($sentences, fn ($a, $b) => $b['score'] <=> $a['score']);
         $picked = [];
         $totalLen = 0;
-        foreach ($sentences as $entry) {
+        foreach (ModelChoice::description($appName, $sentences) as $entry) {
             if ($entry['score'] < 0 && $picked) break;
             $t = $entry['text'];
             $len = mb_strlen($t);

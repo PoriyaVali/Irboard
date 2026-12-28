@@ -798,12 +798,64 @@ function agent(kind, box) {
     var aiLabel = '🧠 هوش مصنوعی' + (aiOn ? (brain.samples ? ' (' + num(brain.samples) + ' نمونه)' : '') : ' (خاموش)');
     fill(state, h('span' + (silent ? '.imu-warn' : ''), {}, silent ? '⚠️ ایجنت ' + (all.last_run ? 'از ' + ago(all.last_run) + ' کار نکرده' : 'هنوز کار نکرده') + '؛ کرون پنل (schedule:run) را بررسی کنید.' : (working() ? '⏳ ایجنت مشغول کار است…' : '✓ ایجنت آماده است؛ آخرین بررسی ' + ago(all.last_run))),
       button(aiLabel, function () { editBrain(); }, 'l'),
+      button('مدل محلی', manageModel, 'l'),
       toggle('خبر در تلگرام', all.settings.notify, function (on, input) { ask('/agent/settings', {notify: on}).catch(function (error) { input.checked = !on; trouble(error); }); }));
     paintWaiting();
     fill(sources, all.sources.map(sourceRow), !all.sources.length && h('div.imu-empty', {}, song
       ? 'نشانی یک سایت، یک صفحه از آهنگ‌های تازه یا فهرستی از نام آهنگ‌ها را بدهید؛ ایجنت بقیه‌اش را انجام می‌دهد.'
       : 'نشانی صفحهٔ یک برنامه، فهرستی از برنامه‌ها یا یک پروژهٔ گیت‌هاب را بدهید؛ ایجنت دانلود می‌کند و نسخه‌های تازه را خودش پیدا می‌کند.'));
     paintOthers();
+  }
+  function manageModel() {
+    var body = h('div', {}, 'در حال بررسی منابع سرور…'), timer, seq = 0, choice = 'auto';
+    dialog('مدل محلی Qwen3', body, [['بستن']]);
+    function update(action, model) {
+      var mine = ++seq;
+      clearTimeout(timer);
+      return ask('/agent/model', action ? {action: action, model: model} : undefined).then(function (s) {
+        if (mine !== seq || !body.isConnected) return;
+        var r = s.resources, current = s.models.find(function (m) { return m.id === s.id; });
+        var titles = {off: 'خاموش', queued: 'در صف نصب', downloading: 'در حال دانلود و بررسی فایل‌ها', testing: 'در حال آزمون مدل', ready: 'آمادهٔ استفاده', error: 'خطا', removing: 'در صف حذف'};
+        var info = h('div.imu-brain-box', {role: 'status'},
+          h('b', {}, bits([s.id && 'Qwen3 ' + s.id, titles[s.state]])),
+          s.state === 'downloading' && h('div', {}, h('progress', {style: 'width:100%', max: s.total, value: s.bytes}), size(s.bytes) + ' از ' + size(s.total)),
+          s.busy && h('div', {}, 'زمان‌بند پنل هر دقیقه صف را بررسی می‌کند. می‌توانید این پنجره را ببندید.'),
+          s.busy && Date.now() / 1000 - s.updated > 300 && h('div.imu-warn', {}, 'وضعیت به‌روز نشده است. اجرای schedule:run را بررسی کنید.'),
+          s.message && h('div.imu-warn', {}, s.message),
+          s.inference && s.inference.time && h('div' + (s.inference.ok ? '' : '.imu-warn'), {},
+            (s.inference.ok ? 'آخرین اجرای موفق مدل ' : 'آخرین اجرا ناموفق بود، پردازش سبک ادامه دارد · ') + ago(s.inference.time)),
+          !s.ai && h('div.imu-warn', {}, 'برای استفاده از مدل، هوش مصنوعی سبک را در تنظیمات ایجنت روشن کنید.'),
+          s.state === 'ready' && current && r.available < current.min_free && h('div.imu-warn', {}, 'تا آزاد شدن حافظه، فقط پردازش سبک فعال است.'));
+        var choices = [['auto', s.recommended ? 'انتخاب خودکار · Qwen3 ' + s.recommended : 'حافظه یا فضای خالی کافی نیست']];
+        s.models.forEach(function (m) { choices.push([m.id, 'Qwen3 ' + m.id + ' · ' + size(m.size) + (m.stored ? ' · دریافت شده' : '') + (!m.fits ? ' · منابع ناکافی' : '')]); });
+        var picker = select(choices, choice, function (id) { choice = id; details(); });
+        s.models.forEach(function (m, i) { picker.options[i + 1].disabled = !m.fits; });
+        var detail = h('div.imu-text');
+        var install = button('دانلود و فعال‌سازی', function (e) {
+          busy(e, function () { return update('install', choice); });
+        }, 'g');
+        function details() {
+          var m = s.models.find(function (item) { return item.id === (choice === 'auto' ? s.recommended : choice); });
+          install.disabled = !m || !m.fits;
+          install.textContent = m && m.stored ? 'بررسی و فعال‌سازی' : 'دانلود و فعال‌سازی';
+          fill(detail, m && bits(['حجم مدل ' + size(m.size), 'حداقل رم آزاد ' + size(m.min_free)]));
+        }
+        details();
+        fill(body, info,
+          h('p.imu-text', {}, 'مدل در انتخاب بین نتایج نزدیک، گزینش توضیحات برنامه و تشخیص دستهٔ نامشخص موسیقی کمک می‌کند. مدل پس از پاسخ از حافظه خارج می‌شود.'),
+          h('div.imu-line', {}, bits(['رم آزاد ' + size(r.available) + ' از ' + size(r.ram), 'دیسک آزاد ' + size(r.disk), num(r.threads) + ' رشتهٔ پردازشی'])),
+          !s.supported && h('p.imu-warn', {}, 'نصب خودکار فقط روی لینوکس x86_64 پشتیبانی می‌شود.'),
+          !s.busy && s.supported && [field('اندازهٔ مدل', picker, 'بستهٔ llama.cpp از GitHub و مدل از Hugging Face دریافت می‌شود. داده‌های ایجنت روی سرور شما می‌ماند.'), detail],
+          h('div.imu-line', {style: 'margin-top:12px'},
+            !s.busy && s.supported && install,
+            s.state !== 'off' && s.state !== 'removing' && button(s.busy ? 'توقف' : 'غیرفعال‌سازی', function (e) { busy(e, function () { return update('disable'); }); }, 'l'),
+            !s.busy && (s.id || s.models.some(function (m) { return m.stored; })) && button('حذف فایل‌ها', function () {
+              sure('همهٔ مدل‌های دانلودشده و موتور محلی حذف شوند؟ حافظهٔ یادگیری ایجنت‌ها باقی می‌ماند.', 'حذف', function () { return update('remove'); });
+            }, 'r')));
+        if (s.busy) timer = setTimeout(function () { if (body.isConnected) update().catch(trouble); }, 4000);
+      });
+    }
+    update().catch(function (e) { fill(body, h('p.imu-warn', {}, e.message)); });
   }
   function editBrain() {
     var brain = all.brain || {}, s = all.settings || {};

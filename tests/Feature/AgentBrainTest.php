@@ -5,6 +5,9 @@ namespace Tests\Feature;
 use App\Services\Agent\Agent;
 use App\Services\Agent\AgentBrain;
 use App\Services\Agent\AppAgent;
+use App\Services\Agent\LocalModel;
+use App\Services\Agent\ModelAssets;
+use App\Services\Agent\ModelChoice;
 use App\Services\Agent\MusicAgent;
 use App\Services\AuthService;
 use App\Services\MusicLibrary;
@@ -481,6 +484,87 @@ class AgentBrainTest extends TestCase
             }
         }
         $this->fail('Missing admin agent route ' . $action);
+    }
+
+    private function modelDirectory(): string
+    {
+        $dir = $this->dir . '/models';
+        File::ensureDirectoryExists($dir);
+        config(['agent.model_dir' => $dir]);
+        return $dir;
+    }
+
+    public function testLocalModelControlIsAdminOnlyAndUsesOnlyCatalogIds()
+    {
+        $dir = $this->modelDirectory();
+        $route = $this->agentRoute('modelUpdate');
+        $user = $this->makeUser(['is_admin' => 0]);
+        Cache::put(AuthService::authCacheKey('ordinary-user'), $user->only(['id', 'email', 'is_admin', 'is_staff']), 3600);
+        $this->withHeaders(['authorization' => 'ordinary-user'])->postJson($route, ['action' => 'install'])->assertStatus(403);
+        $this->withHeaders($this->adminHeaders());
+        $this->getJson($route)->assertOk()->assertJsonPath('data.state', 'off')->assertJsonCount(4, 'data.models');
+        $this->postJson($route, ['action' => 'install', 'model' => 'https://example.test/other.gguf'])->assertStatus(422);
+        $this->assertFalse(LocalModel::pending());
+        $status = LocalModel::status();
+        if ($status['recommended']) {
+            $this->postJson($route, ['action' => 'install', 'model' => 'auto'])->assertOk()
+                ->assertJsonPath('data.state', 'queued')->assertJsonPath('data.id', $status['recommended']);
+            $this->assertTrue(LocalModel::pending());
+            $this->postJson($route, ['action' => 'install'])->assertStatus(409);
+            $this->assertSame([], glob("$dir/*"), 'the HTTP request never downloads or starts a process');
+        }
+        $this->postJson($route, ['action' => 'disable'])->assertOk()->assertJsonPath('data.state', 'off');
+        $this->assertFalse(LocalModel::pending());
+        $this->assertNull(LocalModel::active());
+        $this->postJson($route, ['action' => 'remove'])->assertOk()->assertJsonPath('data.state', 'removing');
+    }
+
+    public function testLocalModelRequiresEnoughTotalAndCurrentlyFreeMemory()
+    {
+        $mib = 1048576;
+        $small = ['ram' => 2048 * $mib, 'available' => 1400 * $mib];
+        $this->assertTrue(LocalModel::fits('0.6B', $small));
+        $this->assertFalse(LocalModel::fits('1.7B', $small));
+        $this->assertFalse(LocalModel::fits('0.6B', ['available' => 512 * $mib] + $small));
+        $this->assertFalse(LocalModel::fits('4B', ['ram' => 4096 * $mib, 'available' => 4000 * $mib]));
+        $this->assertTrue(LocalModel::fits('4B', ['ram' => 8192 * $mib, 'available' => 5000 * $mib]));
+    }
+
+    public function testLocalWorkerRejectsInvalidArchiveAndCleansOnlyModelAssets()
+    {
+        $dir = $this->modelDirectory();
+        $file = fopen("$dir/b7050.zip.part", 'wb');
+        ftruncate($file, ModelAssets::ENGINE_BYTES);
+        fclose($file);
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('SHA-256');
+        try {
+            ModelAssets::install('0.6B', static function () {});
+        } finally {
+            $this->assertFileDoesNotExist("$dir/b7050.zip.part");
+            $this->assertFileDoesNotExist("$dir/b7050/llama-cli");
+            touch("$dir/keep.txt");
+            touch("$dir/1.7B.gguf.part");
+            touch("$dir/0.6B.gguf");
+            ModelAssets::remove();
+            $this->assertFileExists("$dir/keep.txt");
+            $this->assertFileDoesNotExist("$dir/0.6B.gguf");
+            $this->assertFileDoesNotExist("$dir/1.7B.gguf.part");
+        }
+    }
+
+    public function testLocalModelNeverReordersDistantResultsOrRequiresTheRuntime()
+    {
+        $this->modelDirectory();
+        Agent::keep('local_model', json_encode(['id' => '0.6B', 'state' => 'ready']));
+        $pages = [['name' => 'One', 'score' => 1.0], ['name' => 'Two', 'score' => 0.96]];
+        ModelChoice::begin(microtime(true) + 10);
+        $this->assertSame($pages, ModelChoice::rank(Agent::APPS, 'Example', $pages));
+        $this->assertSame([], ModelChoice::section([4 => 'Rock', 7 => 'Pop'], 'An unknown recording'));
+        $pages[1]['score'] = 0.6;
+        $this->assertSame($pages, ModelChoice::rank(Agent::MUSIC, 'Example', $pages));
+        Agent::keep('ai', '0');
+        $this->assertSame([], ModelChoice::section([4 => 'Rock', 7 => 'Pop'], 'Example'));
     }
 
     public function testAdminApiExposesBrainSummarySettingsAndNewOptions()

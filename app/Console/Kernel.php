@@ -3,6 +3,7 @@
 namespace App\Console;
 
 use App\Services\Agent\Agent;
+use App\Services\Agent\LocalModel;
 use App\Utils\CacheKey;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Foundation\Console\Kernel as ConsoleKernel;
@@ -73,6 +74,8 @@ class Kernel extends ConsoleKernel
         // The agents that fetch songs and apps. Asked every minute and started
         // only when there is something to do; the command itself sees to it
         // that a second one does not run beside a long download.
+        // Downloads have a separate lock so normal discovery can continue throughout installation.
+        $schedule->command('agent:run --model')->everyMinute()->when(fn () => LocalModel::pending())->runInBackground();
         $schedule->command('agent:run')->everyMinute()->when(fn () => Agent::due())->runInBackground();
 
         // Uploads nobody finished, files no song uses, old day counts.

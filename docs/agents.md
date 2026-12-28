@@ -297,6 +297,58 @@ do not count as negative observations. Each model retains scores for the
 last 100 observed sources, weighting the previous score at 80% and the new
 outcome at 20%. Resetting the model clears those scores.
 
+## Optional local Qwen3 model
+
+Open **مدل محلی** on either agent tab. Choose a size or leave **انتخاب خودکار**
+selected and press **دانلود و فعال‌سازی**. The two agents share one selection.
+Installation is off by default. Keep **هوش مصنوعی سبک** enabled for inference.
+The dialog reports download progress, the self-test, available resources and
+the most recent inference. The scheduler processes requests in the background,
+so the browser can be closed after queuing an install.
+
+The automatic choice is the largest Q4_K_M model that fits the current
+memory and disk budget. The panel reserves 256 MiB beyond the remaining
+download and accounts for Linux cgroup memory limits. The thresholds are
+conservative estimates. On a busy VPS, choose a smaller size to reduce latency.
+
+| Qwen3 | Model download | Minimum total RAM | Minimum available RAM |
+|---|---:|---:|---:|
+| 0.6B | 397 MB | 1750 MiB | 1152 MiB |
+| 1.7B | 1.11 GB | 3500 MiB | 2048 MiB |
+| 4B | 2.50 GB | 7000 MiB | 3840 MiB |
+| 8B | 5.03 GB | 14000 MiB | 7168 MiB |
+
+The installer supports x86_64 Linux with a compatible glibc runtime,
+libstdc++, libcurl and libgomp. PHP CLI needs cURL, ZipArchive, POSIX and
+the proc_open family of functions. The existing schedule:run cron starts
+`php artisan agent:run --model` for pending jobs. The worker must run as
+a non-root user with write and execute access in `storage/agent-models`.
+If cron starts as root, the existing worker switches to the owner of storage.
+Use the same non-root storage owner for scheduled installs and inference.
+
+The installer fetches the pinned [llama.cpp b7050 CPU build](https://github.com/ggml-org/llama.cpp/releases/tag/b7050)
+and Qwen3 GGUF weights from Hugging Face (Unsloth for 0.6B and 1.7B,
+Qwen for 4B and 8B). It checks file sizes and SHA-256 against the catalog
+in ModelAssets.php before unpacking or loading anything. Only the CLI and
+its CPU libraries are installed. No external model API or listening port
+is needed. No model weights or executables are committed to this repository.
+
+If a transfer fails, retry the same size to resume the partial download.
+The worker tests inference before activation. Disabling stops new requests
+and retains downloaded files. Removing queues deletion of all sizes and
+the runtime. Changing sizes keeps earlier files available for reuse.
+
+The local process may break close ties between eligible search results,
+select among similarly scored app descriptions and choose a music section
+when the normal rules and learned preferences give no match (up to nine
+sections). The model only returns an option from a bounded list. Existing
+signer, modified-build, URL, content and publication checks still apply.
+The panel sends short labels to the local process, caches the option number
+for a day and runs up to three uncached decisions per agent run, at most
+20 seconds each, using one or two CPU threads. The process exits after
+each decision. During installation, low memory, a timeout or a model failure,
+ordinary agent processing continues.
+
 ## Admin API (secure path, `/agent`)
 
 `kind` is `music` or `app`.
@@ -305,6 +357,8 @@ outcome at 20%. Resetting the model clears those scores.
 |---|---|---|
 | GET | `/fetch?kind=` | settings (`notify`, `ai`, `ai_learn`, `ai_min_score`), AI `brain` summary, sources with counts and `health`, waiting items, `last_run` |
 | GET | `/items?kind=&state=&source_id=&q=&page=&size=` | `state`: `waiting`, `done`, `trouble`, `left`, `old`, or `all`; optional `q` text search over name, note, and URL |
+| GET | `/model` | Local model status, resources, recommended size and progress |
+| POST | `/model` | `action` (`install`, `disable`, `remove`), optional `model` (`auto`, `0.6B`, `1.7B`, `4B`, `8B`) |
 | POST | `/settings` | `notify`, `ai`, `ai_learn`, `ai_min_score` (`0..95`), `reset_brain` (`music`, `app`, or `all`) |
 | POST | `/source/save` | `id` to change; `kind`, `name`, `address`, `wanted`, `enabled`, `auto`, `every`, `per_day`, `options` |
 | POST | `/source/drop` | `id`; what it brought stays |

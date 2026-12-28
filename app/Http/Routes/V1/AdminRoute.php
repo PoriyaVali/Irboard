@@ -224,6 +224,8 @@ class AdminRoute
             $router->get ('/agent/fetch', 'V1\\Admin\\AgentController@fetch');
             $router->get ('/agent/items', 'V1\\Admin\\AgentController@items');
             $router->post('/agent/settings', 'V1\\Admin\\AgentController@settings');
+            $router->get ('/agent/model', 'V1\\Admin\\AgentController@modelStatus');
+            $router->post('/agent/model', 'V1\\Admin\\AgentController@modelUpdate');
             $router->post('/agent/source/save', 'V1\\Admin\\AgentController@sourceSave');
             $router->post('/agent/source/drop', 'V1\\Admin\\AgentController@sourceDrop');
             $router->post('/agent/source/run', 'V1\\Admin\\AgentController@sourceRun');

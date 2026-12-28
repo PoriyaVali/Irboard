@@ -605,7 +605,9 @@ final class MusicAgent
         if ($predicted) return $predicted;
         if (AgentBrain::enabled()) {
             $mood = AgentBrain::inferMoodWords((string)($title ?? ''), $lyrics, $words);
-            if ($mood) return SongPlaces::choose($sections, $mood);
+            $picked = $mood ? SongPlaces::choose($sections, $mood) : [];
+            if ($picked) return $picked;
+            return ModelChoice::section($sections, trim("$artist $title " . implode(' ', $words)));
         }
         return [];
     }

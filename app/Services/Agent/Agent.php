@@ -78,7 +78,8 @@ final class Agent
         $connection = DB::connection();
         if (isset($ready[$connection])) return true;
         foreach (['source', 'item', 'setting'] as $table) if (!Schema::hasTable('v2_agent_' . $table)) return false;
-        return $ready[$connection] = MusicLibrary::ready();
+        if (!MusicLibrary::ready()) return false;
+        return $ready[$connection] = true;
     }
 
     /** @return class-string<MusicAgent>|class-string<AppAgent> */
@@ -322,6 +323,7 @@ final class Agent
     public static function work(int $seconds): array
     {
         $until = microtime(true) + $seconds;
+        ModelChoice::begin($until);
         $did = ['looked' => 0, 'done' => 0];
         AppFinder::forget();
         MusicAgent::forget();
@@ -508,7 +510,7 @@ final class Agent
         }
         if (!$pages && $trouble) throw $retry ?? $trouble;
         usort($pages, fn ($a, $b) => ($b['score'] <=> $a['score']) ?: ($a['position'] <=> $b['position']));
-        return $pages;
+        return ModelChoice::rank($kind, $wanted, $pages);
     }
 
     // ── What an admin decides ──────────────────────────────────────────────

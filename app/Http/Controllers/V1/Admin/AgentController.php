@@ -4,6 +4,7 @@ namespace App\Http\Controllers\V1\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Services\Agent\Agent;
+use App\Services\Agent\LocalModel;
 use Illuminate\Http\Request;
 
 /** The agents that fetch songs and apps: their sources, and what they found. See Agent. */
@@ -34,6 +35,22 @@ class AgentController extends Controller
     {
         $this->ready();
         return $this->json(Agent::items($this->kind($request), $request->only(['state', 'source_id', 'page', 'size', 'q'])));
+    }
+
+    public function modelStatus()
+    {
+        $this->ready();
+        return $this->json(LocalModel::status());
+    }
+
+    public function modelUpdate(Request $request)
+    {
+        $this->ready();
+        $input = $request->validate([
+            'action' => 'required|string|in:install,disable,remove',
+            'model' => 'sometimes|string|in:auto,0.6B,1.7B,4B,8B',
+        ]);
+        return $this->json(LocalModel::request($input['action'], $input['model'] ?? 'auto'));
     }
 
     public function settings(Request $request)

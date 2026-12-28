@@ -86,3 +86,5 @@ __pycache__/
 # Locks of the agents (app/Console/Commands/AgentRun.php) and of the store's list
 /storage/agent.lock
 /storage/appstore/.lock
+
+/storage/agent-models/

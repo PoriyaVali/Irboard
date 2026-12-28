@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Services\Agent\Agent;
+use App\Services\Agent\LocalModel;
 use App\Services\MusicFiles;
 use App\Services\StoreCatalog;
 use App\Services\StoreFiles;
@@ -15,7 +16,7 @@ use Illuminate\Console\Command;
  */
 class AgentRun extends Command
 {
-    protected $signature = 'agent:run {--seconds=240 : Stop taking on new work after this long}';
+    protected $signature = 'agent:run {--model : Process the pending local model operation} {--seconds=240 : Stop taking on new work after this long}';
 
     protected $description = 'Fetch new songs and apps from the sources given to the agents';
 
@@ -26,6 +27,10 @@ class AgentRun extends Command
         // no end; a file made to eat memory may end this run, not the server.
         @ini_set('memory_limit', '512M');
         if (!Agent::ready()) return 0;
+        if ($this->option('model')) {
+            LocalModel::work();
+            return 0;
+        }
         // The system lets go of this lock with the process, however that ends.
         // It is in storage/ itself, which this can always write to: whatever
         // else cannot be written is then noted where an admin sees it.
