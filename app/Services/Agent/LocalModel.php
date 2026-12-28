@@ -22,37 +22,16 @@ final class LocalModel
         return Agent::ready() && in_array(self::read()['state'], self::BUSY, true);
     }
 
-    /** Respect the container limit even when /proc/meminfo describes the host. */
     public static function resources(): array
     {
-        $info = (string)@file_get_contents('/proc/meminfo');
-        preg_match('/MemTotal:\s+(\d+)/', $info, $total);
-        preg_match('/MemAvailable:\s+(\d+)/', $info, $free);
-        $ram = (int)($total[1] ?? 0) * 1024;
-        $available = (int)($free[1] ?? 0) * 1024;
-        $cg = '/sys/fs/cgroup';
-        foreach ([['memory.max', 'memory.current'], ['memory/memory.limit_in_bytes', 'memory/memory.usage_in_bytes']] as [$cap, $usage]) {
-            $limit = (int)@file_get_contents("$cg/$cap");
-            if ($limit > 0) {
-                $ram = min($ram, $limit);
-                // Recently downloaded model pages are reclaimable file cache.
-                $stats = (string)@file_get_contents($cg . '/' . dirname($usage) . '/memory.stat');
-                preg_match('/^(?:file|total_cache) (\d+)/m', $stats, $file);
-                preg_match('/^(?:shmem|total_shmem) (\d+)/m', $stats, $shared);
-                $reclaimable = max(0, (int)($file[1] ?? 0) - (int)($shared[1] ?? 0));
-                $used = max(0, (int)@file_get_contents("$cg/$usage") - $reclaimable);
-                $available = min($available, max(0, $limit - $used));
-            }
-        }
-        $cpu = substr_count((string)@file_get_contents('/proc/cpuinfo'), 'processor');
-        $quota = explode(' ', trim((string)@file_get_contents("$cg/cpu.max")));
-        if (empty($quota[0])) {
-            $quota = [@file_get_contents("$cg/cpu/cpu.cfs_quota_us"), @file_get_contents("$cg/cpu/cpu.cfs_period_us")];
-        }
-        if ((int)$quota[0] > 0 && (int)($quota[1] ?? 0) > 0) $cpu = min($cpu, (int)ceil($quota[0] / $quota[1]));
-        $dir = ModelAssets::dir();
-        $disk = (int)@disk_free_space(is_dir($dir) ? $dir : dirname($dir));
-        return ['ram' => $ram, 'available' => $available, 'disk' => $disk, 'threads' => $cpu >= 3 ? 2 : 1];
+        return ModelHost::resources();
+    }
+
+    public static function memoryNotice(string $id, array $resources): string
+    {
+        $free = (int)($resources['available'] / 1048576);
+        [, $ram, $minimum] = ModelAssets::MODELS[$id];
+        return "مدل $id به حداقل $ram مگابایت رم کل و $minimum مگابایت رم آزاد نیاز دارد. اکنون $free مگابایت آزاد است";
     }
 
     public static function fits(string $id, array $resources): bool
@@ -67,19 +46,26 @@ final class LocalModel
         $resources = self::resources();
         $models = [];
         $recommended = null;
-        $supported = PHP_OS_FAMILY === 'Linux' && PHP_INT_SIZE === 8 && function_exists('php_uname') && in_array(php_uname('m'), ['x86_64', 'amd64'], true);
+        $supported = $resources['supported'];
         $dir = ModelAssets::dir();
         clearstatcache();
-        foreach (ModelAssets::MODELS as $id => [$size, , $min]) {
+        $engine = ModelAssets::executable();
+        $engineRemaining = @filesize($engine) === ModelAssets::ENGINE_BYTES ? 0
+            : max(0, ModelAssets::ENGINE_BYTES - (int)@filesize("$engine.part"));
+        foreach (ModelAssets::MODELS as $id => [$size, $ram, $min]) {
             $stored = (int)@filesize("$dir/$id.gguf") === $size;
             $remaining = $stored ? 0 : max(0, $size - (int)@filesize("$dir/$id.gguf.part"));
-            $fits = $supported && self::fits($id, $resources) && $resources['disk'] >= $remaining + 268435456;
-            $models[] = ['id' => $id, 'size' => $size, 'stored' => $stored, 'fits' => $fits, 'min_free' => $min * 1048576];
+            $fits = $supported && self::fits($id, $resources) && $resources['disk'] >= $engineRemaining + $remaining + 268435456;
+            $models[] = [
+                'id' => $id, 'size' => $size, 'stored' => $stored, 'fits' => $fits,
+                'min_free' => $min * 1048576, 'min_ram' => $ram * 1048576,
+            ];
             if ($fits) $recommended = $id;
         }
         $id = $job['id'];
         return [
             'state' => $job['state'], 'id' => $id, 'bytes' => $job['bytes'],
+            'runtime' => $job['runtime'] ?? null,
             'total' => isset(ModelAssets::MODELS[$id]) ? ModelAssets::ENGINE_BYTES + ModelAssets::MODELS[$id][0] : 0,
             'busy' => in_array($job['state'], self::BUSY, true),
             'message' => $job['message'] ?? '', 'updated' => $job['updated'] ?? 0,
@@ -96,6 +82,7 @@ final class LocalModel
         if ($action === 'install') {
             if ($status['busy']) abort(409, 'ابتدا عملیات فعلی را متوقف کنید');
             $id = $choice === 'auto' ? $status['recommended'] : $choice;
+            if (isset(ModelAssets::MODELS[$id]) && !self::fits($id, $status['resources'])) abort(422, self::memoryNotice($id, $status['resources']));
             if (!$id || empty(array_column($status['models'], 'fits', 'id')[$id])) {
                 abort(422, 'مدل انتخاب‌شده با منابع یا معماری سرور سازگار نیست');
             }
@@ -107,7 +94,9 @@ final class LocalModel
         } else {
             abort(422, 'عملیات مدل معتبر نیست');
         }
-        Agent::keep(self::KEY, json_encode(['id' => $id, 'state' => $state, 'updated' => time(), 'token' => bin2hex(random_bytes(12))]));
+        $job = ['id' => $id, 'state' => $state, 'updated' => time(), 'token' => bin2hex(random_bytes(12))];
+        if ($action === 'install') $job['runtime'] = ModelAssets::RUNTIME;
+        Agent::keep(self::KEY, json_encode($job));
         return self::status();
     }
 
@@ -124,7 +113,7 @@ final class LocalModel
 
     public static function canExecute(): bool
     {
-        return PHP_SAPI === 'cli' && function_exists('posix_geteuid') && posix_geteuid() !== 0
+        return PHP_SAPI === 'cli' && ModelHost::unprivileged()
             && function_exists('proc_open') && function_exists('proc_get_status') && function_exists('proc_terminate')
             && function_exists('proc_close');
     }
@@ -136,7 +125,7 @@ final class LocalModel
         if (!in_array($job['state'] ?? '', self::BUSY, true)) return;
         $lock = null;
         try {
-            if (!function_exists('posix_geteuid') || posix_geteuid() === 0 || ($job['state'] !== 'removing' && !self::canExecute())) throw new RuntimeException('اجرای مدل نیازمند کاربر غیر root و توابع posix و proc_open در PHP CLI است');
+            if (!ModelHost::unprivileged() || ($job['state'] !== 'removing' && !self::canExecute())) throw new RuntimeException('مدل باید با کاربر عادی و دسترسی به توابع اجرای فرایند در PHP CLI اجرا شود');
             ModelAssets::prepare();
             $lock = fopen(ModelAssets::dir() . '/worker.lock', 'c');
             if (!$lock) throw new RuntimeException('دسترسی به قفل مدل ممکن نیست');
@@ -148,11 +137,17 @@ final class LocalModel
                 self::save($previous, ['state' => 'off']);
                 return;
             }
-            if (!extension_loaded('curl') || !class_exists(\ZipArchive::class)) throw new RuntimeException('افزونه‌های curl و zip در PHP CLI لازم است');
+            if (!extension_loaded('curl')) throw new RuntimeException('افزونهٔ curl در PHP CLI لازم است');
             $id = $job['id'];
-            if (!isset(ModelAssets::MODELS[$id]) || !array_column(self::status()['models'], 'fits', 'id')[$id]) {
-                throw new RuntimeException('حافظه یا فضای خالی کافی برای مدل موجود نیست');
+            $status = self::status();
+            if (!$status['supported'] || !isset(ModelAssets::MODELS[$id])) {
+                throw new RuntimeException('مدل یا معماری سرور پشتیبانی نمی‌شود');
             }
+            if (!self::fits($id, $status['resources'])) throw new RuntimeException(self::memoryNotice($id, $status['resources']));
+            if (!array_column($status['models'], 'fits', 'id')[$id]) {
+                throw new RuntimeException('فضای دیسک برای موتور و مدل کافی نیست');
+            }
+            $job['runtime'] = ModelAssets::RUNTIME;
             $progress = function ($bytes) use (&$previous, &$job) {
                 $job['state'] = 'downloading';
                 $job['bytes'] = $bytes;
@@ -173,6 +168,11 @@ final class LocalModel
         } finally {
             if (is_resource($lock)) fclose($lock);
         }
+    }
+
+    public static function portable(): bool
+    {
+        return (self::read()['runtime'] ?? null) === ModelAssets::RUNTIME;
     }
 
     public static function active(): ?string

@@ -3,14 +3,20 @@
 namespace App\Services\Agent;
 
 use RuntimeException;
-use ZipArchive;
 
 /** Fixed CPU builds and GGUF revisions only. No caller-supplied executables or URLs. */
 final class ModelAssets
 {
-    private const ENGINE = 'https://github.com/ggml-org/llama.cpp/releases/download/b7050/llama-b7050-bin-ubuntu-x64.zip';
-    private const ENGINE_HASH = '74e60ee220569b25fc598641964872e1a3035ec8b216c5df4ed0dc2fc14e183a';
-    public const ENGINE_BYTES = 17013714;
+    // The thin build embeds llama.cpp and Cosmopolitan for x86-64 and ARM64.
+    public const RUNTIME = 'llamafile-0.10.7';
+    private const ENGINE = 'https://github.com/mozilla-ai/llamafile/releases/download/0.10.7/llamafile-0.10.7-thin';
+    private const ENGINE_HASH = 'ee84f603ad131458cb4c9be6c272286660ddff0b5dde09b19c132cd0f95a1e47';
+    public const ENGINE_BYTES = 47128540;
+
+    public static function executable(): string
+    {
+        return self::dir() . '/' . self::RUNTIME . (PHP_OS_FAMILY === 'Windows' ? '.exe' : '');
+    }
 
     // Model size, minimum total and available MiB, publisher, revision, SHA-256.
     public const MODELS = [
@@ -37,7 +43,7 @@ final class ModelAssets
     public static function remove(): void
     {
         $dir = self::dir();
-        $paths = ["$dir/b7050.zip"];
+        $paths = [self::executable(), "$dir/.ape-1.10", "$dir/b7050.zip"];
         foreach (array_keys(self::MODELS) as $id) $paths[] = "$dir/$id.gguf";
         foreach ($paths as $path) {
             foreach ([$path, "$path.part"] as $file) {
@@ -55,33 +61,14 @@ final class ModelAssets
     {
         $dir = self::dir();
         [$size, , , $publisher, $revision, $hash] = self::MODELS[$id];
-        $zip = "$dir/b7050.zip";
-        self::download(self::ENGINE, $zip, self::ENGINE_BYTES, self::ENGINE_HASH, $progress);
-        self::unpack($zip, "$dir/b7050");
+        $engine = self::executable();
+        self::download(self::ENGINE, $engine, self::ENGINE_BYTES, self::ENGINE_HASH, $progress);
+        if (PHP_OS_FAMILY !== 'Windows' && !@chmod($engine, 0700)) {
+            throw new RuntimeException('اجازهٔ اجرای موتور مدل در storage داده نشد');
+        }
+        ModelChoice::checkEngine();
         $url = "https://huggingface.co/$publisher/Qwen3-$id-GGUF/resolve/$revision/Qwen3-$id-Q4_K_M.gguf";
         self::download($url, "$dir/$id.gguf", $size, $hash, fn ($bytes) => $progress(self::ENGINE_BYTES + $bytes));
-    }
-
-    private static function unpack(string $archive, string $bin): void
-    {
-        $zip = new ZipArchive();
-        if ($zip->open($archive) !== true || is_link($bin) || (!is_dir($bin) && !@mkdir($bin, 0700))) {
-            throw new RuntimeException('باز کردن بستهٔ llama.cpp ممکن نشد');
-        }
-        try {
-            for ($i = 0; $i < $zip->numFiles; $i++) {
-                $name = basename($zip->getNameIndex($i));
-                if (!preg_match('/^(llama-cli|lib(llama|ggml|ggml-base)\.so\.0|libggml-cpu-[a-z0-9]+\.so|LICENSE[-a-z]*)$/D', $name)) continue;
-                $tmp = tempnam($bin, 'part');
-                $bytes = $zip->getFromIndex($i);
-                if (!$tmp || !$bytes || file_put_contents($tmp, $bytes) !== strlen($bytes)
-                    || !chmod($tmp, $name === 'llama-cli' ? 0700 : 0600) || !rename($tmp, "$bin/$name")) {
-                    throw new RuntimeException('نصب فایل‌های llama.cpp کامل نشد');
-                }
-            }
-        } finally {
-            $zip->close();
-        }
     }
 
     /** Resume only at an acknowledged range. A server ignoring Range starts a fresh file. */
@@ -103,8 +90,8 @@ final class ModelAssets
             ftruncate($out, 0);
             $offset = 0;
         }
-        $progress($offset);
         try {
+            $progress($offset);
             if ($offset < $size) {
                 $ch = curl_init($url);
                 $started = false;

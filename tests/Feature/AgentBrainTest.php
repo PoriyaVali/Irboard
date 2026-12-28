@@ -8,6 +8,7 @@ use App\Services\Agent\AppAgent;
 use App\Services\Agent\LocalModel;
 use App\Services\Agent\ModelAssets;
 use App\Services\Agent\ModelChoice;
+use App\Services\Agent\ModelHost;
 use App\Services\Agent\MusicAgent;
 use App\Services\AuthService;
 use App\Services\MusicLibrary;
@@ -508,7 +509,8 @@ class AgentBrainTest extends TestCase
         $status = LocalModel::status();
         if ($status['recommended']) {
             $this->postJson($route, ['action' => 'install', 'model' => 'auto'])->assertOk()
-                ->assertJsonPath('data.state', 'queued')->assertJsonPath('data.id', $status['recommended']);
+                ->assertJsonPath('data.state', 'queued')->assertJsonPath('data.id', $status['recommended'])
+                ->assertJsonPath('data.runtime', ModelAssets::RUNTIME);
             $this->assertTrue(LocalModel::pending());
             $this->postJson($route, ['action' => 'install'])->assertStatus(409);
             $this->assertSame([], glob("$dir/*"), 'the HTTP request never downloads or starts a process');
@@ -517,6 +519,54 @@ class AgentBrainTest extends TestCase
         $this->assertFalse(LocalModel::pending());
         $this->assertNull(LocalModel::active());
         $this->postJson($route, ['action' => 'remove'])->assertOk()->assertJsonPath('data.state', 'removing');
+    }
+
+    public function testPortableModelHostAndMemoryBudget()
+    {
+        foreach (['Linux', 'FreeBSD', 'Darwin'] as $system) {
+            $this->assertTrue(ModelHost::platform($system, 'x86_64'));
+            $this->assertTrue(ModelHost::platform($system, 'aarch64'));
+        }
+        $this->assertTrue(ModelHost::platform('Windows NT', 'AMD64'));
+        $this->assertFalse(ModelHost::platform('Windows NT', 'arm64'));
+        $this->assertFalse(ModelHost::platform('Linux', 'i386'));
+        $this->assertFalse(ModelHost::platform('Unknown', 'amd64'));
+        $this->assertSame(748, ModelHost::headroom(2048, 1500, 200));
+        $this->assertSame(0, ModelHost::headroom(2048, 2400, 100));
+        $this->assertSame(2048, ModelHost::headroom(2048, 200, 300));
+        $this->assertFalse(LocalModel::fits('0.6B', ['ram' => 4096 * 1048576, 'available' => 0]));
+        $this->assertStringContainsString('1152', LocalModel::memoryNotice('0.6B', ['available' => 0]));
+    }
+
+    public function testNestedCgroupLimitsAndReclaimableMemory()
+    {
+        $root = $this->modelDirectory();
+        File::ensureDirectoryExists("$root/system.slice/panel");
+        file_put_contents("$root/system.slice/memory.max", '2048');
+        file_put_contents("$root/system.slice/memory.current", '1500');
+        file_put_contents("$root/system.slice/memory.stat", "inactive_file 200\n");
+        file_put_contents("$root/system.slice/panel/memory.max", 'max');
+        $this->assertSame([2048, 748], ModelHost::memoryLimits(8192, 4096, $root, '0::/system.slice/panel'));
+        $this->assertSame([2048, 128], ModelHost::memoryLimits(8192, 128, $root, '0::/system.slice/panel'));
+
+        File::ensureDirectoryExists("$root/memory");
+        file_put_contents("$root/memory/memory.limit_in_bytes", '1024');
+        $this->assertSame([1024, 0], ModelHost::memoryLimits(8192, 4096, $root, '3:memory:/'));
+        file_put_contents("$root/memory/memory.usage_in_bytes", '900');
+        file_put_contents("$root/memory/memory.stat", "inactive_file 10\ntotal_inactive_file 100\n");
+        $this->assertSame([1024, 224], ModelHost::memoryLimits(8192, 4096, $root, '3:memory:/'));
+    }
+
+    public function testModelFailureExplainsTheCauseWithoutPrintingRawLogs()
+    {
+        $message = ModelChoice::diagnosis(127, 0, "private file path: version 'GLIBC_2.34' not found");
+        $this->assertStringContainsString('GLIBC_2.34', $message);
+        $this->assertStringNotContainsString('private', $message);
+        $this->assertStringContainsString('libcurl.so.4', ModelChoice::diagnosis(127, 0, 'libcurl.so.4: cannot open shared object file'));
+        $this->assertStringContainsString('AVX', ModelChoice::diagnosis(-1, 4, ''));
+        $this->assertStringContainsString('رم', ModelChoice::diagnosis(-1, 9, ''));
+        $this->assertStringContainsString('noexec', ModelChoice::diagnosis(126, 0, ''));
+        $this->assertStringContainsString('exit 12', ModelChoice::diagnosis(12, 0, 'unexpected'));
     }
 
     public function testLocalModelRequiresEnoughTotalAndCurrentlyFreeMemory()
@@ -530,10 +580,11 @@ class AgentBrainTest extends TestCase
         $this->assertTrue(LocalModel::fits('4B', ['ram' => 8192 * $mib, 'available' => 5000 * $mib]));
     }
 
-    public function testLocalWorkerRejectsInvalidArchiveAndCleansOnlyModelAssets()
+    public function testLocalWorkerRejectsInvalidEngineAndCleansOnlyModelAssets()
     {
         $dir = $this->modelDirectory();
-        $file = fopen("$dir/b7050.zip.part", 'wb');
+        $engine = ModelAssets::executable();
+        $file = fopen("$engine.part", 'wb');
         ftruncate($file, ModelAssets::ENGINE_BYTES);
         fclose($file);
         $this->expectException(\RuntimeException::class);
@@ -541,13 +592,17 @@ class AgentBrainTest extends TestCase
         try {
             ModelAssets::install('0.6B', static function () {});
         } finally {
-            $this->assertFileDoesNotExist("$dir/b7050.zip.part");
-            $this->assertFileDoesNotExist("$dir/b7050/llama-cli");
+            $this->assertFileDoesNotExist("$engine.part");
+            $this->assertFileDoesNotExist($engine);
+            touch($engine);
+            touch("$dir/b7050.zip");
             touch("$dir/keep.txt");
             touch("$dir/1.7B.gguf.part");
             touch("$dir/0.6B.gguf");
             ModelAssets::remove();
             $this->assertFileExists("$dir/keep.txt");
+            $this->assertFileDoesNotExist($engine);
+            $this->assertFileDoesNotExist("$dir/b7050.zip");
             $this->assertFileDoesNotExist("$dir/0.6B.gguf");
             $this->assertFileDoesNotExist("$dir/1.7B.gguf.part");
         }

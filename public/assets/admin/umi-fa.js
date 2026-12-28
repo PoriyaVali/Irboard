@@ -120673,7 +120673,7 @@ function agent(kind, box) {
     paintOthers();
   }
   function manageModel() {
-    var body = h('div', {}, 'در حال بررسی منابع سرور…'), timer, seq = 0, choice = 'auto';
+    var body = h('div', {}, 'در حال بررسی منابع سرور…'), timer, seq = 0, choice = 'auto', initialized = false;
     dialog('مدل محلی Qwen3', body, [['بستن']]);
     function update(action, model) {
       var mine = ++seq;
@@ -120681,15 +120681,20 @@ function agent(kind, box) {
       return ask('/agent/model', action ? {action: action, model: model} : undefined).then(function (s) {
         if (mine !== seq || !body.isConnected) return;
         var r = s.resources, current = s.models.find(function (m) { return m.id === s.id; });
+        if (!initialized && current && s.state === 'error') choice = current.id;
+        initialized = true;
+        var repair = s.state === 'error' && !s.runtime && current && current.stored;
         var titles = {off: 'خاموش', queued: 'در صف نصب', downloading: 'در حال دانلود و بررسی فایل‌ها', testing: 'در حال آزمون مدل', ready: 'آمادهٔ استفاده', error: 'خطا', removing: 'در صف حذف'};
         var info = h('div.imu-brain-box', {role: 'status'},
           h('b', {}, bits([s.id && 'Qwen3 ' + s.id, titles[s.state]])),
           s.state === 'downloading' && h('div', {}, h('progress', {style: 'width:100%', max: s.total, value: s.bytes}), size(s.bytes) + ' از ' + size(s.total)),
           s.busy && h('div', {}, 'زمان‌بند پنل هر دقیقه صف را بررسی می‌کند. می‌توانید این پنجره را ببندید.'),
           s.busy && Date.now() / 1000 - s.updated > 300 && h('div.imu-warn', {}, 'وضعیت به‌روز نشده است. اجرای schedule:run را بررسی کنید.'),
-          s.message && h('div.imu-warn', {}, s.message),
+          repair && h('div', {}, 'مدل موجود است. برای نصب موتور سازگار با دبیان ۱۱، همان مدل را بررسی و فعال کنید. فایل سالم دوباره دانلود نمی‌شود.'),
+          !repair && s.message && h('div.imu-warn', {}, s.message),
           s.inference && s.inference.time && h('div' + (s.inference.ok ? '' : '.imu-warn'), {},
             (s.inference.ok ? 'آخرین اجرای موفق مدل ' : 'آخرین اجرا ناموفق بود، پردازش سبک ادامه دارد · ') + ago(s.inference.time)),
+          s.inference && s.inference.reason && h('div.imu-warn', {}, s.inference.reason),
           !s.ai && h('div.imu-warn', {}, 'برای استفاده از مدل، هوش مصنوعی سبک را در تنظیمات ایجنت روشن کنید.'),
           s.state === 'ready' && current && r.available < current.min_free && h('div.imu-warn', {}, 'تا آزاد شدن حافظه، فقط پردازش سبک فعال است.'));
         var choices = [['auto', s.recommended ? 'انتخاب خودکار · Qwen3 ' + s.recommended : 'حافظه یا فضای خالی کافی نیست']];
@@ -120704,21 +120709,28 @@ function agent(kind, box) {
           var m = s.models.find(function (item) { return item.id === (choice === 'auto' ? s.recommended : choice); });
           install.disabled = !m || !m.fits;
           install.textContent = m && m.stored ? 'بررسی و فعال‌سازی' : 'دانلود و فعال‌سازی';
-          fill(detail, m && bits(['حجم مدل ' + size(m.size), 'حداقل رم آزاد ' + size(m.min_free)]));
+          fill(detail, m && bits(['حجم مدل ' + size(m.size), 'حداقل رم کل ' + size(m.min_ram), 'حداقل رم آزاد ' + size(m.min_free)]));
         }
         details();
         fill(body, info,
           h('p.imu-text', {}, 'مدل در انتخاب بین نتایج نزدیک، گزینش توضیحات برنامه و تشخیص دستهٔ نامشخص موسیقی کمک می‌کند. مدل پس از پاسخ از حافظه خارج می‌شود.'),
-          h('div.imu-line', {}, bits(['رم آزاد ' + size(r.available) + ' از ' + size(r.ram), 'دیسک آزاد ' + size(r.disk), num(r.threads) + ' رشتهٔ پردازشی'])),
-          !s.supported && h('p.imu-warn', {}, 'نصب خودکار فقط روی لینوکس x86_64 پشتیبانی می‌شود.'),
-          !s.busy && s.supported && [field('اندازهٔ مدل', picker, 'بستهٔ llama.cpp از GitHub و مدل از Hugging Face دریافت می‌شود. داده‌های ایجنت روی سرور شما می‌ماند.'), detail],
+          h('div.imu-line', {}, bits([r.os, r.arch, s.runtime, num(r.threads) + ' رشتهٔ پردازشی'])),
+          h('div.imu-line', {}, bits([r.ram ? 'رم آزاد ' + (r.available ? size(r.available) : '۰') + ' از ' + size(r.ram) : 'رم قابل تشخیص نیست',
+            r.disk ? 'دیسک آزاد ' + size(r.disk) : 'فضای دیسک در دسترس نیست'])),
+          !s.supported && h('p.imu-warn', {}, 'این ترکیب سیستم‌عامل و معماری برای موتور محلی پشتیبانی نمی‌شود. پردازش سبک ادامه دارد.'),
+          s.supported && !s.recommended && h('p.imu-warn', {}, 'رم یا دیسک کافی تشخیص داده نشد. منابع پیش از نصب و رم آزاد پیش از هر اجرا بررسی می‌شود.'),
+          !s.busy && s.supported && [field('اندازهٔ مدل', picker, 'موتور قابل‌حمل llamafile از GitHub و مدل از Hugging Face دریافت می‌شود. داده‌های ایجنت روی سرور شما می‌ماند.'), detail],
           h('div.imu-line', {style: 'margin-top:12px'},
             !s.busy && s.supported && install,
             s.state !== 'off' && s.state !== 'removing' && button(s.busy ? 'توقف' : 'غیرفعال‌سازی', function (e) { busy(e, function () { return update('disable'); }); }, 'l'),
             !s.busy && (s.id || s.models.some(function (m) { return m.stored; })) && button('حذف فایل‌ها', function () {
               sure('همهٔ مدل‌های دانلودشده و موتور محلی حذف شوند؟ حافظهٔ یادگیری ایجنت‌ها باقی می‌ماند.', 'حذف', function () { return update('remove'); });
             }, 'r')));
-        if (s.busy) timer = setTimeout(function () { if (body.isConnected) update().catch(trouble); }, 4000);
+        timer = setTimeout(function refresh() {
+          if (!body.isConnected) return;
+          if (!s.busy && body.contains(document.activeElement)) { timer = setTimeout(refresh, 5000); return; }
+          update().catch(trouble);
+        }, s.busy ? 4000 : 30000);
       });
     }
     update().catch(function (e) { fill(body, h('p.imu-warn', {}, e.message)); });

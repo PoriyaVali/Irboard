@@ -64,18 +64,19 @@ final class ModelChoice
         try {
             $id = LocalModel::active();
             if (!$id || !AgentBrain::enabled()) return null;
-            $prompt = self::prompt($task, $query, $labels);
+            $portable = LocalModel::portable();
+            $prompt = self::prompt($task, $query, $labels, $portable);
             $key = 'agent.model.' . hash('sha256', $id . $prompt);
             $answer = Cache::get($key);
             if ($answer === null) {
                 if (self::$remaining < 1 || self::$deadline - microtime(true) < 2) return null;
                 $lock = @fopen(ModelAssets::dir() . '/worker.lock', 'r');
-                if (!$lock || !flock($lock, LOCK_EX | LOCK_NB) || LocalModel::active() !== $id) return null;
+                if (!$lock || !flock($lock, LOCK_EX | LOCK_NB) || LocalModel::active() !== $id || LocalModel::portable() !== $portable) return null;
                 self::$remaining--;
                 try {
-                    $answer = self::run($id, $prompt, count($labels), min(20, self::$deadline - microtime(true)));
+                    $answer = self::run($id, $prompt, count($labels), min(20, self::$deadline - microtime(true)), $portable);
                 } catch (Throwable $e) {
-                    Agent::keep('model_last_use', json_encode(['time' => time(), 'ok' => false]));
+                    Agent::keep('model_last_use', json_encode(['time' => time(), 'ok' => false, 'reason' => $e instanceof RuntimeException ? $e->getMessage() : 'اجرای مدل ناموفق بود']));
                     throw $e;
                 }
                 Agent::keep('model_last_use', json_encode(['time' => time(), 'ok' => true]));
@@ -90,63 +91,129 @@ final class ModelChoice
         }
     }
 
-    private static function prompt(string $task, string $query, array $labels): string
+    private static function prompt(string $task, string $query, array $labels, bool $portable): string
     {
         $clean = static fn ($value, $limit) => mb_substr(trim(preg_replace('/[<>\x00-\x1f]+/u', ' ', $value) ?? ''), 0, $limit);
         $data = 'Query: ' . $clean($query, 160);
         foreach ($labels as $i => $name) $data .= "\n" . chr(65 + $i) . ': ' . $clean($name, 80);
+        // llamafile formats chat messages. The legacy CLI expects raw ChatML.
+        if ($portable) return "$task. Choose the best match to the query. Answer with the letter only.\n$data";
         return "<|im_start|>system\n$task. Choose the best match to the query. Answer with the letter only.<|im_end|>\n"
             . "<|im_start|>user\n$data\n/no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
     }
 
-    public static function probe(string $id): void
+    /** Verify the runtime before spending bandwidth on weights. */
+    public static function checkEngine(): void
     {
-        self::run($id, self::prompt('Match the app', 'Telegram', ['WhatsApp', 'Telegram']), 2, 60);
+        $version = self::execute([ModelAssets::executable(), '--version'], 15, true);
+        if (strpos($version, 'llamafile v0.10.7') === false) {
+            throw new RuntimeException('نسخهٔ موتور محلی قابل تشخیص نیست. دسترسی اجرا و سازگاری CPU را بررسی کنید');
+        }
     }
 
-    /** One noninteractive process, no listening socket, no inherited application secrets. */
-    private static function run(string $id, string $prompt, int $count, float $timeout): int
+    public static function probe(string $id): void
+    {
+        self::run($id, self::prompt('Match the app', 'Telegram', ['WhatsApp', 'Telegram'], true), 2, 60, true);
+    }
+
+    private static function run(string $id, string $prompt, int $count, float $timeout, bool $portable): int
     {
         $resources = LocalModel::resources();
-        if (!LocalModel::canExecute() || !LocalModel::fits($id, $resources)) throw new RuntimeException('رم آزاد یا مجوز اجرای مدل کافی نیست');
+        if (!LocalModel::fits($id, $resources)) throw new RuntimeException(LocalModel::memoryNotice($id, $resources));
         $dir = ModelAssets::dir();
-        $bin = "$dir/b7050";
         $model = "$dir/$id.gguf";
-        if (!is_executable("$bin/llama-cli") || is_link($model) || @filesize($model) !== ModelAssets::MODELS[$id][0]) {
-            throw new RuntimeException('فایل‌های مدل یا مجوز اجرا را بررسی کنید');
+        if (is_link($model) || @filesize($model) !== ModelAssets::MODELS[$id][0]) {
+            throw new RuntimeException('فایل مدل موجود نیست یا اندازهٔ آن نادرست است. دوباره بررسی و فعال‌سازی را بزنید');
         }
+        // Keep working b7050 installs usable until the next install or repair.
+        $engine = $portable ? [ModelAssets::executable(), '--cli', '--gpu', 'disable', '--nologo', '--nothink']
+            : ["$dir/b7050/llama-cli", '--no-display-prompt', '--no-conversation', '-ngl', '0'];
         $threads = (string)$resources['threads'];
-        $cmd = ["$bin/llama-cli", '-m', $model, '-f', '/dev/stdin', '--no-display-prompt', '--no-conversation',
-            '--no-escape', '--no-warmup', '--no-repack', '-ngl', '0', '-c', '1024', '-b', '128', '-t', $threads, '-tb', $threads,
-            '--temp', '0', '-n', '1', '--grammar', 'root ::= [0A-' . chr(64 + $count) . ']'];
-        $pipes = [];
-        $input = tmpfile();
-        if (!$input) throw new RuntimeException('فایل موقت ساخته نشد');
-        fwrite($input, $prompt);
-        rewind($input);
-        $proc = proc_open($cmd, [$input, ['pipe', 'w'], ['file', '/dev/null', 'a']], $pipes, $bin,
-            ['LD_LIBRARY_PATH' => $bin, 'OMP_NUM_THREADS' => $threads, 'LANG' => 'C.UTF-8']);
-        fclose($input);
-        if (!$proc) throw new RuntimeException('فرایند مدل شروع نشد');
-        $until = microtime(true) + $timeout;
+        $input = @tempnam($dir, 'prompt-');
+        if (!$input || realpath(dirname($input)) !== realpath($dir)) {
+            if ($input) @unlink($input);
+            throw new RuntimeException('پوشهٔ خصوصی مدل برای نوشتن ورودی قابل استفاده نیست');
+        }
         try {
-            do {
-                $status = proc_get_status($proc);
-                if (!$status['running']) break;
+            if (file_put_contents($input, $prompt) !== strlen($prompt)) throw new RuntimeException('نوشتن ورودی مدل ممکن نشد');
+            $cmd = array_merge($engine, ['-m', $model, '-f', $input, '--no-escape', '--no-warmup', '--no-repack',
+                '-c', '1024', '-b', '128', '-t', $threads, '-tb', $threads, '--temp', '0', '-n', '1',
+                '--grammar', 'root ::= [0A-' . chr(64 + $count) . ']']);
+            $answer = self::execute($cmd, $timeout, $portable, $threads);
+        } finally {
+            @unlink($input);
+        }
+        if (!preg_match('/^[0A-I]$/D', $answer) || ord($answer) > 64 + $count) {
+            throw new RuntimeException('موتور اجرا شد اما پاسخ معتبر نداد. بررسی و فعال‌سازی را تکرار کنید');
+        }
+        return $answer === '0' ? 0 : ord($answer) - 64;
+    }
+
+    /** File streams avoid blocked stderr pipes. Never expose raw logs or prompt data in the panel. */
+    private static function execute(array $cmd, float $timeout, bool $portable, string $threads = '1'): string
+    {
+        if (!LocalModel::canExecute()) throw new RuntimeException('اجازهٔ اجرای فرایند مدل در PHP CLI وجود ندارد');
+        if (is_link($cmd[0]) || !is_executable($cmd[0])) {
+            throw new RuntimeException('فایل موتور قابل اجرا نیست. مجوز اجرا و گزینهٔ noexec روی پارتیشن storage را بررسی کنید');
+        }
+        $dir = ModelAssets::dir();
+        $windows = PHP_OS_FAMILY === 'Windows';
+        $env = ['HOME' => $dir, 'TMPDIR' => $dir, 'OMP_NUM_THREADS' => $threads, 'LANG' => 'C.UTF-8'];
+        if ($windows) {
+            $env += ['SystemRoot' => getenv('SystemRoot'), 'USERPROFILE' => $dir, 'TEMP' => $dir, 'TMP' => $dir];
+        } else {
+            $env['PATH'] = '/usr/bin:/bin:/usr/sbin:/sbin';
+            // APE provides its own POSIX launcher. musl execvp does not handle ENOEXEC.
+            if ($portable) array_unshift($cmd, '/bin/sh');
+            if (!$portable) $env['LD_LIBRARY_PATH'] = "$dir/b7050";
+        }
+        $out = tmpfile();
+        $err = tmpfile();
+        if (!$out || !$err) throw new RuntimeException('ساخت فایل موقت برای آزمون موتور ممکن نشد');
+        $proc = null;
+        try {
+            $proc = @proc_open($cmd, [['file', $windows ? 'NUL' : '/dev/null', 'r'], $out, $err], $pipes,
+                $portable ? $dir : "$dir/b7050", $env, ['bypass_shell' => true]);
+            if (!$proc) throw new RuntimeException('فرایند مدل شروع نشد. مجوز اجرا در storage را بررسی کنید');
+            $until = microtime(true) + $timeout;
+            while (($status = proc_get_status($proc))['running']) {
                 if (microtime(true) >= $until) {
                     proc_terminate($proc, 9);
                     throw new RuntimeException('زمان اجرای مدل به پایان رسید. مدل کوچک‌تری انتخاب کنید');
                 }
                 usleep(50000);
-            } while (true);
-            $answer = trim(stream_get_contents($pipes[1], 32));
-            if ($status['exitcode'] !== 0 || !preg_match('/^[0A-I]$/D', $answer) || ord($answer) > 64 + $count) {
-                throw new RuntimeException('آزمون llama.cpp ناموفق بود. سازگاری لینوکس، libcurl، libgomp و دسترسی اجرا را بررسی کنید');
             }
-            return $answer === '0' ? 0 : ord($answer) - 64;
+            if ($status['exitcode'] !== 0 || !empty($status['signaled'])) {
+                rewind($err);
+                throw new RuntimeException(self::diagnosis($status['exitcode'], (int)($status['termsig'] ?? 0), (string)fread($err, 8192)));
+            }
+            rewind($out);
+            return trim((string)fread($out, 128));
         } finally {
-            fclose($pipes[1]);
-            proc_close($proc);
+            if (is_resource($proc)) proc_close($proc);
+            fclose($out);
+            fclose($err);
         }
+    }
+
+    public static function diagnosis(int $exit, int $signal, string $log): string
+    {
+        $code = $signal > 0 ? "signal $signal" : "exit $exit";
+        if ($signal === 4 || preg_match('/illegal instruction|requires .*AVX|unsupported CPU/i', $log)) {
+            $reason = 'پردازندهٔ مجازی با موتور مدل سازگار نیست. دسترسی به AVX را در تنظیمات VPS بررسی کنید';
+        } elseif ($signal === 9 || preg_match('/out of memory|failed to allocate|cannot allocate memory/i', $log)) {
+            $reason = 'فرایند متوقف شد. رم آزاد و محدودیت حافظهٔ VPS را بررسی کنید';
+        } elseif ($exit === 126 || preg_match('/permission denied|operation not permitted/i', $log)) {
+            $reason = 'اجرای موتور مجاز نیست. مجوز پوشهٔ مدل و noexec را بررسی کنید';
+        } elseif (preg_match('/(GLIBC(?:XX)?_[0-9.]+|lib[\w.+-]+\.so(?:\.\d+)*)/i', $log, $match)) {
+            $reason = 'کتابخانهٔ ' . $match[1] . ' در دسترس یا سازگار نیست. برای نصب موتور قابل‌حمل دوباره فعال‌سازی را بزنید';
+        } elseif (preg_match('/(gzip|dd|chmod|mv|uname): (?:command )?not found/i', $log, $match)) {
+            $reason = 'ابزار ' . $match[1] . ' برای راه‌اندازی موتور محلی نصب نیست';
+        } elseif (preg_match('/failed to load model|error loading model|invalid model/i', $log)) {
+            $reason = 'بارگذاری فایل مدل شکست خورد. بررسی و فعال‌سازی را تکرار کنید';
+        } else {
+            $reason = 'اجرای موتور مدل ناموفق بود. معماری پردازنده و مجوز اجرای فایل‌ها در storage را بررسی کنید';
+        }
+        return "$reason ($code)";
     }
 }

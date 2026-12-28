@@ -308,8 +308,13 @@ so the browser can be closed after queuing an install.
 
 The automatic choice is the largest Q4_K_M model that fits the current
 memory and disk budget. The panel reserves 256 MiB beyond the remaining
-download and accounts for Linux cgroup memory limits. The thresholds are
-conservative estimates. On a busy VPS, choose a smaller size to reduce latency.
+engine and model downloads. It checks resources when you queue a request
+and again when the worker starts. Each inference also checks memory.
+On Linux these estimates include visible cgroup v1 and v2 memory limits,
+reclaimable file cache and the process address space limit when available.
+The dialog refreshes the estimates while open. If memory cannot be measured
+or is too low, the agents continue using their built-in rules. On a busy
+VPS, choose a smaller size to reduce latency.
 
 | Qwen3 | Model download | Minimum total RAM | Minimum available RAM |
 |---|---:|---:|---:|
@@ -318,20 +323,34 @@ conservative estimates. On a busy VPS, choose a smaller size to reduce latency.
 | 4B | 2.50 GB | 7000 MiB | 3840 MiB |
 | 8B | 5.03 GB | 14000 MiB | 7168 MiB |
 
-The installer supports x86_64 Linux with a compatible glibc runtime,
-libstdc++, libcurl and libgomp. PHP CLI needs cURL, ZipArchive, POSIX and
-the proc_open family of functions. The existing schedule:run cron starts
-`php artisan agent:run --model` for pending jobs. The worker must run as
-a non-root user with write and execute access in `storage/agent-models`.
-If cron starts as root, the existing worker switches to the owner of storage.
-Use the same non-root storage owner for scheduled installs and inference.
+The installer downloads the pinned [llamafile 0.10.7 thin build](https://github.com/mozilla-ai/llamafile/releases/tag/0.10.7)
+(47 MB). Its portable llama.cpp engine runs on Debian 11 without requiring
+a newer system glibc. The panel checks the OS and architecture against
+[upstream platform support](https://github.com/mozilla-ai/llamafile/blob/0.10.7/docs/support.md).
+Candidates include 64-bit Linux, macOS and FreeBSD on x86-64 or ARM64,
+and Windows, NetBSD and OpenBSD on x86-64. Actual support depends on
+the CPU features exposed by the VPS, OS permissions and PHP setup.
+The worker tests the engine before downloading model weights.
 
-The installer fetches the pinned [llama.cpp b7050 CPU build](https://github.com/ggml-org/llama.cpp/releases/tag/b7050)
-and Qwen3 GGUF weights from Hugging Face (Unsloth for 0.6B and 1.7B,
-Qwen for 4B and 8B). It checks file sizes and SHA-256 against the catalog
-in ModelAssets.php before unpacking or loading anything. Only the CLI and
-its CPU libraries are installed. No external model API or listening port
-is needed. No model weights or executables are committed to this repository.
+PHP CLI needs cURL and the proc_open family of functions. On Unix, enable
+the POSIX extension and provide /bin/sh and standard utilities including
+gzip and dd. On Windows, resource and privilege checks use PowerShell.
+The existing `schedule:run` task starts `php artisan agent:run --model`
+for pending jobs. Run the worker as an unprivileged user with write and
+execute access in `storage/agent-models`. If cron starts as root, the
+worker tries to switch to the owner of storage. Use the same non-root
+storage owner for scheduled installs and inference.
+
+The panel fetches Qwen3 GGUF weights from Hugging Face (Unsloth for 0.6B
+and 1.7B, Qwen for 4B and 8B). It checks sizes and SHA-256 against the
+catalog in ModelAssets.php before using the downloads. No external model
+API or listening port is needed. The repository excludes model weights
+and executables.
+
+If the old b7050 engine failed its self-test, update the panel, open
+**مدل محلی** and press **بررسی و فعال‌سازی** for the same model. The worker
+installs the portable engine and reuses verified weights. Existing working
+b7050 installations can keep running until the next activation.
 
 If a transfer fails, retry the same size to resume the partial download.
 The worker tests inference before activation. Disabling stops new requests
