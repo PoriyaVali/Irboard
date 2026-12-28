@@ -135,7 +135,7 @@ final class AppFinder
             if ($listed) return ['apps' => $listed, 'offers' => true, 'state' => $state];
         }
         $opened = self::read($address, $robots, $maxAgeDays, $allowBeta, $preferArch, $allowMod);
-        self::$opened[self::cacheKey($address, $allowBeta, $preferArch, $allowMod)] = ['page' => null] + $opened;
+        self::$opened[self::cacheKey($address, $allowBeta, $preferArch, $allowMod, $robots)] = ['page' => null] + $opened;
         if (in_array($opened['how'], ['apkpure_list', 'apkmirror_list'], true)) {
             return ['apps' => $opened['offers'], 'offers' => true, 'state' => ['mode' => $opened['how'], 'title' => $opened['title']]];
         }
@@ -196,6 +196,7 @@ final class AppFinder
             'data' => array_filter([
                 'platform' => $file['platform'],
                 'key' => $file['key'],
+                'mod' => !empty($file['mod']) ? true : null,
                 'title' => $title,
                 'about' => $opened['about'],
                 'picture' => $opened['pictures'][0] ?? null,
@@ -218,6 +219,7 @@ final class AppFinder
         $same = array_values(array_filter($files, fn ($file) => $file['key'] === $key));
         // The files got another name: the page's own app then, as at the first look.
         if (!$same) $same = self::apps(['files' => $files] + $opened, [$platform], $allowBeta, $preferArch, $key !== '' ? $key : null, true);
+        if (!$same && !empty($opened['has_blocked'])) self::throwNoInstaller($opened, false, $allowMod);
         if (!$same) throw new WebTrouble('فایل نصبی این برنامه دیگر در این صفحه نیست');
         $file = self::pick($same, $allowBeta, $preferArch);
         $builds = [];
@@ -235,9 +237,9 @@ final class AppFinder
         ];
     }
 
-    private static function cacheKey(string $address, bool $allowBeta, string $preferArch, bool $allowMod = false): string
+    private static function cacheKey(string $address, bool $allowBeta, string $preferArch, bool $allowMod, bool $robots): string
     {
-        return $address . '|' . ($allowBeta ? '1' : '0') . '|' . $preferArch . '|' . ($allowMod ? '1' : '0');
+        return $address . '|' . ($allowBeta ? '1' : '0') . '|' . $preferArch . '|' . ($allowMod ? '1' : '0') . ($robots ? '1' : '0');
     }
 
     /**
@@ -248,11 +250,39 @@ final class AppFinder
     private static function open(string $address, bool $robots = true, bool $allowBeta = false, string $preferArch = 'universal', bool $allowMod = false): array
     {
         // First its source is looked at, then its app for Android, then the one for Windows: one visit will do.
-        $key = self::cacheKey($address, $allowBeta, $preferArch, $allowMod);
+        $key = self::cacheKey($address, $allowBeta, $preferArch, $allowMod, $robots);
         return self::$opened[$key] = self::$opened[$key] ?? ['page' => null] + self::read($address, $robots, 0, $allowBeta, $preferArch, $allowMod);
     }
 
     private static function read(string $address, bool $robots, int $maxAgeDays = 0, bool $allowBeta = false, string $preferArch = 'universal', bool $allowMod = false): array
+    {
+        // Apply the same policy to direct files, release APIs and HTML download boxes.
+        $opened = self::discover($address, $robots, $maxAgeDays, $allowBeta, $preferArch, $allowMod);
+        $files = [];
+        foreach ($opened['files'] as $file) {
+            $file['mod'] = !empty($file['mod']) || self::markedInstaller($file['url'], $file['name']);
+            if ($file['mod'] && !$allowMod) {
+                $opened['has_blocked'] = true;
+                continue;
+            }
+            $files[] = $file;
+        }
+        $opened['files'] = $files;
+        return $opened;
+    }
+
+    /** Inspect filename hints independently so a neutral header cannot hide a marked download. */
+    public static function markedInstaller(string $url, string $name): bool
+    {
+        if (self::isBlocked($name) || self::isBlocked(rawurldecode((string)parse_url($url, PHP_URL_PATH)))) return true;
+        parse_str((string)parse_url($url, PHP_URL_QUERY), $params);
+        foreach (['file', 'filename', 'name', 'download', 'f'] as $key) {
+            if (is_string($params[$key] ?? null) && self::isBlocked($params[$key])) return true;
+        }
+        return false;
+    }
+
+    private static function discover(string $address, bool $robots, int $maxAgeDays, bool $allowBeta, string $preferArch, bool $allowMod): array
     {
         if (preg_match('~^https?://(?:www\.)?github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?(?:[/?#]|$)~i', $address, $m)) return self::github($m[1], $m[2]);
         if (preg_match('~^https?://(?:www\.)?gitlab\.com/([\w.-]+(?:/[\w.-]+)+?)(?:/-/.*|\.git)?(?:[?#]|$)~i', $address, $m)) return self::gitlab($m[1]);
@@ -266,7 +296,7 @@ final class AppFinder
         if (!WebPage::isText($page->type)) {
             $platform = self::platform($page->type, $page->name);
             if ($platform === null) throw new WebTrouble('این نشانی نه صفحه است و نه فایل نصبی برنامه');
-            return ['how' => 'file', 'url' => $address, 'title' => null, 'about' => null, 'pictures' => [], 'framed' => false, 'files' => [self::file($address, $page->name, $platform, null)], 'page' => null, 'page_version' => self::version($page->name), 'has_bundles' => false, 'has_blocked' => false];
+            return ['how' => 'file', 'url' => $address, 'title' => null, 'about' => null, 'pictures' => [], 'framed' => false, 'files' => [self::file($address, $page->name, $platform, null, '', false, self::markedInstaller($page->url, $page->name))], 'page' => null, 'page_version' => self::version($page->name), 'has_bundles' => false, 'has_blocked' => false];
         }
         if ($page->isFeed()) {
             $offers = self::fromFeed($page, $maxAgeDays);
@@ -425,7 +455,7 @@ final class AppFinder
             if ($deeper && self::isReleaseHost($link['url']) && WebReader::site($link['url']) !== WebReader::site($page->url)) {
                 try {
                     $external = self::read($link['url'], $robots, 0, false, 'universal', $allowMod);
-                    if ($external['files']) return $external['files'];
+                    if ($external['files']) return self::inheritMark($external['files'], $link['mod']);
                 } catch (WebTrouble $e) {
                     continue;
                 }
@@ -440,7 +470,7 @@ final class AppFinder
                     || self::isReleaseHost($about['url'])
                     || preg_match('#^https?://(?:dl|download|get|files?|cdn)\d*\.|/(?:dl|download|get|file)/#i', $about['url'])
                 ) {
-                    $pages[$about['url']] = true;
+                    $pages[$about['url']] = !empty($pages[$about['url']]) || $link['mod'];
                 }
                 continue;
             }
@@ -462,7 +492,7 @@ final class AppFinder
             if (self::isReleaseHost($url) && WebReader::site($url) !== WebReader::site($page->url)) {
                 try {
                     $external = self::read($url, $robots, 0, false, 'universal', $allowMod);
-                    if ($external['files']) return $external['files'];
+                    if ($external['files']) return self::inheritMark($external['files'], $pages[$url]);
                 } catch (WebTrouble $e) {
                     continue;
                 }
@@ -475,9 +505,16 @@ final class AppFinder
             if (!empty(array_filter($inside->bundleFiles(), fn ($b) => !$b['frame']))) $hasBundles = true;
             $found = array_filter(self::onPage($inside, $allowMod, $sawBlocked), fn ($file) => !$file['frame'])
                 ?: self::behind($inside, $robots, false, $allowMod, $sawBlocked, $hasBundles);
-            if ($found) return array_values($found);
+            if ($found) return self::inheritMark(array_values($found), $pages[$url]);
         }
         return [];
+    }
+
+    /** A download button may be the only place that identifies a modified build. */
+    private static function inheritMark(array $files, bool $marked): array
+    {
+        if (!$marked) return $files;
+        return array_map(fn ($file) => ['mod' => true] + $file, $files);
     }
 
     /** Extracts installer files from an AJAX download-box JSON or HTML response. */
@@ -1171,7 +1208,7 @@ final class AppFinder
                 $url = is_string($rel['url'] ?? null) ? $rel['url'] : null;
                 $fname = is_string($rel['filename'] ?? null) ? basename($rel['filename']) : '';
                 $platform = self::platform('', $fname);
-                if ($url !== null && $platform !== null && !self::isBlocked($fname)) {
+                if ($url !== null && $platform !== null) {
                     $files[] = self::file($url, $fname, $platform, "$web/projects/$slug/");
                 }
             }
@@ -1184,7 +1221,7 @@ final class AppFinder
                     $path = preg_replace('#/download$#i', '', rawurldecode((string)parse_url($url, PHP_URL_PATH)));
                     $fname = basename($path);
                     $platform = self::platform('', $fname);
-                    if ($platform === null || self::isBlocked($fname)) continue;
+                    if ($platform === null) continue;
                     $files[] = self::file($url, $fname, $platform, "$web/projects/$slug/");
                     if (count($files) >= 12) break;
                 }

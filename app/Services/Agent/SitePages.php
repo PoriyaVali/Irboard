@@ -144,7 +144,12 @@ final class SitePages
             ? AgentBrain::expandQueries($wanted, $kind ?: Agent::MUSIC)
             : array_values(array_unique(array_filter([implode(' ', SongNames::words($wanted)) ?: $wanted, SongNames::searchFallback($wanted)])));
         $dead = is_array($state['dead_search'] ?? null) ? $state['dead_search'] : [];
-        $last = null;
+        // Re-probe previously unavailable search methods after a site redesign.
+        if ($dead && ($state['retry_search_at'] ?? 0) <= time()) {
+            unset($state['dead_search'], $state['retry_search_at'], $state['form']);
+            $dead = [];
+        }
+        $retry = null;
         foreach ($queries as $rawQuery) {
             $query = rawurlencode($rawQuery);
             $ways = self::searchWays($address, $root, $site, $query, $state);
@@ -154,23 +159,29 @@ final class SitePages
                 try {
                     $found = $ways[$way]();
                 } catch (WebTrouble $e) {
-                    $last = $e;
-                    if (!$e->passing) $dead[$way] = ($dead[$way] ?? 0) + 1;
+                    if ($e->passing) {
+                        $retry = $e;
+                        if ($e->status === 429) break 2;
+                    } else {
+                        $dead[$way] = ($dead[$way] ?? 0) + 1;
+                        $state['retry_search_at'] = $state['retry_search_at'] ?? time() + 86400;
+                    }
                     continue;
                 }
+                unset($dead[$way]);
                 if (!$found) continue;
                 $good = self::rankSearch($found, $wanted, $kind);
                 if ($good) {
                     $state['search'] = $way;
-                    unset($dead[$way]);
                     if ($dead) $state['dead_search'] = $dead;
-                    else unset($state['dead_search']);
+                    else unset($state['dead_search'], $state['retry_search_at']);
                     return array_slice($good, 0, self::ANSWERS);
                 }
             }
         }
         if ($dead) $state['dead_search'] = $dead;
-        if ($last && $last->passing) throw $last;
+        else unset($state['dead_search'], $state['retry_search_at']);
+        if ($retry) throw $retry;
         return [];
     }
 
@@ -248,6 +259,10 @@ final class SitePages
                 : 0.0;
             // Demote tutorials, news, and how-to posts below real download pages when searching.
             $adjScore = $linkQuality <= -18.0 ? max(0.0, $score - 0.35) : $score;
+            // Prefer the requested recording when both the original and a remix match.
+            if ($adjScore >= 0.55 && $kind === Agent::MUSIC && SongFinder::isRemix($wanted) !== SongFinder::isRemix($title)) {
+                $adjScore = max(0.55, $adjScore - 0.15);
+            }
             if ($adjScore >= 0.55 && !isset($good[$url])) {
                 $good[$url] = ['url' => $url, 'name' => $title, 'score' => $adjScore, 'quality' => $linkQuality, 'more' => count(SongNames::words($title))];
             }

@@ -4,6 +4,8 @@ namespace Tests\Feature;
 
 use App\Models\MusicTrack;
 use App\Services\Agent\Agent;
+use App\Services\Agent\AgentBrain;
+use App\Services\Agent\SitePages;
 use App\Services\MusicFiles;
 use App\Services\MusicLibrary;
 use Illuminate\Support\Facades\Cache;
@@ -814,5 +816,90 @@ class MusicAgentTest extends TestCase
         Agent::work(60);
         $this->assertNotNull(MusicTrack::where('hash', hash('sha256', $liveBytes))->first(), 'wanted music search skipped coming-soon hit #1 and fetched real MP3 from hit #2');
     }
-}
 
+    public function testWantedSearchPassesBusyPagesAndPreviewsAndCommitsOnlyTheFullSong()
+    {
+        $name = 'سارا - باران';
+        $this->serve('/busy/', ['status' => 503]);
+        $this->songPage('/sample/', $name, 'preview', $this->song('باران', 'سارا', 16));
+        $full = $this->songPage('/full/', $name, 'sara', $this->song('باران', 'سارا'));
+        $this->serve('/', ['type' => 'application/rss+xml', 'body' => $this->feed([
+            ['/busy/', $name], ['/sample/', $name], ['/full/', $name],
+        ])]);
+        $site = $this->source(['address' => self::$site . '/list/']);
+        $wanted = $this->source(['wanted' => $name]);
+        Agent::work(30);
+        $row = DB::table('v2_agent_item')->where('source_id', $wanted->id)->first();
+        $this->assertSame(Agent::WAITS, $row->state, (string)$row->note);
+        $this->assertSame($full, $row->url);
+        $this->assertSame(1, MusicTrack::count());
+        $this->assertGreaterThan(45000, MusicTrack::first()->duration);
+        $this->assertContains('/sample/', array_column($this->asked(), 'uri'));
+        $this->assertGreaterThan(0, AgentBrain::load(Agent::MUSIC)['results'][$site->id]);
+    }
+
+    public function testTemporaryMusicFailureSurvivesLaterDeadHitsAndRecoversOnRetry()
+    {
+        $name = 'سارا - باران';
+        $this->serve('/limited/', ['status' => 429]);
+        $this->serve('/', ['type' => 'application/rss+xml', 'body' => $this->feed([
+            ['/limited/', $name], ['/gone/', $name],
+        ])]);
+        $this->source(['address' => self::$site . '/list/']);
+        $wanted = $this->source(['wanted' => $name]);
+        Agent::work(30);
+        $row = DB::table('v2_agent_item')->where('source_id', $wanted->id)->first();
+        $this->assertSame(Agent::FRESH, $row->state);
+        $this->assertNull($row->url);
+        $this->assertStringContainsString('429', $row->note);
+        $this->assertGreaterThan(time(), $row->next_at);
+        $url = $this->songPage('/new/', $name, 'sara', $this->song('باران', 'سارا'));
+        $this->serve('/', ['type' => 'application/rss+xml', 'body' => $this->feed([['/new/', $name]])]);
+        $this->later(901);
+        Agent::work(30);
+        $this->assertSame($url, DB::table('v2_agent_item')->find($row->id)->url);
+        $this->assertSame(1, MusicTrack::count());
+    }
+
+    public function testSearchMethodIsRecheckedAfterCooldown()
+    {
+        $name = 'سارا - باران';
+        $this->serve('/', ['type' => 'application/rss+xml', 'body' => $this->feed([['/new/', $name]])]);
+        $state = ['dead_search' => ['feed' => 2], 'retry_search_at' => time() - 1];
+        $found = SitePages::search(self::$site, $name, $state, Agent::MUSIC);
+        $this->assertSame(self::$site . '/new/', $found[0]['url']);
+        $this->assertSame('feed', $state['search']);
+        $this->assertArrayNotHasKey('dead_search', $state);
+    }
+
+    public function testSearchRanksOriginalAndRemixAccordingToTheRequest()
+    {
+        $name = 'سارا - باران';
+        $this->serve('/', ['type' => 'application/rss+xml', 'body' => $this->feed([
+            ['/alternate/', "$name ریمیکس"], ['/original/', $name],
+        ])]);
+        $state = [];
+        foreach ([$name => '/original/', "$name ریمیکس" => '/alternate/'] as $query => $path) {
+            $found = SitePages::search(self::$site, $query, $state, Agent::MUSIC);
+            $this->assertSame(self::$site . $path, $found[0]['url']);
+        }
+    }
+
+    public function testLinkOnlySearchCanRecoverFromInvalidAudioWithoutKeepingAFile()
+    {
+        $name = 'سارا - باران';
+        $this->serveFile('/missing.mp3', 'invalid audio', 'audio/mpeg');
+        $url = $this->serveFile('/complete.mp3', $this->song('باران', 'سارا'), 'audio/mpeg');
+        $this->serve('/', ['type' => 'application/rss+xml', 'body' => $this->feed([
+            ['/missing.mp3', $name], ['/complete.mp3', $name],
+        ])]);
+        $this->source(['address' => self::$site . '/list/']);
+        $wanted = $this->source(['wanted' => $name, 'options' => ['link_only' => true]]);
+        Agent::work(30);
+        $row = DB::table('v2_agent_item')->where('source_id', $wanted->id)->first();
+        $this->assertSame(Agent::WAITS, $row->state, (string)$row->note);
+        $this->assertSame($url, $row->url);
+        $this->assertSame($url, Agent::unpack($row->data)['stream_url']);
+        $this->assertSame([], glob(MusicFiles::incoming() . '/agent-*') ?: []);
+    }
+}

@@ -107,13 +107,21 @@ little (using `rel="next"`, pager links, `/page/N/`, or `?page=N`).
   parsed mood/genre credits, lyrics mood, and file say, or by where the singer's
   other songs are. `sections` fixes it.
 - A picture that comes with many singers is the site's and is not used.
-- Wanted names are searched for across up to three searchable sources the panel
-  has (RSS search, WP REST search, HTML search forms, `/?s=`, `/search/`,
-  `/search?q=`, and Internet Archive search), with automatic Persian↔English/
-  Finglish fallback, cross-script matching, and multi-candidate fallthrough so a
-  `"به‌زودی"` or demo-only hit on one site automatically falls through to a live
-  MP3 on another. One whose song came another way, from a site's own list or an
-  admin, is found.
+- For a requested name, the agent gathers results from up to three sites
+  that return matches. It supports RSS, WordPress REST, HTML forms, `/?s=`,
+  `/search/`, `/search?q=`, Internet Archive and Persian/Finglish matching.
+  It ranks originals and remixes according to the request. Equal scores
+  favor the first result from each site before deeper matches.
+- The music agent tries up to four distinct results and up to three files
+  per result. It saves the selected page after the audio passes the format,
+  duration and bitrate checks. Previews, invalid audio and broken links can
+  therefore give way to a working file, including in `link_only` mode.
+  A URL supplied explicitly stays pinned to that address.
+- Both agents remember temporary search errors such as HTTP 429 or 503 while
+  checking alternatives. If none works, the item follows the existing retry
+  schedule. A rate-limited search endpoint stops further search methods on
+  that site for this query. Previously unavailable search methods become
+  eligible for a new check after one day.
 
 ## Apps
 
@@ -195,6 +203,14 @@ hosts are followed too.
   exact reason and — when `options.fallback_search` is enabled (default `true`)
   — automatically searches other configured app sources (e.g. APKPure /
   APKMirror) for a clean standalone APK.
+- The modified-build check covers direct URLs, filename parameters, release
+  assets, intermediate download buttons, final redirects and filenames from
+  response headers. A marked build needs explicit opt-in and admin review.
+  A search continues past a modified-only result to look for a clean choice.
+  Filename and label checks cannot establish whether a file is safe.
+- If a signed version is already installed in the store and the update's
+  signer is missing or different, the existing version stays in place until
+  review. `require_signed` still rejects unsigned files outright.
 - One app means one item for Android and one for Windows; a list gives offers,
   and an accepted offer goes into the store as soon as it is fetched and in
   order.
@@ -272,6 +288,14 @@ schema migration):
   aliases and O(N) character-bigram fuzzy matching (`fuzzyScore`); skips repeatedly dead
   search endpoints; prioritizes `auto = true` app charts by AI score; backs off quiet
   sources up to 4×; and queries historically highest hit-rate search sources first.
+
+When learning is enabled, source ranking also uses recent results. The music
+agent checks for valid audio and the app agent checks for a matching installer
+during discovery. A source gets one observation per query. A later success
+overrides earlier unusable matches from that source. Temporary errors alone
+do not count as negative observations. Each model retains scores for the
+last 100 observed sources, weighting the previous score at 80% and the new
+outcome at 20%. Resetting the model clears those scores.
 
 ## Admin API (secure path, `/agent`)
 

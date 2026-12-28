@@ -258,6 +258,11 @@ final class SongFinder
         return [$songs, $onlyFrame];
     }
 
+    public static function isRemix(string $text): bool
+    {
+        return (bool)preg_match('/(?<![a-z])remix(?:ed)?(?![a-z])|ری[\x{200C} ]?میکس/iu', $text);
+    }
+
     /** @return array<int, array{url: string, name: string, files: string[], remix: bool}> */
     private static function groupFiles(array $rawFiles, int $quality): array
     {
@@ -266,7 +271,7 @@ final class SongFinder
             $path = rawurldecode((string)parse_url($file['url'], PHP_URL_PATH));
             $label = SongNames::digits($file['text'] . ' ' . $path);
             $sample = (bool)preg_match('/(?:^|[^a-z])(?:demo|preview|sample|teaser|intro|ringtone|snippet|clip|promo)(?:[^a-z]|$)|پیش[\x{200C} ]?نمایش|پخش\s*دمو|دمو|تیزر|تیکه|زنگ[\x{200C} ]?خور|رینگتون|پخش\s*ب[هه‌]?زودی/iu', $label);
-            $remix = (bool)preg_match('/(?<![a-z])remix(?![a-z])|ریمیکس/iu', $label);
+            $remix = self::isRemix($label);
             $rate = preg_match('/(?<!\d)(320|256|192|160|128|96|64)(?!\d)/', SongNames::digits(basename($path)), $m)
                 || preg_match('/(?<!\d)(320|256|192|160|128|96|64)(?!\d)/', $label, $m)
                 ? (int)$m[1]

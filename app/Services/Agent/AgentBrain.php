@@ -23,6 +23,7 @@ final class AgentBrain
     private const MAX_FEATURES = 260;
     private const MAX_SECTIONS = 140;
     private const MAX_LOGOS = 60;
+    private const MAX_SEARCH_SOURCES = 100;
 
     /** Distinct artists/apps on the same host sharing a visual dHash before flagging as a site logo. */
     private const SITE_LOGO_ENTITIES = 3;
@@ -76,7 +77,7 @@ final class AgentBrain
         }
     }
 
-    /** @return array{v: int, yes: int, no: int, f: array<string, array{0: int, 1: int, 2: string}>, s: array<string, array<int, int>>, l: array<int, array{host: string, h: string, e: string[]}>} */
+    /** @return array{v: int, yes: int, no: int, f: array<string, array{0: int, 1: int, 2: string}>, s: array<string, array<int, int>>, l: array<int, array{host: string, h: string, e: string[]}>, results: array<int, float>} */
     public static function load(string $kind): array
     {
         $kind = $kind === Agent::APPS ? Agent::APPS : Agent::MUSIC;
@@ -91,6 +92,7 @@ final class AgentBrain
             'f' => is_array($decoded['f'] ?? null) ? $decoded['f'] : [],
             's' => is_array($decoded['s'] ?? null) ? $decoded['s'] : [],
             'l' => is_array($decoded['l'] ?? null) ? $decoded['l'] : [],
+            'results' => is_array($decoded['results'] ?? null) ? $decoded['results'] : [],
         ];
     }
 
@@ -553,19 +555,39 @@ final class AgentBrain
         $state['brain'] = $brain;
     }
 
-    /** Orders searchable sources so historically reliable, high-hit sites are queried first. */
-    public static function rankSources(array $sources): array
+    /**
+     * Learn once per source per query. A later usable result outweighs earlier
+     * dead links. Temporary failures and untried sources have no observation.
+     * @param array<int, bool> $outcomes
+     */
+    public static function recordResults(string $kind, array $outcomes): void
     {
-        if (!self::enabled() || count($sources) < 2) return $sources;
-        usort($sources, function ($a, $b) {
-            $score = function ($s): float {
+        if (!$outcomes || !self::learning()) return;
+        $model = self::load($kind);
+        foreach ($outcomes as $id => $usable) {
+            $previous = (float)($model['results'][$id] ?? 0);
+            unset($model['results'][$id]);
+            $model['results'][$id] = 0.8 * $previous + ($usable ? 0.2 : -0.2);
+        }
+        $model['results'] = array_slice($model['results'], -self::MAX_SEARCH_SOURCES, null, true);
+        self::save($kind, $model);
+    }
+
+    /** Prefer sources that both find matches and return usable results. */
+    public static function rankSources(array $sources, string $kind = Agent::MUSIC): array
+    {
+        if (count($sources) < 2 || !self::enabled()) return $sources;
+        $results = self::load($kind)['results'];
+        usort($sources, function ($a, $b) use ($results) {
+            $score = function ($s) use ($results): float {
                 $st = Agent::unpack($s->state ?? null);
                 $br = is_array($st['brain'] ?? null) ? $st['brain'] : [];
                 $tries = (int)($br['s_try'] ?? 0);
                 $hits = (int)($br['s_hit'] ?? 0);
                 $hitRate = ($hits + 1.0) / ($tries + 2.0);
                 $misses = (int)($st['misses'] ?? 0);
-                return $hitRate - min(0.5, $misses * 0.15);
+                $quality = max(-1.0, min(1.0, (float)($results[$s->id] ?? 0)));
+                return $hitRate + 0.25 * $quality - min(0.5, $misses * 0.15);
             };
             return ($score($b) <=> $score($a)) ?: ((int)$a->id <=> (int)$b->id);
         });

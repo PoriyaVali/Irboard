@@ -444,6 +444,25 @@ class AgentBrainTest extends TestCase
         $this->assertSame([2, 1], array_map(fn ($s) => $s->id, $ranked));
     }
 
+    public function testSearchRankingLearnsFromUsableResultsAndAdaptsToRecovery()
+    {
+        $sources = [(object)['id' => 1, 'state' => '{}'], (object)['id' => 2, 'state' => '{}']];
+        $first = fn ($kind) => AgentBrain::rankSources($sources, $kind)[0]->id;
+        AgentBrain::recordResults(Agent::MUSIC, [1 => false, 2 => true]);
+        AgentBrain::forget();
+        $this->assertSame(2, $first(Agent::MUSIC));
+        $this->assertSame(1, $first(Agent::APPS), 'app and music reliability are independent');
+
+        Agent::keep('ai_learn', '0');
+        AgentBrain::recordResults(Agent::MUSIC, [1 => true, 2 => false]);
+        $this->assertSame(2, $first(Agent::MUSIC));
+        Agent::keep('ai_learn', '1');
+        AgentBrain::recordResults(Agent::MUSIC, [1 => true, 2 => false]);
+        $this->assertSame(1, $first(Agent::MUSIC), 'recent results have more weight');
+        AgentBrain::reset(Agent::MUSIC);
+        $this->assertSame([], AgentBrain::load(Agent::MUSIC)['results']);
+    }
+
     // ── Admin HTTP API Integration ─────────────────────────────────────────
 
     private function adminHeaders(): array

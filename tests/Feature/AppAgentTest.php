@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Services\Agent\Agent;
+use App\Services\Agent\AgentBrain;
 use App\Services\Agent\AppAgent;
 use App\Services\MusicFiles;
 use App\Services\StoreCatalog;
@@ -1290,6 +1291,105 @@ class AppAgentTest extends TestCase
         $this->assertSame(Agent::FAILED, $listRow->state);
         $this->assertStringContainsString('فیلد «نشانی سایت»', (string)$listRow->note);
     }
+
+    public function testDirectModNeedsOptInAndReviewEvenWithAutomaticPublishing()
+    {
+        $url = $this->offer('/ap/clock-mod-1.3.0.apk', 'clock-1.3.0.apk');
+        $this->source(['wanted' => $url, 'auto' => true]);
+        Agent::work(30);
+        $this->assertSame(Agent::FAILED, $this->items('state')[0][0]);
+        $this->assertStringContainsString('مود/پچ‌شده', $this->items('note')[0][0]);
+        $this->assertSame([], $this->store());
+
+        $this->source(['wanted' => $url, 'auto' => true, 'options' => ['allow_mod' => true]]);
+        Agent::work(30);
+        $row = DB::table('v2_agent_item')->where('state', Agent::WAITS)->first();
+        $this->assertNotNull($row);
+        $this->assertStringContainsString('مود/پچ‌شده', $row->note);
+        $this->assertSame([], $this->store());
+    }
+
+    public function testInstallerChecksFinalUrlHeaderAndQueryEvenWhenOtherNamesAreClean()
+    {
+        $clean = ['headers' => ['Content-Disposition: attachment; filename="clock.apk"']];
+        $this->offer('/cdn/clock-Patched.apk', 'clock-1.3.0.apk', $clean);
+        $redirect = $this->serve('/download/clock.apk', ['to' => '/cdn/clock-Patched.apk']);
+        $query = $this->offer('/file?filename=clock%2Dmod.apk', 'clock-1.3.0.apk', $clean);
+        $this->offer('/ap/clock-1.3.0.apk', 'clock-1.3.0.apk', ['headers' => ['Content-Disposition: attachment; filename="Clock-modded.apk"']]);
+        $page = $this->serve('/tool/', $this->appPage('/ap/clock-1.3.0.apk'));
+        $this->source(['wanted' => implode("\n", [$redirect, $query, $page]), 'auto' => true, 'options' => ['link_only' => true]]);
+        Agent::work(30);
+        $failed = DB::table('v2_agent_item')->where('state', Agent::FAILED)->pluck('note');
+        $this->assertCount(3, $failed);
+        foreach ($failed as $note) $this->assertStringContainsString('مود/پچ‌شده', $note);
+        $this->assertSame([], $this->store());
+    }
+
+    public function testDiscardRemovesOnlyThisAppsDownloadsAndTheirPartialFiles()
+    {
+        $dir = MusicFiles::ready(MusicFiles::incoming());
+        $path = "$dir/agent-app-23";
+        $suffixes = ['', '.part', '.about', '-arm64-v8a', '-arm64-v8a.part', '-armeabi-v7a.about'];
+        foreach ($suffixes as $suffix) file_put_contents($path . $suffix, 'x');
+        file_put_contents($path . '4.part', 'other');
+        AppAgent::discard([(object)['id' => 23, 'data' => '{}']]);
+        foreach ($suffixes as $suffix) $this->assertFileDoesNotExist($path . $suffix);
+        $this->assertFileExists($path . '4.part');
+    }
+
+    public function testTemporarilyUnavailableAppIsRetriedInsteadOfReportedMissing()
+    {
+        $this->serve('/busy/', ['status' => 503]);
+        $this->serve('/', ['type' => 'application/rss+xml', 'body' => '<rss version="2.0"><channel><title>x</title><item><title>ساعت همراه</title><link>' . self::$site . '/busy/</link></item></channel></rss>']);
+        $this->source(['address' => self::$site . '/apps/']);
+        $wanted = $this->source(['wanted' => 'ساعت همراه']);
+        Agent::work(30);
+        $row = DB::table('v2_agent_item')->where('source_id', $wanted->id)->first();
+        $this->assertSame(Agent::FRESH, $row->state);
+        $this->assertStringContainsString('503', $row->note);
+        $this->assertSame([], AgentBrain::load(Agent::APPS)['results']);
+        $this->assertNull($row->url);
+        $this->assertGreaterThan(time(), $row->next_at);
+    }
+
+    public function testUnsignedWindowsUpdateCannotSilentlyReplaceSignedRelease()
+    {
+        $this->offer('/dl/setup.exe', 'messenger-5.8.3.exe');
+        $url = $this->serve('/messenger/', $this->html('Test Messenger', '<a href="/dl/setup.exe">Download for Windows</a>'));
+        $this->source(['address' => $url, 'auto' => true, 'options' => ['platforms' => ['windows']]]);
+        Agent::work(30);
+        $this->assertSame([['windows', 'Test Messenger', '5.8.3']], $this->store());
+        $this->offer('/dl/setup.exe', 'messenger-5.9.0-unsigned.exe');
+        $this->nextDay();
+        $this->assertSame(Agent::WAITS, $this->items('state')[0][0]);
+        $this->assertStringContainsString('امضا', $this->items('note')[0][0]);
+        $this->assertSame([['windows', 'Test Messenger', '5.8.3']], $this->store());
+    }
+
+    public function testSearchPrefersCleanResultEvenIfModIsAllowedAndRanksFirst()
+    {
+        $this->offer('/ap/clock-mod-1.3.0.apk', 'clock-1.3.0.apk');
+        $this->offer('/ap/clock-1.2.0.apk', 'clock-1.2.0.apk');
+        $this->serve('/one/', $this->appPage('/ap/clock-mod-1.3.0.apk'));
+        $this->serve('/two/', $this->appPage('/ap/clock-1.2.0.apk'));
+        $this->serve('/', ['type' => 'application/rss+xml', 'body' => '<rss version="2.0"><channel><title>x</title>'
+            . '<item><title>ساعت همراه</title><link>' . self::$site . '/one/</link></item>'
+            . '<item><title>ساعت همراه</title><link>' . self::$site . '/two/</link></item></channel></rss>']);
+        $this->source(['address' => self::$site . '/apps/']);
+        $this->source(['wanted' => 'ساعت همراه', 'auto' => true, 'options' => ['allow_mod' => true]]);
+        Agent::work(30);
+        $this->assertSame([['android', 'ساعت همراه', '1.2.0']], $this->store());
+    }
+
+    public function testModLabelOnIntermediateButtonIsRetainedForAdminReview()
+    {
+        $this->offer('/ap/clock-1.3.0.apk', 'clock-1.3.0.apk');
+        $this->serve('/download/clock/', $this->appPage('/ap/clock-1.3.0.apk'));
+        $page = $this->serve('/clock/', $this->html('Clock', '<div class="downloadbox"><a href="/download/clock/">دانلود نسخه مود شده</a></div>'));
+        $this->source(['wanted' => $page, 'auto' => true, 'options' => ['allow_mod' => true]]);
+        Agent::work(30);
+        $this->assertSame([], $this->store());
+        $note = DB::table('v2_agent_item')->where('state', Agent::WAITS)->value('note');
+        $this->assertStringContainsString('مود/پچ‌شده', (string)$note);
+    }
 }
-
-

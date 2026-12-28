@@ -140,7 +140,6 @@ final class AppAgent
             try {
                 $apps = AppFinder::at($item->url, $options['platforms'], empty($data['typed']), $allowBeta, $preferArch, $allowMod, $hint !== '' ? $hint : null);
             } catch (WebTrouble $e) {
-                if ($e->passing) throw $e;
                 $trouble = $e;
                 $apps = null;
             }
@@ -148,8 +147,12 @@ final class AppAgent
                 [$altUrl, $altApps] = self::search($hint, $options['platforms'], $allowBeta, $preferArch, $allowMod, (string)$item->url);
                 if ($altUrl !== null && $altApps) {
                     $apps = $altApps;
+                    // The replacement URL was discovered automatically, not supplied by the admin.
+                    unset($data['typed']);
+                    $data['wanted'] = $hint;
                 }
             }
+            if (!$apps && $trouble && $trouble->passing) throw $trouble;
             if (!$apps && !empty($data['typed'])) {
                 try {
                     $looked = AppFinder::look($item->url, $options['platforms'], [], false, $allowBeta, 0, $preferArch, $allowMod);
@@ -214,14 +217,32 @@ final class AppAgent
     /** @return array{0: ?string, 1: ?array} the page of the [wanted] app and what can be installed from it */
     private static function search(string $wanted, array $platforms, bool $allowBeta = false, string $preferArch = 'universal', bool $allowMod = false, ?string $excludeSite = null): array
     {
-        foreach (Agent::search(Agent::APPS, $wanted, $excludeSite) as $page) {
+        $retry = null;
+        $modified = null;
+        $outcomes = [];
+        foreach (Agent::search(Agent::APPS, $wanted, $excludeSite, $retry) as $page) {
             try {
                 $apps = AppFinder::at($page['url'], $platforms, true, $allowBeta, $preferArch, $allowMod, $wanted);
             } catch (WebTrouble $e) {
+                if ($e->passing) $retry = $e;
+                else $outcomes[$page['source_id']] = false;
                 continue;
             }
-            if ($apps) return [$page['url'], $apps];
+            if (!$apps) {
+                $outcomes[$page['source_id']] = false;
+                continue;
+            }
+            if (!array_filter($apps, fn ($app) => empty($app['data']['mod']))) {
+                $modified = $modified ?? [$page['url'], $apps];
+                continue;
+            }
+            $outcomes[$page['source_id']] = true;
+            AgentBrain::recordResults(Agent::APPS, $outcomes);
+            return [$page['url'], $apps];
         }
+        AgentBrain::recordResults(Agent::APPS, $outcomes);
+        if ($modified) return $modified;
+        if ($retry) throw $retry;
         return [null, null];
     }
 
@@ -253,6 +274,7 @@ final class AppAgent
                 // Keep original http:// URL.
             }
         }
+        self::checkInstaller($file, $about, $options);
         $seenParts = [strtok($remoteUrl, '?'), $about['size'], $about['mark']];
         if (ApkSources::isEphemeralDownload($remoteUrl)) $seenParts[] = (string)($file['version'] ?? '');
         $seen = $about['size'] === null && $about['mark'] === '' ? null : sha1(implode('|', $seenParts));
@@ -285,7 +307,8 @@ final class AppAgent
             // What arrived of a file that breaks off stays, and the next try goes on from there.
             // Always fetch via $file['url'] so cookie/refresh download gates still run.
             // In link_only mode this temporary file is inspected for version/signer/icon and deleted right away (0 bytes kept on disk).
-            WebReader::file($file['url'], $path, $maxBytes, false, $file['from']);
+            $download = WebReader::file($file['url'], $path, $maxBytes, false, $file['from']);
+            self::checkInstaller($file, $download, $options);
             [$app, $picture] = self::opened($path, $data['platform'], $file);
             $data['seen'] = $seen;
             if ($known && ($app['hash'] === $known['hash'] || in_array($app['hash'], $data['refused'] ?? [], true) || !self::newer($app, $known))) {
@@ -295,6 +318,14 @@ final class AppAgent
             self::settle($item, $source, $data, $app, $picture, $linkOnly ? null : $path, $file, $options, $maxBytes, $linkOnly ? $remoteUrl : null);
         } finally {
             @unlink($path);
+        }
+    }
+
+    private static function checkInstaller(array &$file, array $response, array $options): void
+    {
+        if (AppFinder::markedInstaller($response['url'], $response['name'])) $file['mod'] = true;
+        if (!empty($file['mod']) && empty($options['allow_mod'])) {
+            throw new WebTrouble('نسخهٔ مود/پچ‌شده طبق تنظیم منبع رد شد');
         }
     }
 
@@ -388,7 +419,8 @@ final class AppAgent
         $back = false;
         if ($now) {
             if (!self::sameId($now, $app)) $doubt = 'فایل تازهٔ این صفحه برنامهٔ دیگری است' . ($app['id'] === null ? '' : ": {$app['id']}");
-            elseif ($now['signer'] !== null && $app['signer'] !== null && $app['signer'] !== $now['signer']) $doubt = 'امضای این نسخه با نسخهٔ قبلی فرق دارد؛ شاید دست‌کاری شده باشد';
+            elseif ($now['signer'] !== null && $app['signer'] === null) $doubt = 'نسخهٔ قبلی امضا داشت اما امضای نسخهٔ تازه قابل بررسی نیست';
+            elseif ($now['signer'] !== null && $app['signer'] !== $now['signer']) $doubt = 'امضای این نسخه با نسخهٔ قبلی فرق دارد؛ شاید دست‌کاری شده باشد';
         } else {
             [$twin, $entry, $there] = empty($data['anyway']) ? self::twins($item, $data['platform'], $app) : [null, null, null];
             if ($twin) {
@@ -573,7 +605,8 @@ final class AppAgent
             if (!isset($file['builds'][$build]) || $app['runs'] === [$build] || !$app['runs']) continue;
             $path = MusicFiles::incoming() . "/agent-app-$item->id-$build";
             try {
-                WebReader::file($file['builds'][$build], $path, $maxBytes, false, $file['from']);
+                $download = WebReader::file($file['builds'][$build], $path, $maxBytes, false, $file['from']);
+                if (AppFinder::markedInstaller($download['url'], $download['name'])) continue;
                 [$one] = self::opened($path, 'android', $file);
                 if ($one['id'] !== $app['id'] || $one['signer'] !== $app['signer'] || $one['version'] !== $app['version'] || $one['runs'] !== [$build]) continue;
                 $kept[$build] = ['file' => StoreFiles::keep($path, $one['hash'], self::fileName($app, $data, $build)), 'size' => $one['size']];
@@ -595,6 +628,7 @@ final class AppAgent
             try {
                 $about = WebReader::about($file['builds'][$build], false, $file['from']);
                 $u = $about['url'] ?: $file['builds'][$build];
+                if (AppFinder::markedInstaller($u, $about['name'])) continue;
                 $allowed = StoreCatalog::https($u) !== null || (config('agent.local') && preg_match('#^http://[^\s"\'<>]+$#i', $u));
                 if ($allowed && !WebPage::isText($about['type'])) {
                     $kept[$build] = ['remote' => $u, 'size' => (int)($about['size'] ?? 0)];
@@ -735,7 +769,9 @@ final class AppAgent
     public static function discard(array $items): void
     {
         foreach ($items as $item) {
-            foreach (glob(MusicFiles::incoming() . "/agent-app-$item->id{,-*,.part,.about}", GLOB_BRACE) ?: [] as $left) @unlink($left);
+            $path = MusicFiles::incoming() . "/agent-app-$item->id";
+            WebReader::forget($path);
+            foreach (glob($path . '-*') ?: [] as $left) @unlink($left);
             $data = Agent::unpack($item->data);
             $next = $data['next'] ?? null;
             if (!$next) continue;

@@ -465,35 +465,49 @@ final class Agent
             ->filter(fn ($s) => self::options($kind, self::unpack($s->options))['search'] && !in_array(WebReader::site($s->address), ['github.com', 'gitlab.com', 'codeberg.org', 'sourceforge.net'], true))->all();
     }
 
-    /** Pages of those sites that may be the [wanted] one, the likeliest first. */
-    public static function search(string $kind, string $wanted, ?string $excludeSite = null): array
+    /**
+     * Highest scoring matches first. If some sources failed temporarily,
+     * callers can retry after exhausting the candidates from other sources.
+     * @param WebTrouble|null $retry Temporary error from a search endpoint, if any.
+     */
+    public static function search(string $kind, string $wanted, ?string $excludeSite = null, ?WebTrouble &$retry = null): array
     {
         $pages = [];
+        $retry = null;
         $trouble = null;
         $asked = [];
         $hits = 0;
         $exclude = $excludeSite !== null ? WebReader::site($excludeSite) : null;
-        foreach (AgentBrain::rankSources(self::searchable($kind)) as $source) {
+        foreach (AgentBrain::rankSources(self::searchable($kind), $kind) as $source) {
             $site = WebReader::site($source->address);
             if (isset($asked[$site]) || ($exclude !== null && $site === $exclude)) continue;
             $asked[$site] = true;
             $state = self::unpack($source->state);
             $before = $state;
             $found = [];
+            $temporary = false;
             try {
                 $found = SitePages::search($source->address, $wanted, $state, $kind);
-                $pages = array_merge($pages, $found);
+                foreach ($found as $position => $page) {
+                    // For equal scores try the top result of each site before deeper matches.
+                    $key = explode('#', $page['url'], 2)[0];
+                    if (!isset($pages[$key]) || $page['score'] > $pages[$key]['score']) {
+                        $pages[$key] = $page + ['position' => $position, 'source_id' => (int)$source->id];
+                    }
+                }
             } catch (WebTrouble $e) {
+                $temporary = $e->passing;
+                if ($temporary) $retry = $e;
                 $trouble = $e;
             }
-            AgentBrain::recordSearch($state, !empty($found));
+            if (!$temporary) AgentBrain::recordSearch($state, !empty($found));
             if ($state !== $before) DB::table('v2_agent_source')->where('id', $source->id)->update(['state' => json_encode($state, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)]);
             if ($found) $hits++;
             // Gather hits from up to 3 sources so if site #1 lacks a usable file (e.g. XAPK-only or coming-soon), callers recover from site #2/#3.
             if ($hits >= 3) break;
         }
-        if (!$pages && $trouble) throw $trouble;
-        usort($pages, fn ($a, $b) => $b['score'] <=> $a['score']);
+        if (!$pages && $trouble) throw $retry ?? $trouble;
+        usort($pages, fn ($a, $b) => ($b['score'] <=> $a['score']) ?: ($a['position'] <=> $b['position']));
         return $pages;
     }
 

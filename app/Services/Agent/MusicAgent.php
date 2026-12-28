@@ -131,54 +131,50 @@ final class MusicAgent
         $options = Agent::options(Agent::MUSIC, Agent::unpack($source->options));
         $data = Agent::unpack($item->data);
         $wanted = $data['wanted'] ?? null;
-        $openedPage = null;
-        $openedSongs = null;
-        if ($item->url === null) {
-            // Perhaps it came another way: from a site's own list, or from an admin.
-            $song = empty($data['anyway']) ? self::called((string)$wanted, self::library()) : null;
-            if ($song) {
-                self::same($item, $song, 'این آهنگ در موزیک هست');
-                return;
-            }
-            $candidates = Agent::search(Agent::MUSIC, (string)$wanted);
-            $pickedPage = null;
-            foreach (array_slice($candidates, 0, 4) as $cand) {
-                try {
-                    $p = WebReader::page($cand['url'], true, 30, $source->address);
-                    if (!WebPage::isText($p->type)) {
-                        if (SongFinder::isSound($p->type, $p->name)) {
-                            $pickedPage = $cand;
-                            $openedPage = $p;
-                            break;
-                        }
-                        continue;
-                    }
-                    $foundSongs = SongFinder::onPage($p, $options['quality'], true, true);
-                    if ($foundSongs) {
-                        $pickedPage = $cand;
-                        $openedPage = $p;
-                        $openedSongs = $foundSongs;
-                        break;
-                    }
-                } catch (WebTrouble $e) {
-                    if ($e->passing) throw $e;
-                    continue;
-                }
-            }
-            $page = $pickedPage ?? ($candidates[0] ?? null);
-            if (!$page) {
-                $given = $item->tries >= self::PATIENCE;
-                Agent::change($item, ['state' => $given ? Agent::FAILED : Agent::MISSING, 'next_at' => time() + 86400,
-                    'note' => Agent::searchable(Agent::MUSIC) ? 'در سایت‌های معرفی‌شده پیدا نشد' . ($given ? '' : '؛ هر روز دوباره جست‌وجو می‌شود') : 'برای پیدا کردن آهنگ با نام، یک سایت هم معرفی کنید']);
-                return;
-            }
-            // Kept, so that a broken download does not search again.
-            Agent::change($item, ['url' => $page['url'], 'data' => $data = ['title' => $page['name']] + $data]);
+        if ($item->url !== null) {
+            self::takeAt($item, $source, $data, $options, $item->url);
+            return;
         }
 
+        $song = empty($data['anyway']) ? self::called((string)$wanted, self::library()) : null;
+        if ($song) {
+            self::same($item, $song, 'این آهنگ در موزیک هست');
+            return;
+        }
+        $retry = null;
+        $firstError = null;
+        $outcomes = [];
+        $candidates = Agent::search(Agent::MUSIC, (string)$wanted, null, $retry);
+        foreach (array_slice($candidates, 0, 4) as $page) {
+            try {
+                // A promising page may lead only to a preview, a dead CDN, or an unrelated album.
+                self::takeAt($item, $source, ['title' => $page['name']] + $data, $options, $page['url']);
+            } catch (WebTrouble $e) {
+                // Once the file has been validated the item is committed to this URL.
+                if ($item->url !== null) throw $e;
+                if ($e->passing) $retry = $e;
+                else $outcomes[$page['source_id']] = false;
+                $firstError = $firstError ?? $e;
+                continue;
+            }
+            $outcomes[$page['source_id']] = true;
+            AgentBrain::recordResults(Agent::MUSIC, $outcomes);
+            return;
+        }
+        AgentBrain::recordResults(Agent::MUSIC, $outcomes);
+        if ($retry || $firstError) throw $retry ?? $firstError;
+
+        $given = $item->tries >= self::PATIENCE;
+        Agent::change($item, ['state' => $given ? Agent::FAILED : Agent::MISSING, 'next_at' => time() + 86400,
+            'note' => Agent::searchable(Agent::MUSIC) ? 'در سایت‌های معرفی‌شده پیدا نشد' . ($given ? '' : '؛ هر روز دوباره جست‌وجو می‌شود') : 'برای پیدا کردن آهنگ با نام، یک سایت هم معرفی کنید']);
+    }
+
+    private static function takeAt(object $item, object $source, array $data, array $options, string $url): void
+    {
+        $wanted = $data['wanted'] ?? null;
         $files = $data['files'] ?? [];
         if (!$files) {
-            if (preg_match('~^https?://(?:www\.)?archive\.org/(?:details|metadata)/([A-Za-z0-9._-]+)~i', (string)$item->url, $m)) {
+            if (preg_match('~^https?://(?:www\.)?archive\.org/(?:details|metadata)/([A-Za-z0-9._-]+)~i', (string)$url, $m)) {
                 $arch = SongFinder::archive($m[1]);
                 if (count($arch['songs']) > 1 && ($wanted === null || ($source->address === null && $item->name !== $wanted))) {
                     Agent::note($source, array_reverse(array_map([self::class, 'asItem'], $arch['songs'])));
@@ -194,19 +190,19 @@ final class MusicAgent
                 $data['title'] = $pick['name'] ?: ($data['title'] ?? null);
                 $data['words'] = array_values(array_unique(array_merge($data['words'] ?? [], $pick['words'])));
                 $data['picture'] = $pick['picture'] ?? $data['picture'] ?? null;
-                $data['from'] = $pick['from'] ?? $item->url;
+                $data['from'] = $pick['from'] ?? $url;
             } else {
                 // An address an admin typed is opened for the admin, as a browser would.
-                $robots = $source->address !== null || $item->name === $wanted;
-                $page = $openedPage ?? WebReader::page($item->url, $robots, 30, $data['from'] ?? $source->address);
+                $robots = $item->url === null || $source->address !== null || $item->name === $wanted;
+                $page = WebReader::page($url, $robots, 30, $data['from'] ?? $source->address);
                 if (!WebPage::isText($page->type)) {
                     if (!SongFinder::isSound($page->type, $page->name)) throw new WebTrouble('این نشانی آهنگ نیست');
                     $files = [$page->url];
                 } else {
-                    $songs = $openedSongs ?? SongFinder::onPage($page, $options['quality'], true, $robots);
+                    $songs = SongFinder::onPage($page, $options['quality'], true, $robots);
                     if (!$songs) throw new WebTrouble($page->musicRestriction() ?? 'در این صفحه فایل آهنگ پیدا نشد');
                     if (count($songs) > 1) {
-                        $wantsRemix = $wanted !== null && (bool)preg_match('/ریمیکس|(?<![a-z])remix(?![a-z])/iu', $wanted);
+                        $wantsRemix = $wanted !== null && SongFinder::isRemix($wanted);
                         $originals = array_values(array_filter($songs, fn ($s) => empty($s['remix'])));
                         // Single song page with 1 original + bonus remix (e.g. musics-fa, musicdel): skip bonus remix when skip_remix is on or wanted didn't ask for remix.
                         if (count($originals) === 1 && count($songs) === 2 && (!$wantsRemix && ($wanted !== null || !empty($options['skip_remix'])))) {
@@ -216,8 +212,9 @@ final class MusicAgent
                             return;
                         } else {
                             // The one that was asked for, among several (prefer non-remix unless wanted asks for remix).
+                            $requestedVersion = fn ($song) => (bool)($song['remix'] ?? false) === $wantsRemix;
                             usort($songs, fn ($a, $b) => (SongNames::answers($wanted, $b['name']) <=> SongNames::answers($wanted, $a['name']))
-                                ?: ($wantsRemix ? 0 : ((!empty($a['remix']) ? 1 : 0) <=> (!empty($b['remix']) ? 1 : 0))));
+                                ?: ($requestedVersion($b) <=> $requestedVersion($a)));
                             if (SongNames::answers($wanted, $songs[0]['name']) < 0.5) throw new WebTrouble('این صفحه چند آهنگ دارد و آهنگ خواسته‌شده میان آن‌ها مشخص نیست');
                         }
                     }
@@ -247,12 +244,12 @@ final class MusicAgent
         }
 
         if (!empty($options['link_only'])) {
-            self::fetch($item, $source, $data, $options, $files, null);
+            self::fetch($item, $source, $data, $options, $files, null, $url);
             return;
         }
         $path = MusicFiles::ready(MusicFiles::incoming()) . '/agent-' . $item->id;
         try {
-            self::fetch($item, $source, $data, $options, $files, $path);
+            self::fetch($item, $source, $data, $options, $files, $path, $url);
         } finally {
             WebReader::forget($path);
         }
@@ -269,7 +266,7 @@ final class MusicAgent
         Agent::change($item, ['state' => Agent::OPENED, 'done_at' => time(), 'note' => count($songs) . ' آهنگ در این صفحه بود']);
     }
 
-    private static function fetch(object $item, object $source, array $data, array $options, array $files, ?string $path): void
+    private static function fetch(object $item, object $source, array $data, array $options, array $files, ?string $path, string $pageUrl): void
     {
         $linkOnly = !empty($options['link_only']) || $path === null;
         $minDuration = max(15, (int)($options['min_duration'] ?? 45)) * 1000;
@@ -277,6 +274,7 @@ final class MusicAgent
         $minBitrate = (int)($options['min_bitrate'] ?? 0);
         $tags = null;
         $trouble = null;
+        $retry = null;
         $got = [];
         $inspected = null;
         foreach (array_slice($files, 0, self::TRIES) as $url) {
@@ -286,7 +284,8 @@ final class MusicAgent
                     $tags = $inspected['tags'];
                     $got = ['name' => $inspected['name'], 'url' => $inspected['url']];
                 } catch (WebTrouble $e) {
-                    if (!$trouble || $e->passing) $trouble = $e;
+                    if ($e->passing) $retry = $e;
+                    $trouble = $trouble ?? $e;
                     continue;
                 }
             } else {
@@ -295,8 +294,9 @@ final class MusicAgent
                 try {
                     $got = WebReader::file($url, $path, MusicUploads::MAX_BYTES, false, $data['from'] ?? null, 900);
                 } catch (WebTrouble $e) {
-                    // The better reason to give: one that may pass.
-                    if (!$trouble || $e->passing) $trouble = $e;
+                    WebReader::forget($path); // Never resume partial bytes against a different quality.
+                    if ($e->passing) $retry = $e;
+                    $trouble = $trouble ?? $e;
                     continue;
                 }
                 $tags = AudioTags::read($path);
@@ -316,7 +316,8 @@ final class MusicAgent
             $inspected = null;
             if ($path !== null) WebReader::forget($path);
         }
-        if (!$tags) throw $trouble ?? new WebTrouble('فایل آهنگ دریافت نشد', true);
+        if (!$tags) throw $retry ?? $trouble ?? new WebTrouble('فایل آهنگ دریافت نشد', true);
+        if ($item->url === null) Agent::change($item, ['url' => $pageUrl]);
 
         $hash = $linkOnly ? (string)$inspected['hash'] : hash_file('sha256', $path);
         $twin = MusicTrack::where('hash', $hash)->first();
