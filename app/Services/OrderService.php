@@ -173,6 +173,8 @@ class OrderService
                 $this->buyByPeriod($lockedOrder, $plan);
         }
 
+        // The one event there is resets the traffic, which the packages above
+        // have done by now.
         switch ((int)$lockedOrder->type) {
             case 1:
                 $this->openEvent(config('v2board.new_order_event_id', 0));
@@ -531,23 +533,25 @@ class OrderService
         $this->user->d = 0;
     }
 
+    /**
+     * A period of a plan, taking effect now, with all of its traffic.
+     *
+     * An order gets here when there is no current plan it waits for
+     * (shouldReserve), or when what was left of that plan was taken off its
+     * price. The traffic used so far counted against the plan it replaces. It
+     * used to stay on the account: whoever had used everything up and paid for
+     * the same plan again still had nothing left, and a change to a smaller
+     * plan was over its limit from the start.
+     */
     private function buyByPeriod(Order $order, Plan $plan)
     {
         // change plan process
         if ((int)$order->type === 3) {
             $this->user->expired_at = time();
         }
+        $this->buyByResetTraffic();
         $this->user->transfer_enable = $plan->transfer_enable * 1073741824;
         $this->user->device_limit = $plan->device_limit;
-        // 从一次性转换到循环
-        if ($this->user->expired_at === NULL) $this->buyByResetTraffic();
-        // 新购
-        if ($order->type === 1) $this->buyByResetTraffic();
-
-        // 到期当天续费刷新流量
-        if ($order->type === 2 && $this->user->expired_at !== null && date('Y-m-d', (int)$this->user->expired_at) === date('Y-m-d')) {
-            $this->buyByResetTraffic();
-        }
 
         $this->user->plan_id = $plan->id;
         $this->user->group_id = $plan->group_id;
