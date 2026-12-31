@@ -80,6 +80,68 @@ class TelegramPaymentNoticeTest extends TestCase
         $this->assertDismissibleNotice(47003, 'پرداخت تأیید نشد', 'مبلغ اشتباه است');
     }
 
+    /** Telegram refuses a whole message when an entity of its (old) Markdown is left open. */
+    private function strictTelegram(): void
+    {
+        Http::fake(['*' => function (Request $request) {
+            $text = preg_replace('/\\\\[_*`\[]/', '', $request['text'] ?? '');
+            $open = preg_replace('/`[^`]*`|\*[^*]*\*|_[^_]*_/', '', $text);
+            return ($request['parse_mode'] ?? '') === 'Markdown' && strpbrk($open, '_*`') !== false
+                ? Http::response(['ok' => false, 'error_code' => 400, 'description' =>
+                    "Bad Request: can't parse entities: Can't find end of the entity starting at byte offset 208"], 400)
+                : Http::response(['ok' => true, 'result' => ['message_id' => 100]]);
+        }]);
+    }
+
+    /** @dataProvider addresses */
+    public function testTheAdminHearsOfATransferWhateverTheAddressOfItsCustomer(string $email): void
+    {
+        $this->strictTelegram();
+        \App\Models\BotSetting::set('notify_all_admins', '1');
+        $this->makeUser(['is_admin' => 1, 'telegram_id' => 47010]);
+        $user = $this->makeUser(['email' => $email]);
+        $payment = $this->claimed($user);
+
+        $this->assertTrue((new CardPaymentService())->sendAdminNotification($payment));
+
+        $this->assertSame([100, 47010], [(int)$payment->fresh()->telegram_message_id, (int)$payment->fresh()->telegram_chat_id]);
+        [$request, $response] = Http::recorded()->last();
+        $this->assertTrue($response->json('ok'));
+        $this->assertStringContainsString($email, $request['text']);
+        $this->assertStringContainsString('card_verify_full_' . $payment->id, $request['reply_markup']);
+    }
+
+    public function addresses(): array
+    {
+        return [['plain@example.com'], ['ali_reza@example.com'], ['a_b_c@example.com'], ['odd`one_x*y@example.com']];
+    }
+
+    public function testARejectionIsWrittenIntoTheRequestWhateverTheAdminTyped(): void
+    {
+        $this->strictTelegram();
+        foreach (['واریزی مشاهده نشد', 'شماره_پیگیری غلط بود', '*مبلغ* [کمتر', 'کد `x'] as $reason) {
+            $payment = $this->claimed($this->makeUser());
+            $payment->update(['telegram_message_id' => 100, 'telegram_chat_id' => 47010]);
+
+            $this->assertTrue((new CardPaymentService())->reject($payment, 1, $reason)['success']);
+
+            [$request, $response] = Http::recorded(fn (Request $request) => str_ends_with($request->url(), '/editMessageText'))->last();
+            $this->assertTrue($response->json('ok'), $reason);
+            $this->assertStringContainsString($reason, $request['text']);
+        }
+    }
+
+    private function claimed(\App\Models\User $user): CardPayment
+    {
+        $order = $this->makeOrder($user);
+        return CardPayment::create([
+            'user_id' => $user->id, 'order_id' => $order->id, 'trade_no' => $order->trade_no,
+            'status' => CardPayment::STATUS_CLAIMED, 'expected_amount' => 100000, 'claimed_at' => time(),
+            'card_number' => '6037000000000000', 'card_holder' => 'نمونه', 'amount_fingerprint' => 'test',
+            'expires_at' => time() + 1800,
+        ]);
+    }
+
     private function assertDismissibleNotice(int $chatId, string $title, string $detail): void
     {
         Http::assertSent(function (Request $request) use ($chatId, $title, $detail): bool {

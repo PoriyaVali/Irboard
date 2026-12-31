@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Models\Payment;
 use App\Services\Telegram\TelegramChatTail;
 use App\Services\Telegram\TelegramNotice;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\DB;
@@ -80,7 +81,7 @@ class CardPaymentService
         $text = "💳 *درخواست تأیید پرداخت کارت به کارت*\n";
         $text .= "━━━━━━━━━━━━━━━━━━━━━\n\n";
         $text .= "🔢 شماره سفارش: `{$cardPayment->trade_no}`\n";
-        $text .= "👤 کاربر: " . ($user->email ?? 'نامشخص') . "\n";
+        $text .= "👤 کاربر: `" . ($user->email ?? 'نامشخص') . "`\n";
         $text .= "📱 شناسه کاربر: `{$cardPayment->user_id}`\n\n";
         $text .= "💰 مبلغ سفارش: *{$amountToman} تومان*\n";
         $text .= $cardPayment->tracking_number
@@ -124,10 +125,9 @@ class CardPaymentService
         $firstChat = null;
         foreach ($targets as $cid) {
             try {
-                $response = Http::post("https://api.telegram.org/bot{$this->telegramToken}/sendMessage", [
+                $response = $this->postMarkdown('sendMessage', [
                     'chat_id' => $cid,
                     'text' => $text,
-                    'parse_mode' => 'Markdown',
                     'reply_markup' => json_encode($keyboard)
                 ]);
                 $result = $response->json();
@@ -485,17 +485,31 @@ class CardPaymentService
         $text .= "⏰ زمان: " . date('Y-m-d H:i:s') . "\n";
 
         try {
-            Http::post("https://api.telegram.org/bot{$this->telegramToken}/editMessageText", [
+            $this->postMarkdown('editMessageText', [
                 'chat_id' => $cardPayment->telegram_chat_id,
                 'message_id' => $cardPayment->telegram_message_id,
-                'text' => $text,
-                'parse_mode' => 'Markdown'
+                'text' => $text
             ]);
         } catch (\Exception $e) {
             Log::channel('payment')->error('Failed to update telegram message', [
                 'error' => $e->getMessage()
             ]);
         }
+    }
+
+    /**
+     * Send a text written in Markdown. Telegram refuses all of it when one
+     * _ * ` or [ in it is left open, as in an address like ali_reza@...; it is
+     * sent as plain text then, because a request for a decision must arrive.
+     */
+    private function postMarkdown(string $method, array $payload): Response
+    {
+        $url = "https://api.telegram.org/bot{$this->telegramToken}/{$method}";
+        $response = Http::post($url, $payload + ['parse_mode' => 'Markdown']);
+        if ($response->status() === 400 && stripos((string)$response->json('description'), 'parse entities') !== false) {
+            $response = Http::post($url, $payload);
+        }
+        return $response;
     }
 
     /**
