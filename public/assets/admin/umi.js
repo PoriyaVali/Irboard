@@ -118299,14 +118299,14 @@ var c=document.createElement("button");c.type="button";c.className="cp-btn";c.te
 /*__DCR_FN_END__*/
 window.cpVerifyFull=function(id){
 if(!confirm("آیا پرداخت #"+id+" را تأیید می‌کنید؟"))return;
-fetch("/api/v1/"+window.settings.secure_path+"/card-payment/verify-full",{method:"POST",headers:{"Content-Type":"application/json","Authorization":cpGetToken()},body:JSON.stringify({id:id})}).then(function(r){return r.json()}).then(function(j){if(j.data){alert("✅ پرداخت تأیید شد");cpLoadList(cpCurrentTab);cpCheckCount()}else{alert(j.message||"خطا")}}).catch(function(){alert("خطا در ارتباط")})};
+fetch("/api/v1/"+window.settings.secure_path+"/card-payment/verify-full",{method:"POST",headers:{"Content-Type":"application/json","Authorization":cpGetToken()},body:JSON.stringify({id:id})}).then(function(r){return r.json()}).then(function(j){if(j.data){alert("✅ "+(j.message||"پرداخت تأیید شد"));cpLoadList(cpCurrentTab);cpCheckCount()}else{alert(j.message||"خطا")}}).catch(function(){alert("خطا در ارتباط")})};
 
 window.cpVerifyDiff=function(id,expectedAmount){
 var amount=prompt("مبلغ واقعی واریز شده (تومان):",expectedAmount);
 if(!amount)return;
 amount=parseInt(amount);
 if(isNaN(amount)||amount<=0){alert("مبلغ نامعتبر");return}
-fetch("/api/v1/"+window.settings.secure_path+"/card-payment/verify-different",{method:"POST",headers:{"Content-Type":"application/json","Authorization":cpGetToken()},body:JSON.stringify({id:id,actual_amount:amount})}).then(function(r){return r.json()}).then(function(j){if(j.data){alert("✅ پرداخت با مبلغ متفاوت ثبت شد");cpLoadList(cpCurrentTab);cpCheckCount()}else{alert(j.message||"خطا")}}).catch(function(){alert("خطا در ارتباط")})};
+fetch("/api/v1/"+window.settings.secure_path+"/card-payment/verify-different",{method:"POST",headers:{"Content-Type":"application/json","Authorization":cpGetToken()},body:JSON.stringify({id:id,actual_amount:amount})}).then(function(r){return r.json()}).then(function(j){if(j.data){alert("✅ "+(j.message||"پرداخت با مبلغ متفاوت ثبت شد"));cpLoadList(cpCurrentTab);cpCheckCount()}else{alert(j.message||"خطا")}}).catch(function(){alert("خطا در ارتباط")})};
 
 window.cpReject=function(id){
 var reasons=["واریز مشاهده نشد","مبلغ اشتباه","شماره پیگیری نامعتبر","تقلب","سایر"];

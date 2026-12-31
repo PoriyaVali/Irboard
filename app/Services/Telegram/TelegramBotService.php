@@ -3252,7 +3252,7 @@ class TelegramBotService
             $this->editMessageReplyMarkup($chatId, $messageId, [
                 'inline_keyboard' => [[['text' => '✅ تأیید شد', 'callback_data' => 'card_done']]]
             ]);
-            $this->answerCallback($callbackId, '✅ پرداخت تأیید شد');
+            $this->answerCallback($callbackId, '✅ ' . $result['message']);
         } else {
             $this->answerCallback($callbackId, '❌ ' . $result['message']);
         }

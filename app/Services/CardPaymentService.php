@@ -239,63 +239,7 @@ class CardPaymentService
      */
     public function verifyFull(CardPayment $cardPayment, int $adminId): array
     {
-        if (!in_array($cardPayment->status, [CardPayment::STATUS_CLAIMED, CardPayment::STATUS_EXPIRED])) {
-            return ['success' => false, 'message' => 'وضعیت پرداخت نامعتبر است'];
-        }
-
-        DB::beginTransaction();
-        try {
-            // Decided again on the locked row: two admins (or one double tap)
-            // acting on the same payment both passed the check above.
-            if (!$this->lockPending($cardPayment)) {
-                DB::rollBack();
-                return ['success' => false, 'message' => 'این پرداخت قبلاً پردازش شده است'];
-            }
-            $now = time();
-
-            // بروزرسانی پرداخت
-            $cardPayment->status = CardPayment::STATUS_VERIFIED_FULL;
-            $cardPayment->actual_amount = $cardPayment->expected_amount;
-            $cardPayment->verified_at = $now;
-            $cardPayment->verified_by = $adminId;
-            $cardPayment->updated_at = $now;
-            $cardPayment->save();
-
-            // فعال کردن سفارش
-            $order = Order::find($cardPayment->order_id);
-            if ($order) {
-                $orderService = new OrderService($order);
-                if (!$orderService->paid($order->trade_no)) {
-                    throw new \RuntimeException('order could not be marked paid');
-                }
-            }
-
-            DB::commit();
-
-            // بروزرسانی پیام تلگرام
-            $this->updateTelegramMessage($cardPayment, '✅ تأیید شد', $adminId);
-
-            // اطلاع به کاربر
-            // An order cancelled before this approval had its wallet part given
-            // back; paid() then credits the payment to the wallet (status 4)
-            // instead of opening the order.
-            $this->notifyUser($cardPayment, ($order && (int)$order->status === 4) ? 'credited' : 'verified');
-
-            Log::channel('payment')->info('Card payment verified fully', [
-                'payment_id' => $cardPayment->id,
-                'admin_id' => $adminId
-            ]);
-
-            return ['success' => true, 'message' => 'پرداخت تأیید شد'];
-
-        } catch (\Exception $e) {
-            DB::rollBack();
-            Log::channel('payment')->error('Verify full failed', [
-                'payment_id' => $cardPayment->id,
-                'error' => $e->getMessage()
-            ]);
-            return ['success' => false, 'message' => 'خطا در تأیید: ' . $e->getMessage()];
-        }
+        return $this->verify($cardPayment, null, $adminId);
     }
 
     /**
@@ -303,106 +247,150 @@ class CardPaymentService
      */
     public function verifyWithDifferentAmount(CardPayment $cardPayment, int $actualAmount, int $adminId): array
     {
+        if ($actualAmount <= 0) {
+            return ['success' => false, 'message' => 'مبلغ نامعتبر است'];
+        }
+        return $this->verify($cardPayment, $actualAmount, $adminId);
+    }
+
+    /** @param int|null $actualAmount what arrived; null for the amount of the order */
+    private function verify(CardPayment $cardPayment, ?int $actualAmount, int $adminId): array
+    {
         if (!in_array($cardPayment->status, [CardPayment::STATUS_CLAIMED, CardPayment::STATUS_EXPIRED])) {
             return ['success' => false, 'message' => 'وضعیت پرداخت نامعتبر است'];
         }
 
-        if ($actualAmount <= 0) {
-            return ['success' => false, 'message' => 'مبلغ نامعتبر است'];
-        }
-
         DB::beginTransaction();
         try {
-            // Decided again on the locked row: a second click credited the
-            // wallet a second time.
+            // Decided again on the locked row: two admins (or one double tap)
+            // acting on the same payment both passed the check above, and the
+            // second one credited the wallet a second time.
             if (!$this->lockPending($cardPayment)) {
                 DB::rollBack();
                 return ['success' => false, 'message' => 'این پرداخت قبلاً پردازش شده است'];
             }
             $now = time();
-            $expectedAmount = $cardPayment->expected_amount;
-            $user = User::find($cardPayment->user_id);
-            $order = Order::find($cardPayment->order_id);
+            $expected = (int)$cardPayment->expected_amount;
+            $arrived = $actualAmount ?? $expected;
 
-            if ($actualAmount < $expectedAmount) {
-                // مبلغ کمتر → به کیف پول اضافه کن، سفارش کنسل
-                $cardPayment->status = CardPayment::STATUS_VERIFIED_PARTIAL;
-                $cardPayment->wallet_amount = $actualAmount;
+            $outcome = $this->useTransfer($cardPayment, $arrived);
 
-                // کنسل کردن سفارش (before addBalance so lock order stays CardPayment -> Order -> User)
-                // Through OrderService, which also gives back the part of the
-                // order paid from the wallet (a no-op if it is already
-                // cancelled - the expiry job may have done it).
-                if ($order && (int)$order->status === 0) {
-                    (new OrderService($order))->cancel(true);
-                }
-
-                // اضافه کردن به کیف پول
-                $userService = new UserService();
-                if (!$userService->addBalance($user->id, $actualAmount)) {
-                    throw new \RuntimeException('wallet credit failed');
-                }
-
-                $resultMessage = "مبلغ {$this->formatAmount($actualAmount)} به کیف پول اضافه شد. سفارش لغو شد.";
-
-            } else {
-                // مبلغ بیشتر → سفارش فعال + مابقی به کیف پول
-                $cardPayment->status = CardPayment::STATUS_VERIFIED_EXCESS;
-                $excessAmount = $actualAmount - $expectedAmount;
-                $cardPayment->wallet_amount = $excessAmount;
-
-                // فعال کردن سفارش
-                if ($order) {
-                    $orderService = new OrderService($order);
-                    if (!$orderService->paid($order->trade_no)) {
-                        throw new \RuntimeException('order could not be marked paid');
-                    }
-                }
-
-                // اضافه کردن مابقی به کیف پول
-                if ($excessAmount > 0) {
-                    $userService = new UserService();
-                    if (!$userService->addBalance($user->id, $excessAmount)) {
-                        throw new \RuntimeException('wallet credit failed');
-                    }
-                }
-
-                $resultMessage = "سفارش فعال شد. مبلغ اضافی {$this->formatAmount($excessAmount)} به کیف پول اضافه شد.";
-            }
-
-            $cardPayment->actual_amount = $actualAmount;
+            $cardPayment->status = $arrived < $expected ? CardPayment::STATUS_VERIFIED_PARTIAL
+                : ($arrived > $expected ? CardPayment::STATUS_VERIFIED_EXCESS : CardPayment::STATUS_VERIFIED_FULL);
+            $cardPayment->actual_amount = $arrived;
             $cardPayment->verified_at = $now;
             $cardPayment->verified_by = $adminId;
             $cardPayment->updated_at = $now;
             $cardPayment->save();
 
             DB::commit();
-
-            // بروزرسانی پیام تلگرام
-            $statusText = $actualAmount < $expectedAmount 
-                ? "💰 واریز ناقص ({$this->formatAmount($actualAmount)})" 
-                : "✅ تأیید + مابقی به کیف پول";
-            $this->updateTelegramMessage($cardPayment, $statusText, $adminId);
-
-            // اطلاع به کاربر
-            $this->notifyUser($cardPayment, $actualAmount < $expectedAmount ? 'partial' : 'excess');
-
-            Log::channel('payment')->info('Card payment verified with different amount', [
-                'payment_id' => $cardPayment->id,
-                'expected' => $expectedAmount,
-                'actual' => $actualAmount,
-                'admin_id' => $adminId
-            ]);
-
-            return ['success' => true, 'message' => $resultMessage];
-
         } catch (\Exception $e) {
             DB::rollBack();
-            Log::channel('payment')->error('Verify with different amount failed', [
+            Log::channel('payment')->error('Card payment verification failed', [
                 'payment_id' => $cardPayment->id,
                 'error' => $e->getMessage()
             ]);
-            return ['success' => false, 'message' => 'خطا: ' . $e->getMessage()];
+            return ['success' => false, 'message' => 'خطا در تأیید: ' . $e->getMessage()];
+        }
+
+        Log::channel('payment')->info('Card payment verified', [
+            'payment_id' => $cardPayment->id,
+            'expected' => $expected,
+            'actual' => $arrived,
+            'outcome' => $outcome,
+            'admin_id' => $adminId
+        ]);
+
+        [$message, $statusText] = $this->outcomeTexts($cardPayment, $outcome);
+
+        // بروزرسانی پیام تلگرام
+        $this->updateTelegramMessage($cardPayment, $statusText, $adminId);
+
+        // اطلاع به کاربر
+        $this->notifyUser($cardPayment, $outcome);
+
+        return ['success' => true, 'message' => $message];
+    }
+
+    /**
+     * Pay for the order with what arrived, in the transaction that settles the
+     * transfer, and put the rest in the wallet. Returns what it came to:
+     *
+     * verified    - the order is open.
+     * excess      - the order is open; what was over is in the wallet.
+     * partial     - too little for the order, which is cancelled; it is in the
+     *               wallet.
+     * credited    - the order had been cancelled before and what it had taken
+     *               given back, so paid() put its amount in the wallet instead
+     *               of opening it (status 4).
+     * paid_before - the order had been paid another way while the transfer
+     *               waited for an admin. paid() answers true for such an order
+     *               and does nothing: the customer had paid twice and had
+     *               nothing for the second time. All of it is in the wallet.
+     */
+    private function useTransfer(CardPayment $cardPayment, int $arrived): string
+    {
+        $over = $arrived - (int)$cardPayment->expected_amount;
+        // Locked before the user: CardPayment -> Order -> User, as everywhere.
+        $order = Order::lockForUpdate()->find($cardPayment->order_id);
+        $settled = $order && !in_array((int)$order->status, [0, 2], true);
+        $wallet = $arrived;
+
+        // An admin who opened the order by hand did so for this very transfer,
+        // unless too little of it came.
+        if ($settled && ($order->callback_no !== 'manual_operation' || $over < 0)) {
+            $outcome = 'paid_before';
+        } elseif ($over < 0) {
+            // مبلغ کمتر → به کیف پول اضافه کن، سفارش کنسل
+            // Through OrderService, which also gives back the part of the
+            // order paid from the wallet (a no-op if it is already
+            // cancelled - the expiry job may have done it).
+            if ($order && (int)$order->status === 0) {
+                (new OrderService($order))->cancel(true);
+            }
+            $outcome = 'partial';
+        } else {
+            // مبلغ بیشتر → سفارش فعال + مابقی به کیف پول
+            if ($order && !(new OrderService($order))->paid($order->trade_no)) {
+                throw new \RuntimeException('order could not be marked paid');
+            }
+            $wallet = $over;
+            $outcome = $over > 0 ? 'excess' : 'verified';
+            if ($order && !$settled && (int)$order->status === 4) {
+                $outcome = 'credited';
+            }
+        }
+
+        if ($wallet > 0) {
+            if (!(new UserService())->addBalance((int)$cardPayment->user_id, $wallet)) {
+                throw new \RuntimeException('wallet credit failed');
+            }
+            $cardPayment->wallet_amount = $wallet;
+        }
+        return $outcome;
+    }
+
+    /** What the admin who confirmed a transfer is told, and what the request in the admins' chat then says. */
+    private function outcomeTexts(CardPayment $cardPayment, string $outcome): array
+    {
+        $wallet = $this->formatAmount((int)$cardPayment->wallet_amount);
+        switch ($outcome) {
+            case 'partial':
+                return ["مبلغ {$wallet} به کیف پول اضافه شد. سفارش لغو شد.", "💰 واریز ناقص ({$wallet})"];
+            case 'excess':
+                return ["سفارش فعال شد. مبلغ اضافی {$wallet} به کیف پول اضافه شد.", '✅ تأیید + مابقی به کیف پول'];
+            case 'credited':
+                return [
+                    'پرداخت تأیید شد. سفارش پیش از آن لغو شده بود؛ مبلغ به کیف پول کاربر اضافه شد.',
+                    '✅ تأیید شد؛ سفارش لغو شده بود و مبلغ به کیف پول رفت',
+                ];
+            case 'paid_before':
+                return [
+                    'پرداخت تأیید شد. سفارش پیش از آن از راه دیگری پرداخت شده بود؛ مبلغ به کیف پول کاربر اضافه شد.',
+                    '✅ تأیید شد؛ سفارش قبلاً پرداخت شده بود و مبلغ به کیف پول رفت',
+                ];
+            default:
+                return ['پرداخت تأیید شد', '✅ تأیید شد'];
         }
     }
 
@@ -546,10 +534,13 @@ class CardPaymentService
                 break;
 
             case 'credited':
+            case 'paid_before':
                 $text = "✅ پرداخت شما تأیید شد\n\n";
-                $text .= "💰 مبلغ: {$amountToman} تومان\n";
+                $text .= "💰 مبلغ: " . $this->formatAmount((int)$cardPayment->actual_amount) . "\n";
                 $text .= "🔢 سفارش: {$cardPayment->trade_no}\n\n";
-                $text .= "این سفارش پیش از تأیید لغو شده بود؛ مبلغ به کیف پول شما اضافه شد و می‌توانید سفارش جدید ثبت کنید.";
+                $text .= $type === 'credited'
+                    ? "این سفارش پیش از تأیید لغو شده بود؛ مبلغ به کیف پول شما اضافه شد و می‌توانید سفارش جدید ثبت کنید."
+                    : "این سفارش پیش از تأیید از راه دیگری پرداخت شده بود؛ مبلغ به کیف پول شما اضافه شد.";
                 break;
 
             case 'rejected':
