@@ -4,6 +4,7 @@ namespace App\Protocols;
 
 use App\Utils\ClientTransport;
 use App\Utils\Helper;
+use App\Utils\V2nodeShape;
 use App\Utils\Xhttp;
 use Symfony\Component\Yaml\Yaml;
 
@@ -48,10 +49,7 @@ class ClashMeta
                 $proxies[] = $item['name'];
                 continue;
             }
-            // Singbox-style inline adaptation: unwrap v2node
-            if (($item['type'] ?? null) === 'v2node' && isset($item['protocol'])) {
-                $item['type'] = $item['protocol'];
-            }
+            $item = V2nodeShape::unwrap($item);
             switch ($item['type']) {
                 case 'shadowsocks':
                     $proxy[] = self::buildShadowsocks($user['uuid'], $item);

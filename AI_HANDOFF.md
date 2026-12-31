@@ -1,5 +1,24 @@
 # AI work log and handoff
 
+## Active handoff - 2026-12-31 - Claude - v2node nodes in every subscription, a Clash template mihomo accepts
+
+Found while comparing the Rust panel with this one; the owner asked for both to be fixed.
+
+- `App\Utils\V2nodeShape::unwrap()` gives a v2node node the columns of its
+  protocol's own table. Stash, Loon, Surge and Surfboard replaced only the type
+  and then read a column the row does not have, so one visible v2node node
+  answered 500 to every subscriber of those clients. The Clash builders go
+  through it as well: their VMess nodes had lost the certificate name and
+  `allow_insecure`. A new protocol on v2node belongs in that one place.
+- The classic Clash profile gave every v2node Shadowsocks node the obfs plugin
+  (`$x ?? null == 'http'` is `$x ?? (null == 'http')`).
+- `resources/rules/default.clash.yaml` held `time*.*.com`. mihomo from v1.19.31
+  refuses the whole profile for a wildcard that is only part of a label. **A
+  panel with its own `custom.clash.yaml` made from the old file needs the same
+  change by hand.**
+- `V2nodeSubscriptionTest` builds every format with a node of each protocol and
+  checks the shipped templates. The profiles were also loaded in mihomo v1.19.36.
+
 ## Active handoff - 2026-12-31 - Claude - performance and compatibility audit with V2bX, brought together with `main`
 
 Owner asked for a deep debug of Irboard and V2bX together: fix bugs, several

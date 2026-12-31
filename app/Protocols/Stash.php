@@ -4,6 +4,7 @@ namespace App\Protocols;
 
 use App\Utils\ClientTransport;
 use App\Utils\Helper;
+use App\Utils\V2nodeShape;
 use App\Utils\Xhttp;
 use Symfony\Component\Yaml\Yaml;
 
@@ -39,9 +40,7 @@ class Stash
         $proxies = [];
 
         foreach ($servers as $item) {
-            if (($item['type'] ?? null) === 'v2node' && isset($item['protocol'])) {
-                $item['type'] = $item['protocol'];
-            }
+            $item = V2nodeShape::unwrap($item);
             if ($item['type'] === 'shadowsocks') {
                 array_push($proxy, self::buildShadowsocks($user['uuid'], $item));
                 array_push($proxies, $item['name']);

@@ -2,7 +2,7 @@
 
 namespace App\Protocols;
 
-use phpDocumentor\Reflection\Types\Self_;
+use App\Utils\V2nodeShape;
 use Symfony\Component\Yaml\Yaml;
 
 class Clash
@@ -37,9 +37,7 @@ class Clash
         $proxies = [];
 
         foreach ($servers as $item) {
-            if ($item['type'] === 'v2node') {
-                $item['type'] = $item['protocol'];
-            }
+            $item = V2nodeShape::unwrap($item);
             if ($item['type'] === 'shadowsocks'
                 && in_array($item['cipher'], [
                     'aes-128-gcm',
@@ -111,15 +109,6 @@ class Clash
             ];
             if (isset($server['obfs-host'])) {
                 $plugin_opts['host'] = $server['obfs-host'];
-            }
-            $array['plugin-opts'] = $plugin_opts;
-        } elseif ($server['network'] ?? null == 'http') {
-            $array['plugin'] = 'obfs';
-            $plugin_opts = [
-                'mode' => 'http'
-            ];
-            if (isset($server['network_settings']['Host'])) {
-                $plugin_opts['host'] = $server['network_settings']['Host'];
             }
             $array['plugin-opts'] = $plugin_opts;
         }
