@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Jobs\SendTelegramJob;
 use App\Services\ExchangeService;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Tests\Feature\Concerns\PanelFixtures;
@@ -46,6 +47,9 @@ class ExchangeRateTest extends TestCase
     /** @var string the fake tgju page */
     private $tgju;
 
+    /** @var string the fake alanchand page; a filler without the dollar unless a test sets one */
+    private $alanchand = '';
+
     private $faked = false;
 
     /**
@@ -78,9 +82,8 @@ class ExchangeRateTest extends TestCase
             'www.tgju.org/*' => function () {
                 return Http::response($this->tgju);
             },
-            // alanchand no longer carries the row this panel reads.
             'alanchand.com/*' => function () {
-                return Http::response(str_repeat('<p>no row</p>', 200));
+                return Http::response(str_repeat('<p>filler</p>', 200) . $this->alanchand);
             },
         ]);
     }
@@ -134,6 +137,77 @@ class ExchangeRateTest extends TestCase
         $this->fakeSources(null, null, null);
 
         $this->assertSame(268500, ExchangeService::getCurrentRate());
+    }
+
+    /** The marks of the page as it was on 2026-12-31, the euro put first. */
+    private const ALANCHAND = '<span class="v4-ghero__cn"><b>یورو</b><span class="v4-ghero__cp" data-live="c.eur" data-f="s">۳۱۵,۶۰۰</span><small>تومان</small></span>'
+        . '<p class="v4-lead">کمترین نرخ امروز ۲۹۶,۱۰۰ و بیشترین ۳۰۲,۳۵۰ تومان بوده است.</p>'
+        . '<span class="v4-ghero__price"><b elementtiming="ac-price" data-live="c.usd" data-f="s">۲۹۸,۵۰۰</b> <small>تومان</small></span>';
+
+    public function testAlanchandIsReadAtTheMarkOfItsDollarPrice()
+    {
+        config(['exchange.relay_url' => '']);
+        $this->alanchand = self::ALANCHAND;
+        $this->fakeSources(null, null, 294940);
+
+        $this->assertSame(298500, ExchangeService::getCurrentRate());
+        $this->assertSame('alanchand', Cache::get(ExchangeService::LAST_GOOD)['source']);
+    }
+
+    public function testAnotherFigureOrAnEmptyMarkIsNotTheDollarPrice()
+    {
+        config(['exchange.relay_url' => '']);
+        foreach ([
+            str_replace('c.usd', 'c.usdt', self::ALANCHAND),
+            str_replace('data-live="c.usd" data-f="s"', 'data-live="c.usd" data-f="low"', self::ALANCHAND),
+            str_replace('۲۹۸,۵۰۰', '…', self::ALANCHAND),
+        ] as $page) {
+            Cache::flush();
+            $this->alanchand = $page;
+            $this->fakeSources(null, null, 294940);
+
+            $this->assertSame(294940, ExchangeService::getCurrentRate());
+            $this->assertSame('tgju', Cache::get(ExchangeService::LAST_GOOD)['source']);
+        }
+    }
+
+    public function testVisitorsSeeTheRateThePanelUsesAndNeverMakeItAskTheMarket()
+    {
+        $this->fakeSources(269000, 300, 268000);
+        $url = '/api/v1/guest/exchange-rate';
+
+        $this->getJson($url)->assertStatus(500)->assertJson(['data' => null]);
+
+        Cache::put('exchange_rate', ['rate' => 298500, 'time' => time() - 600, 'date' => ''], 3600);
+        $data = $this->getJson($url)->assertOk()->json('data');
+        $this->assertSame([298500, '298,500', 10, '10 دقیقه پیش'], [$data['rate'], $data['formatted'], $data['minutes_ago'], $data['minutes_ago_text']]);
+        $this->assertEqualsWithDelta(time() - 600, strtotime($data['updated_at']), 2);
+
+        // The entry lives for an hour, the last real reading for good.
+        Cache::forget('exchange_rate');
+        Cache::forever(ExchangeService::LAST_GOOD, ['rate' => 294940, 'source' => 'tgju', 'at' => time() - 3 * 3600]);
+        $data = $this->getJson($url)->assertOk()->json('data');
+        $this->assertSame([294940, 180, '3 ساعت پیش'], [$data['rate'], $data['minutes_ago'], $data['minutes_ago_text']]);
+
+        Http::assertNothingSent();
+    }
+
+    public function testBothPriceCommandsWriteTheSamePrices()
+    {
+        $this->createInstallTables(['v2_plan_prices']);
+        Cache::put('exchange_rate', ['rate' => 298500, 'time' => time(), 'date' => ''], 3600);
+        $usd = ['month_price_usd' => 1.49, 'quarter_price_usd' => 3.99];
+        $byHand = $this->makePlan($usd + ['month_price' => 1000, 'year_price' => 900000]);
+        $scheduled = $this->makePlan(['month_price' => 1000, 'year_price' => 900000]);
+        DB::table('v2_plan_prices')->insert(['plan_id' => $scheduled->id] + $usd);
+
+        $this->artisan('plan:update-prices', ['--force' => true])->assertExitCode(0);
+        $this->artisan('plan:sync-prices')->assertExitCode(0);
+
+        foreach ([$byHand, $scheduled] as $plan) {
+            $this->assertEquals(['month_price' => 444000, 'quarter_price' => 1191000, 'year_price' => 900000],
+                $plan->fresh()->only(['month_price', 'quarter_price', 'year_price']));
+        }
     }
 
     public function testNothingIsSentWhileTheRateIsFresh()

@@ -3,7 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Models\Plan;
-use App\Services\ExchangeRateService;
+use App\Services\ExchangeService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -29,7 +29,7 @@ class UpdatePlanPrices extends Command
     {
         $this->info('🔄 دریافت نرخ دلار...');
         
-        $rate = ExchangeRateService::getUsdSellPriceFresh();
+        $rate = ExchangeService::getCurrentRate();
         
         if (!$rate) {
             $this->error('❌ خطا در دریافت نرخ دلار');
@@ -59,13 +59,13 @@ class UpdatePlanPrices extends Command
                 $usdPrice = (float) $plan->$usdField;
                 
                 if ($usdPrice > 0) {
-                    // محاسبه: USD × نرخ ÷ 10 (واحد ده‌تومان)
-                    $newPrice = (int) round($usdPrice * $rate / 10);
+                    // USD × نرخ، گرد به پایین تا هزار تومان؛ همان محاسبه‌ی plan:sync-prices
+                    $newPrice = (int) floor($usdPrice * $rate / 1000) * 1000;
                     
                     if ($plan->$irrField != $newPrice) {
                         $changes[$irrField] = $newPrice;
                         $periodName = str_replace(['_price_usd', '_'], ['', ' '], $usdField);
-                        $details[] = "{$periodName}: \${$usdPrice} → " . number_format($newPrice * 10);
+                        $details[] = "{$periodName}: \${$usdPrice} → " . number_format($newPrice);
                     }
                 }
             }

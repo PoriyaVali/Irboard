@@ -3,17 +3,17 @@
 namespace App\Http\Controllers\V1\Guest;
 
 use App\Http\Controllers\Controller;
-use App\Services\ExchangeRateService;
+use App\Services\ExchangeService;
+use Carbon\Carbon;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Cache;
 
 class ExchangeRateController extends Controller
 {
     public function fetch(Request $request)
     {
-        $rate = ExchangeRateService::getUsdSellPrice();
+        $reading = ExchangeService::lastReading();
         
-        if (!$rate) {
+        if (!$reading) {
             return response([
                 'data' => null,
                 'message' => 'خطا در دریافت نرخ دلار'
@@ -21,14 +21,7 @@ class ExchangeRateController extends Controller
         }
         
         // زمان آخرین بروزرسانی
-        $cacheKey = 'exchange_rate_updated_at';
-        $updatedAt = Cache::get($cacheKey);
-        
-        if (!$updatedAt) {
-            $updatedAt = now();
-            Cache::put($cacheKey, $updatedAt, 1800);
-        }
-        
+        $updatedAt = Carbon::createFromTimestamp($reading['at']);
         $minutesAgo = now()->diffInMinutes($updatedAt);
         
         if ($minutesAgo < 1) {
@@ -42,8 +35,8 @@ class ExchangeRateController extends Controller
         
         return response([
             'data' => [
-                'rate' => $rate,
-                'formatted' => number_format($rate),
+                'rate' => $reading['rate'],
+                'formatted' => number_format($reading['rate']),
                 'updated_at' => $updatedAt->toIso8601String(),
                 'minutes_ago' => $minutesAgo,
                 'minutes_ago_text' => $minutesAgoText

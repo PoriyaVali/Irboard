@@ -86,10 +86,9 @@ class ExchangeService
          * both were verified to answer from outside Iran.
          *
          * ⚠️ The comment that used to sit here said alanchand does not serve
-         * the دلار آمریکا row to a non-Iranian address. Measured again on
-         * 2026-08-31 from this panel in Germany, it does - the row and its
-         * price are both present. What actually broke that source was a span
-         * the site added inside the cell; see fetchFromAlanchand.
+         * the dollar to a non-Iranian address. Measured again on 2026-08-31
+         * from this panel in Germany, it does. What actually broke that source,
+         * then and once more since, was its markup; see fetchFromAlanchand.
          *
          * Two scrapers rather than one because a markup change kills a scraper
          * silently, and a single source means the price simply stops moving
@@ -183,6 +182,23 @@ class ExchangeService
         ];
     }
     
+    /**
+     * The rate as it was last read, without asking anybody: for requests of
+     * visitors, who must not be able to make the panel wait for other sites.
+     * plan:sync-prices reads it anew every quarter of an hour.
+     *
+     * @return array{rate: int, at: int}|null null on a panel that never read one
+     */
+    public static function lastReading(): ?array
+    {
+        $cached = Cache::get('exchange_rate');
+        if (is_array($cached) && !empty($cached['rate'])) {
+            return ['rate' => (int) $cached['rate'], 'at' => (int) $cached['time']];
+        }
+        $last = Cache::get(self::LAST_GOOD);
+        return is_array($last) && !empty($last['rate']) ? ['rate' => (int) $last['rate'], 'at' => (int) $last['at']] : null;
+    }
+
     /**
      * Is this plausibly a dollar price at all?
      *
@@ -318,25 +334,26 @@ class ExchangeService
 		$html = self::persianToEnglish($html);
     
 		/*
-		 * Anchored on the row's own title and its sellPrice cell, then simply
-		 * the digits that follow.
+		 * Anchored on the mark the page puts on every number it keeps up to
+		 * date, which says whose number it is and which figure of it:
 		 *
-		 * 🔑 This used to exist as two patterns and both required `</td>`
-		 * immediately after the captured number. The site now places a span
-		 * between the figure and the end of the cell:
+		 *     <b data-live="c.usd" data-f="s">298,500</b>
 		 *
-		 *     <td class="sellPrice text-center">210,600<span ...
+		 * then simply the digits that follow.
 		 *
-		 * so both matched nothing and this source went silently dead - no
-		 * error, just a rate that stopped moving. What makes a pattern safe
+		 * 🔑 This source has gone silently dead twice - no error, just a rate
+		 * that stopped moving. First the pattern wanted `</td>` right after the
+		 * number and the site put a span there; then the site was drawn anew
+		 * and the row it started from (title="قیمت دلار آمریکا", cell
+		 * sellPrice) was gone, seen on 2026-12-31. What makes a pattern safe
 		 * here is the label it starts from, never how tightly it grips
-		 * whatever markup happens to follow the value.
+		 * whatever markup happens to be around the value.
 		 */
-		if (preg_match('/<tr[^>]*title="قیمت دلار آمریکا"[^>]*>.*?sellPrice[^>]*>\s*([0-9][0-9,]*)/su', $html, $match)) {
-			$price = (int) str_replace([',', '،', ' '], '', $match[1]);
+		if (preg_match('/<(?=[^>]*\sdata-live="c\.usd")(?=[^>]*\sdata-f="s")[^>]*>\s*([0-9][0-9,]*)/', $html, $match)) {
+			$price = (int) str_replace(',', '', $match[1]);
 
 			if (self::isValidRate($price)) {
-				Log::debug('Alanchand sellPrice', ['raw' => $match[1], 'price' => $price]);
+				Log::debug('Alanchand', ['raw' => $match[1], 'price' => $price]);
 				return $price;
 			}
 		}
@@ -360,7 +377,7 @@ class ExchangeService
 		 * that, to the configured fallback. Both are honest about being old.
 		 * A wrong number is not.
 		 */
-		Log::warning('Alanchand: the دلار آمریکا row did not parse', [
+		Log::warning('Alanchand: the dollar price did not parse', [
 			'html_bytes' => strlen($html),
 		]);
 		return null;
