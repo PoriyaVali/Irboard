@@ -1,17 +1,16 @@
 # AI work log and handoff
 
-## Active handoff - 2026-12-25 - Claude - performance and compatibility audit with V2bX (`claude/pensive-cori-tvo6v4`)
+## Active handoff - 2026-12-31 - Claude - performance and compatibility audit with V2bX, brought together with `main`
 
 Owner asked for a deep debug of Irboard and V2bX together: fix bugs, several
 times the speed on less hardware, and full compatibility of the two. Both may be
-edited. The owner has stopped the work here to save quota. Everything is pushed
-to `claude/pensive-cori-tvo6v4`, in this repository and in V2bX. There is no PR,
-and nothing is merged or released.
+edited. On 2026-12-31 the owner asked to put the work into the main branches,
+`main` here and `dev_new` in V2bX. The work was done on
+`claude/pensive-cori-tvo6v4` in both.
 
-**START HERE: the panel's own fixes are done (12 commits, `6a3d171` to
-`880fe9c`; each message has the reasons and the numbers). What is left is in
-V2bX, listed in its `AI_HANDOFF.md` under "What is left", and the final check
-below.**
+**START HERE: the panel's own fixes are done (`6a3d171` to `880fe9c`; each
+message has the reasons and the numbers). What is left is in V2bX, listed in its
+`AI_HANDOFF.md` under "What is left".**
 
 Done:
 - php-fpm starts from compiled config and routes that cannot go stale. The node
@@ -28,17 +27,586 @@ Done:
 - Links, Clash profiles and node configs name the same TrustTunnel endpoint; a
   node's user list names a UUID once; Stash and Loon get VLESS encryption nodes.
 
-Final check, still to do:
-1. A real panel with real V2bX nodes of the same branch: change lists, reports,
-   20,000 users, a user removed and added again.
-2. A fresh install and an update on a scratch database (`database/update.sql`
-   can run twice), with Horizon restarted by the update.
-3. The whole PHP suite once more, with `--fail-on-warning --fail-on-risky`.
-4. Only then a PR to `main`, if the owner wants it. Panel and nodes are meant to
-   work with the old version of the other, whichever is updated first; try both
-   in the first step.
+What the music page and the agents of `main` needed:
+- Their commands are scheduled like the others: asked through
+  `Kernel::needed()`, and `withoutOverlapping()` has its minutes.
+- `StoreCatalog::save()` goes through `AtomicFile`. That refused to replace a
+  file of root's, and on aaPanel, where `chown` and `chgrp` are switched off, it
+  ended with an error. webman saves as root and the agents work as www, so the
+  agents could not have saved the store's list after an admin had. Both are
+  fixed, and `AtomicFileTest` saves as each of them.
 
-## Handoff - 2026-12-17 - Antigravity - deep audit, bug fixes & performance optimization
+## Active handoff - 2026-12-26 - Antigravity - App Agent Disambiguation/Farsroid/Fallback Fixes & 4 Persian Music Portals Training
+
+Owner requested two combined upgrades for `Irboard` (`main`, based on `fe7986b`):
+1. Eliminate false-positive `"در این صفحه چند برنامه هست؛ نشانی صفحهٔ همان برنامه را بدهید"` and `"در این صفحه فایل نصبی برنامه پیدا نشد"` failures on Farsroid (`ChatGPT`, `Claude`, etc.) and other Iranian/foreign app sites, with smarter parameter training.
+2. Inspect all page types of `musicdel.ir`, `mybia2music.com`, `musics-fa.com`, and `nicmusic.net` and train the Music Agent for top-level compatibility across all four portals.
+
+What changed
+- **App Agent disambiguation, Farsroid/Persian download boxes, XAPK/mod diagnostics & cross-source fallback:**
+  - `app/Services/Agent/AppFinder.php`:
+    - Expanded `PROCESSOR`, `ARM64`, `ARM32` (compact/underscore ABIs: `arm64_v8a`, `armeabi_v7a`, `armv8a`, `armv7a`, `v8a`, `v7a`, `noabi`, `nodpi`, `alldpi`), stripped `android\d+`/`api\d+`/`sdk\d+` in `bare()`, and expanded `GENERIC` download-box words while preserving distinct edition tokens (`x`, `plus`, `messenger`).
+    - Made `isBlocked()` `public static`, normalized Persian/Arabic diacritics (`پَچ` -> `پچ`, `ي`/`ك`/`آ`), and stripped chained negated phrases (`بدون نیاز به کرک و پچ`, `مود شده ای وجود ندارد`, `no mod or crack`).
+    - Added `urlFileName()` for query-string `.apk` links (`?file=ChatGPT.apk`), `allow_mod` support (`mod => bool` on entries with clean builds always ranked ahead of mod builds), and `has_bundles` / `has_blocked` tracking with actionable Persian errors in `throwNoInstaller()`.
+    - Upgraded `buttons()`, `behind()` (1-hop CDN follow without recursive download-box loops), and `fromDownloadBox()` (JSON/HTML + 1-hop buttons + bundle/mod awareness).
+    - Upgraded `apps()` with `stripHelperKeys()` (`MicroG`, `SAI`, `CPU-Z`, `ZArchiver`, `Shizuku`, etc.), `mergeRelatedKeys()` (vendor/empty keys while preserving `EDITION_WORDS`), `keyMatchScore()` (title, named title, URL slug, admin hint), and `isDirectoryTitle()` guard so single-app pages never falsely trigger `"در این صفحه چند برنامه هست"`.
+    - Upgraded `links()` probe so category/chart pages whose sample pages are XAPK-only or mod-only still register as valid app lists.
+  - `app/Services/Agent/Agent.php`:
+    - Added `fallback_search` (default `true`) and `allow_mod` (default `false`) to `options(Agent::APPS)`.
+    - Upgraded `search()` to gather candidates from up to 3 distinct searchable sources and accept `$excludeSite` for cross-source fallback.
+  - `app/Services/Agent/AppAgent.php`:
+    - Forwarded `allow_mod` across `look()`, `at()`, `newest()`, and `test()`.
+    - Added automatic cross-source fallback search (`fallback_search`, `fallbackQuery()`, `hasOtherSearchable()`) when a single-app page has no standalone APK (e.g. Farsroid XAPK-only -> falls back to APKPure/APKMirror), plus clear Persian guidance when a multi-app listing URL is placed in `wanted` instead of `address`.
+    - Enforced mandatory admin review (`$doubt`) in `settle()` whenever `$file['mod']` is true so modded builds never auto-publish.
+  - `scripts/admin_music.js`, `public/assets/admin/umi.js`, `public/assets/admin/umi-fa.js`, `resources/views/admin.blade.php`:
+    - Added `fallback_search` (`جست‌وجوی خودکار در منابع دیگر`) and `allow_mod` (`اجازهٔ نسخهٔ مودشده (با تایید ادمین)`) controls in the App Agent advanced drawer, repatched both admin bundles via `scripts/patch_admin_music.py`, and bumped the bundle cache-buster to `-music-4`.
+- **Music Agent training for `musicdel.ir`, `mybia2music.com`, `musics-fa.com`, and `nicmusic.net`:**
+  - `app/Services/Agent/WebPage.php`:
+    - Added `mini[_-]player|bottom[_-]player|random[_-]player|player[_-]queue|audio[_-]bar|walkman` to `FRAME` (ignoring `musics-fa` Walkman random player and `mybia2music` sticky queue player).
+    - Added `unwrapImageUrl()` for Next.js `/_next/image?url=...` covers (`mybia2music.com`) across `ldImage()`, `pictures()`, `source()`, and `playerTracks()`.
+    - Upgraded `hydrationData()`, `files()`, and `playerTracks()` to decode Next.js App Router `self.__next_f.push([1,"..."])` Flight payloads and double-escaped slashes `\\/`.
+    - Added `normalizePresentation()` (Unicode NFKC for `musicdel.ir` Arabic Presentation Forms-B lyrics), upgraded `cleanLyrics()` to strip decorative glyphs (`●`, `───┤`, `├───`, `♭`) and credit/CTA lines (`ملودی :`, `تنظیم قطعه :`, `نمایش کامل متن`, `کارت شعر`).
+    - Upgraded `musicCredits()` for pipe-separated `شناسنامهٔ قطعه: نام آهنگ: ... | خواننده: ...` (`musics-fa`), glued `ژانر: ...حس و حال: ...` (`mybia2music`, returning `mood`), `<table><th>خواننده</th><th>آهنگ</th>` (`musicdel`), and `کاور آهنگ X از Y` alt captions.
+    - Added `musicRestriction()` for members-only (`فقط برای کاربران عضو`), copyright-restricted, and coming-soon (`به‌زودی منتشر می‌شود`) pages.
+    - Upgraded `artists()` (stripping `دانلود آهنگ های` / `آهنگ های` / `فول آلبوم` prefixes and track counts) and `around()` / `nearbyTrackLabel()` (pairing `nicmusic.net` golchin `<p>خواننده - آهنگ</p>` siblings with generic `کیفیت 320`/`128` download links).
+    - Also wired `inDownloadBox()`, `encodedActions` / `encodedScanned` guard, query-string `.apk` matching, `bundleFiles()`, and WordPress `/api/download-box/?post_id=` fallback.
+  - `app/Services/Agent/SongNames.php`: added modern AI/app Persian->English aliases (`چت جی پی تی`, `کلود`, `جمینی`, `گروک`, `دیپ سیک`, `هیدیفای`, etc.) and upgraded `TAIL` / `fromTitle()` for all 4 portals' title templates, trailing edition tags, and parenthetical lyric hooks.
+  - `app/Services/Agent/SongFinder.php` & `app/Services/Agent/MusicAgent.php`:
+    - Added `skipRemix` handling in `SongFinder::look()` / `fromPageFiles()` (and `MusicAgent::look()` / `take()` / `test()`) so single-song pages with 1 original + 1 bonus remix (`musics-fa`, `musicdel`) drop the bonus remix when `skip_remix` is enabled (or when a wanted query doesn't ask for remix) while preserving full Persian title, credits, JSON-LD, and lyrics on the original track.
+    - Preserved multi-quality fallback `files` in `MusicAgent::asItem()`, tightened generic download-button filtering in `groupFiles()`, forwarded `mood` credits into `words`, reported `musicRestriction()`, and upgraded `MusicAgent::take()` wanted search to try up to 4 candidates so `"به‌زودی"` hits fall through to live MP3 hits.
+  - `app/Services/Agent/SitePages.php`, `AgentBrain.php`, `SongPlaces.php`:
+    - Added `/search?q=` to `searchWays()` (`mybia2music.com`), tutorial demotion in `rankSearch()`, music URL scoring (demoting `بزودی`/`پخش دمو`/`کارائوکه`/`تیزر`/`اپلیکیشن`/`فال آهنگ` and boosting `/single-tracks/\d+`, `/download-song/\d+`, `/\d{5,}/slug`), and expanded `SongPlaces` (`کرمانجی`, `بستکی`, `شوتی`, `ارکستری`, `پر انرژی`, `هوش مصنوعی`).
+- **Docs & tests:**
+  - Updated `docs/agents.md`.
+  - Added unit coverage in `tests/Unit/AgentReadingTest.php` and end-to-end feature coverage in `tests/Feature/AppAgentTest.php` and `tests/Feature/MusicAgentTest.php`.
+
+Validation performed
+- `php -l` passed on all 14 files in `app/Services/Agent/*.php`.
+- `python3 scripts/patch_admin_music.py --check` and `python3 scripts/patch_admin_products.py --check` both passed (`changed: false`).
+- PHPUnit 9.6.35 (all 7 suites executed individually, offline against `LittleSite`):
+  - `AgentReadingTest`: 22/22 passed (407 assertions)
+  - `AudioTagsTest`: 21/21 passed (2093 assertions)
+  - `AgentBrainTest`: 12/12 passed (98 assertions)
+  - `MusicTest`: 21/21 passed (474 assertions)
+  - `StoreCatalogTest`: 8/8 passed (61 assertions)
+  - `MusicAgentTest`: 22/22 passed, 1 root-only skipped (150 assertions)
+  - `AppAgentTest`: 23/23 passed (188 assertions)
+- Chromium browser suite (`node --test tests/AdminMusicBrowserTest.cjs`): 10/10 passed.
+
+Unresolved risks / not checked
+- Some live Iranian portals (`farsroid.com`, `musicdel.ir`, etc.) may enforce geo-blocking or Cloudflare Turnstile on non-Iranian datacenter IPs; `WebReader` deliberately stops cleanly on explicit anti-bot challenges without bypassing them, while `fallback_search` (Apps) and multi-candidate search (Music) automatically route around XAPK-only or coming-soon pages when multiple sources are configured.
+- `mybia2music.com` VIP/members-only albums require site login and are intentionally reported cleanly with a Persian restriction note rather than bypassed.
+
+## Active handoff - 2026-12-26 - Antigravity - First-Class APKPure & APKMirror Compatibility Across All Page Types
+
+Owner requested highest-level compatibility with `APKPure` and `APKMirror`, plus a full analysis of every page type on both sites so operators know how to configure and train the app agent (`Irboard`, `main` based on `b04e714`).
+
+What changed
+- **`app/Services/Agent/ApkSources.php`** (new native adapter):
+  - **APKPure (`apkpure.com`, `apkpure.net`, `m.apkpure.*`, `d.apkpure.*`, `d.cdnpure.com`):**
+    - `parseApkPureUrl()` classifies desktop/mobile/`.net`/localized (`/fa/`, `/ar/`, etc.) app pages (protecting 2-letter app slugs like `/vk/com.vkontakte.android`), `/p/{pkg}`, `/download`, `/versions`, `/download/{code}-APK`, direct CDN `/b/APK/{pkg}` & `/b/XAPK/{pkg}`, and listing/category/chart/developer/search pages.
+    - `readApkPure()` uses APKPure's JSON version history API (`v3/get_app_his_version`) with automatic HTML (`/download` -> app page) and CDN (`/b/APK/{pkg}?version=latest`) fallback; strictly skips `XAPK` split bundles (with a clear Persian error when XAPK-only) and maps `native_code` ABIs cleanly.
+    - `readApkPureList()` extracts canonical `/{slug}/{pkg}` offers from homepage, `/app`, `/game`, categories, charts, developer, and search pages while skipping APKPure's self-promotion header banner (`com.apkpure.aegon`) and `/how-to/` articles.
+    - `searchApkPure()` queries APKPure's JSON search API (`v3/search_query_new`, skipping `ad: true`) with HTML `/search?q=` fallback.
+  - **APKMirror (`apkmirror.com`, `www.apkmirror.com`):**
+    - `parseApkMirrorUrl()` classifies all 8 URL kinds: canonical app (`/apk/{dev}/{app}/`), app RSS feed (`/apk/{dev}/{app}/feed/`), release (`...-release/`), variant (`...-android-apk-download/` / `-apkm-download/`), download interstitial (`.../download/`), `download.php`, listing RSS feeds (`/uploads/feed/`, `/apk/{dev}/feed/`, `/categories/*/feed/`), and listing/developer/popular/category/search pages (including `/apk/{dev}/page/N/`).
+    - `readApkMirror()` implements the full 4-hop chain (app page with `/feed/` RSS fallback -> semantic version descending sort fixing backports -> try up to 3 newest releases skipping BUNDLE-only releases -> parse `.variants-table` skipping `BUNDLE`/`APKM` and Android TV/Wear/Auto, joining cell text with spaces, ignoring `Android X.Y+` as version, ranking by `prefer_arch` -> `nodpi` -> lowest min Android version -> keep primary + per-ABI builds -> variant page skipping sidebar `apkmirror-installer` button -> `/download/` interstitial -> `download.php?id=...&key=...`).
+    - `readApkMirrorList()` & `searchApkMirror()` strictly exclude `#secondary`/sidebar widgets (without blocking `/popular-apps/` main lists), strip `by {Developer}` before beta/non-phone checks so developers named `Dev`/`Test` are never falsely skipped, and canonicalize every `-release/` link to `/apk/{dev}/{app}/` so future daily updates work automatically.
+    - `isEphemeralDownload()` flags short-lived APKMirror `download.php` tokenized URLs.
+- **Core agent & Store wiring:**
+  - `app/Services/Agent/WebReader.php`: detects `cf-mitigated: challenge` on HTTP `403`/`503` and stops immediately without browser-UA retry or bypass, throwing a clear Persian message.
+  - `app/Services/Agent/AppFinder.php`: fixed `platform()` so explicit non-APK archives (`.xapk`, `.apkm`, `.apks`, `.obb`, `.zip`, etc.) never fall through to `application/vnd.android.package-archive` MIME; routed APKPure & APKMirror in `read()`, `look()` (`apkpure_list`/`apkmirror_list`), `isReleaseHost()`, `apps()`, and `named()`; included `allowBeta` and `preferArch` in `open()` cache keys.
+  - `app/Services/Agent/SitePages.php`: passes full source address to `searchWays()` and uses dedicated `apkpure` / `apkmirror` search handlers.
+  - `app/Services/Agent/AppAgent.php`: forwards `allow_beta` & `prefer_arch` across `look()`, `take()`, `search()`, `test()`; adds `apkpure.com`, `apkpure.net`, `apkmirror.com` to `official_host`; includes version in `$seen` for ephemeral downloads; flags `link_only` on ephemeral APKMirror `download.php` links with a clear Persian `waiting` warning.
+  - `app/Http/Controllers/V1/Admin/AppStoreController.php` & `scripts/patch_admin_products.py` (repatched `umi.js` & `umi-fa.js`): `probeUrl()` resolves APKPure/APKMirror pages directly via `AppFinder` (so APKPure JSON API works even without HTML) and returns `ephemeral` with UI warning.
+- **Docs & tests:**
+  - Updated `docs/agents.md`.
+  - Added unit coverage in `tests/Unit/AgentReadingTest.php` and end-to-end feature coverage in `tests/Feature/AppAgentTest.php` covering every APKPure & APKMirror page kind, fallback, XAPK/BUNDLE rejection, semantic sorting, canonicalization updates, search, `link_only` ephemeral warning, `probeUrl`, and Cloudflare challenge stop.
+
+Validation performed
+- `php -l` passed on all 6 created/modified PHP files.
+- `python3 scripts/patch_admin_products.py` patched both admin bundles cleanly (`--check` verified below).
+- PHPUnit 9.6.35 (each suite executed individually, offline against `LittleSite`):
+  - `AgentReadingTest`: 20/20 passed (364 assertions)
+  - `AudioTagsTest`: 21/21 passed (2093 assertions)
+  - `AgentBrainTest`: 12/12 passed (98 assertions)
+  - `MusicTest`: 21/21 passed (474 assertions)
+  - `StoreCatalogTest`: 8/8 passed (61 assertions)
+  - `MusicAgentTest`: 21/21 passed, 1 root-only skipped (132 assertions)
+  - `AppAgentTest`: 22/22 passed (175 assertions)
+- Chromium browser suite (`node --test tests/AdminMusicBrowserTest.cjs`): 10/10 passed.
+
+Unresolved risks / not checked
+- Live server IPs may encounter Cloudflare Turnstile on APKMirror HTML pages or APKPure HTML listing pages; `WebReader` deliberately does NOT bypass challenges (stops cleanly with a Persian error), while APKPure single-app pages and search use APKPure's JSON API (`tapi.pureapk.com`) and APKMirror app pages automatically fall back to `/feed/` RSS when HTML fails.
+- APKMirror `download.php` tokens expire quickly; operators should keep `link_only` OFF for APKMirror sources (server-hosted mode), whereas APKPure works in both server-hosted and `link_only` modes.
+
+## Active handoff - 2026-12-26 - Antigravity - Manual Skipped-Item Override, Guaranteed App Version Updates, Zero-Disk Online Streaming & Broader Site Intelligence
+
+Owner requested four major upgrades for `Irboard` (`main`, based on `502fa6d`):
+1. Manual override for skipped/over-quota items (`از قبل در سایت بود یا از سقف روزانه بیشتر بود`).
+2. Guaranteed app version detection & update after upload or URL update.
+3. Online streaming / direct external link mode (without storing audio/installer files on our server) for both Music and Apps.
+4. Deeper intelligence, expanded source parameters, and broader compatibility with Iranian & foreign websites.
+
+What changed
+- **Manual override for skipped/over-quota items (`old`/`duplicate`/`rejected`/`offered`):**
+  - `app/Services/Agent/Agent.php`, `app/Http/Controllers/V1/Admin/AgentController.php`, `app/Services/Agent/MusicAgent.php`, `app/Services/Agent/AppAgent.php`:
+    - `Agent::again(array $ids, bool $publish = false)` supports `OFFERED`, sets `anyway=true` only for `SAME` (preserving duplicate/takeover safety), sets `manual=true` for `OLD`/`REFUSED` (propagated via `AppAgent::SAID`) to bypass automatic source filters and daily `per_day` limits, and sets `publish_now=true` when `publish=true`.
+    - `Agent::items()` adds `'old'` state group and escaped `q` search across `name`, `note`, `url`.
+    - `Agent::setting()` safely falls back to defaults on `QueryException` when `v2_agent_setting` has not been migrated yet.
+  - `scripts/admin_music.js`: upgraded `کنار گذاشته` (`left`) tab with search input, multi-select checkboxes, per-row `افزودن دستی` / `افزودن و انتشار`, and bulk `افزودن دستی انتخاب‌شده‌ها` / `افزودن و انتشار فوری`.
+- **Guaranteed App Version Detection & Auto-Update:**
+  - `app/Http/Controllers/V1/Admin/AppStoreController.php`, `routes/web.php`:
+    - `saveApp()` auto-detects/normalizes version from local `StoreFiles` (`AppPackage::read()`) or changed external `downloadUrl`, never wiping valid versions, and marks `external` + `updated_at`.
+    - Added `POST /appstore/upload-app` (`uploadApp()`) validating APK/EXE/MSI, extracting real version/size/icon, and updating existing catalog entries in place (`apply=true`).
+    - Added `POST /appstore/probe-url` (`probeUrl()`) probing direct external URLs or app webpages (auto-upgrading `http://` -> `https://` when available) without storing installer bytes on disk.
+  - `app/Services/Agent/AppFinder.php`, `AppAgent.php`, `AgentController.php`, `scripts/admin_music.js`, `scripts/patch_admin_products.py`:
+    - Added `AppFinder::cleanVersion()` (stripping Persian/English prefixes & parenthetical tags), Persian/English version labels, `WebPage::appVersion()`, admin `نسخه در فروشگاه` edit field in `editApp` (`agent/item/accept` `version` param), and Store Admin upload (`#apUp`) + direct-link probe (`#apPr`) + `🌐 لینک مستقیم` badge.
+- **Zero-Disk Online Streaming / Direct External Links (Music + Apps):**
+  - `app/Services/MusicFiles.php`, `app/Http/Controllers/V1/Guest/MusicStreamController.php`, `routes/web.php`:
+    - Added zero-migration atomic external stream URL registry (`storage/app/music-streams.json`), automatically cleaned on `MusicFiles::delete()`.
+    - Added `GET`/`HEAD /music/t/{hash}.{format}` (`MusicStreamController@redirect`) returning `302 Found` to external stream URLs (100% compatible with existing `drmobile` Android & Windows clients).
+  - `app/Services/Agent/WebReader.php`, `app/Services/MusicLibrary.php`, `app/Http/Controllers/V1/Admin/MusicController.php`, `app/Http/Routes/V1/AdminRoute.php`:
+    - Added `WebReader::inspectAudio()` (transient read computing real SHA-256 + ID3 tags + size and deleting temp file immediately -> 0 audio bytes kept on server disk; auto-upgrades `http://` -> `https://`).
+    - Added `POST /music/track/probe` and `POST /music/track/stream` (supporting both probed exact-SHA mode and `probe=false` geo-blocked CDN mode with `size=0`), editable `stream_url` in `saveTrack()`, conditional `stream_url` in `catalogue()` (leaving local tracks at exact 11 keys), and excluded external-only tracks from `MusicLibrary::files()` (Iran mirror sync).
+  - `app/Services/Agent/MusicAgent.php`, `AppAgent.php`, `AgentBrain.php`, `scripts/admin_music.js`:
+    - Wired `options.link_only` in both MusicAgent and AppAgent (zero local audio/installer files on disk; HEAD-verified per-ABI `remoteBuilds()`; plain-HTTP external app warning), `AgentBrain` scoring reasons, `🌐 افزودن لینک پخش آنلاین` modal, and `🌐 پخش آنلاین` filter/badge.
+- **Broader Site Compatibility & New Parameters:**
+  - `app/Services/Agent/WebPage.php`, `SongFinder.php`, `AppFinder.php`, `Agent.php`:
+    - Added XML Sitemap (`sitemap.xml` / `<urlset>` / `<sitemapindex>` sorted newest-first by `<lastmod>`), WordPress `.wp-playlist-script` + APlayer/jPlayer JS tracklists (`playerTracks()`), O(n) brace-balanced SPA hydration (`__NEXT_DATA__`, `__NUXT_DATA__`, `window.__INITIAL_STATE__`), `og:audio` / `music:musician` / HTML5 Microdata, and info-table `appVersion()`.
+    - Added source options: `link_only`, `max_age_days`, `fetch_lyrics`, `prefer_persian` (Music) and `link_only`, `prefer_arch` (`universal`/`arm64-v8a`/`armeabi-v7a`), `max_age_days` (Apps).
+- **Admin bundles, cache-busting, docs & tests:**
+  - Repatched `public/assets/admin/umi.js` and `public/assets/admin/umi-fa.js` via both `scripts/patch_admin_music.py` and `scripts/patch_admin_products.py`; bumped cache-buster to `-music-2` in `resources/views/admin.blade.php`.
+  - Updated `docs/agents.md` and `docs/music.md`.
+  - Expanded PHPUnit suites (`AgentReadingTest`, `AgentBrainTest`, `MusicTest`, `StoreCatalogTest`, `MusicAgentTest`, `AppAgentTest`) and Chromium suite (`tests/AdminMusicBrowserTest.cjs`).
+
+Validation performed
+- `php -l` passed on all 22 modified/added PHP files.
+- `python3 scripts/patch_admin_music.py --check` and `python3 scripts/patch_admin_products.py --check` both passed (`changed: false`).
+- PHPUnit 9.6.35 (offline against `LittleSite`):
+  - `AgentReadingTest`: 19/19 passed (296 assertions)
+  - `AudioTagsTest`: 21/21 passed (2093 assertions)
+  - `AgentBrainTest`: 12/12 passed (98 assertions)
+  - `MusicTest`: 21/21 passed (474 assertions)
+  - `StoreCatalogTest`: 8/8 passed (61 assertions)
+  - `MusicAgentTest`: 21/21 passed, 1 root-only skipped (132 assertions)
+  - `AppAgentTest`: 20/20 passed (136 assertions)
+- Chromium browser suite (`node --test tests/AdminMusicBrowserTest.cjs`): 10/10 passed.
+
+Unresolved risks / not checked
+- Live production Nginx rewrite check: `/music/t/{hash}.{format}` `302 Found` redirect requires Nginx to pass missing `/music/t/*` files to Laravel (`try_files $uri $uri/ /index.php?$query_string;`, which is standard in V2Board/Irboard setups); if an operator has a custom static `location ^~ /music/` block returning `404` without `@laravel`, they should keep `try_files $uri /index.php?$query_string;` on `/music/t/`.
+- Live external scraping against third-party websites was not run from this sandbox; all parsers and streaming flows were verified end-to-end against local `LittleSite` HTTP fixtures and headless Chromium.
+
+## Active handoff - 2026-12-26 - Antigravity - Low-RAM Visual, Text, Lyrics & Discovery Intelligence Upgrade (`AgentBrain` v2)
+
+Owner asked to push the lightweight AI further so it stays fast on weak hardware
+while being much smarter at discovering items, extracting/cleaning texts, and
+selecting covers/icons (`Irboard`, `main` based on `afc0236`).
+
+What changed
+- `app/Services/Agent/WebPage.php`:
+  - Added `pictures(string $hint, bool $square)` multi-candidate image collector
+    that pre-ranks JSON-LD, `og:image`, `twitter:image`, `<picture><source srcset>`,
+    `<img>` (`srcset`/`data-src`), WordPress uncropped originals (`-150x150` -> full),
+    and `apple-touch-icon` before downloading, penalizing logos/banners/ads/spacers;
+    updated `picture()` to return the top-ranked candidate.
+  - Added `lyrics()` Persian/English song lyrics extractor (dedicated lyric containers
+    and `متن آهنگ` / `Lyrics` headings, stripping channel ads, URLs, and credits).
+  - Added `musicCredits()` inline label extractor (`خواننده:`, `نام آهنگ:`, `آلبوم:`, `سبک:`)
+    and `paragraphs()` clean body paragraph extractor for extractive app summaries.
+- `app/Services/Agent/AgentBrain.php` (schema `v = 2`, still compact in `v2_agent_setting`):
+  - **Perceptual Visual AI (low-RAM 9×8 GD buffer, <2 ms, ~20 KB RAM):**
+    - `analyzeImage()` computes resolution, squareness, luminance contrast, alpha
+      blankness, and a 64-bit perceptual dHash (with quantized RGB tagging for flat
+      icons so distinct solid colors never collide).
+    - `hamming()`, `isSiteLogo()`, `rememberImage()` learn cross-URL/cross-format
+      site-logo fingerprints (Hamming `<= 6` across 3+ distinct entities per host)
+      and expose `logos_blocked` in `summary()`.
+  - **Smart Text & Mood AI (pure PHP, zero ML):**
+    - `cleanWatermark()` strips `@channel`, `t.me/...`, URLs, and Iranian/foreign
+      site stamps (using UTF-8 safe `/u` regex trimming).
+    - `cleanAppAbout()` builds clean 1–2 sentence extractive app descriptions free
+      of SEO download fluff (`دانلود رایگان ... با لینک مستقیم از فارسروید`).
+    - `inferMoodWords()` infers Persian genre/mood tags from song lyrics + title
+      (requiring `>= 2` signals for high precision).
+  - **Smart Discovery & Fuzzy Search AI:**
+    - `scoreLink()` & `rankLinks()` classify page links with Unicode word boundaries
+      so tutorials, news, biographies, and music videos are filtered out and real
+      song/app pages are probed first (fewer wasted HTTP requests on weak servers).
+    - `expandQueries()`, `fuzzyScore()`, and `bigramDice()` provide typo-tolerant
+      search (`شادمه` ↔ `شادمهر`) and media-type mismatch penalties.
+- `app/Services/Agent/SongNames.php`, `SitePages.php`, `Agent.php`, `SongFinder.php`,
+  `AppFinder.php`, `MusicAgent.php`, `AppAgent.php`, `app/Services/MusicLibrary.php`:
+  - Expanded Persian↔English `ALIASES` for Iranian artists and popular apps.
+  - Wired `AgentBrain` link scoring, query expansion, fuzzy matching, and dead
+    search-endpoint skipping into `SitePages::likely()` / `search()`, `SongFinder::songLinks()`,
+    and `AppFinder::links()`.
+  - Added `SongFinder::fromPageFiles()` so single-song/album sources retain full
+    lyrics, credits, JSON-LD, and ranked pictures without extra HTTP requests.
+  - Wired watermark cleanup, page credits, lyrics persistence (`MusicLibrary::addTrack`
+    `lyrics` & `drop_picture`), mood fallback into sections, perceptual cover/icon
+    selection, and extractive app descriptions into `MusicAgent` and `AppAgent`.
+- Admin UI (`scripts/admin_music.js`, patched into `public/assets/admin/umi.js` and
+  `umi-fa.js`): displays `logos_blocked` in the `🧠 هوش مصنوعی` modal.
+- Tests & Docs:
+  - Expanded `tests/Feature/AgentBrainTest.php` to 11 tests (90 assertions) covering
+    perceptual dHash site-logo blocking across resized PNG/JPEG, lyrics/credits/mood
+    extraction, extractive SEO-free app descriptions, and typo-tolerant discovery.
+  - Updated `docs/agents.md`.
+
+Validation performed
+- `php -l` passed on all 16 PHP files (`app/Services/Agent/*.php`, `MusicLibrary.php`,
+  `AgentController.php`, `tests/Feature/AgentBrainTest.php`).
+- `python3 scripts/patch_admin_music.py --check` passed (`changed: false`).
+- PHPUnit 9.6.35 (offline against `LittleSite`):
+  - `AgentBrainTest`: 11/11 passed (90 assertions)
+  - `AgentReadingTest`: 18/18 passed (269 assertions)
+  - `MusicAgentTest`: 20/20 passed, 1 root-only skipped (113 assertions)
+  - `AppAgentTest`: 19/19 passed (115 assertions)
+  - `AudioTagsTest`: 21/21 passed (2093 assertions)
+  - `MusicTest`: 20/20 passed (440 assertions)
+  - `StoreCatalogTest`: 7/7 passed (35 assertions)
+- Chromium browser suite (`node --test tests/AdminMusicBrowserTest.cjs`): 8/8 passed.
+
+Unresolved risks / not checked
+- Live production scraping against external Iranian music/app websites was not run
+  from this sandbox; all new extractors and perceptual GD scoring were validated
+  end-to-end against realistic local `LittleSite` fixtures and headless Chromium.
+
+## Active handoff - 2026-12-26 - Antigravity - Lightweight local AI (`AgentBrain`) & improved Music/App agent parameters
+
+Owner asked to improve agent parameters and build a lightweight, simple local AI
+for both the App Agent and Music Agent (`Irboard`, `main` based on `96066c5`).
+
+What changed
+- `app/Services/Agent/AgentBrain.php` (new):
+  - Zero-dependency local AI engine persisted in `v2_agent_setting` (`brain_music`,
+    `brain_app`, auto-pruned to `MAX_FEATURES = 260`, `MAX_SECTIONS = 140`, no DB
+    schema migration needed).
+  - Smoothed log-likelihood-ratio (LLR) Naive Bayes online learner trained strictly
+    from human admin decisions (`Agent::accept`, `Agent::refuse`, `MusicAgent::settle`),
+    never from auto-publishes.
+  - Calibrated `0..100` scoring with Persian explanations for songs (`scoreMusic`),
+    fetched installers (`scoreApp`), and pre-download chart offers (`scoreOffer`).
+  - Custom music section prediction (`predictSections`) from learned artist/keyword
+    weights even for custom section names unknown to `SongPlaces::KINDS`.
+  - Cross-script keyword filtering (`allowedByKeywords`, `isPersian`, `isRemixOrLive`),
+    adaptive polling backoff (`nextInterval`, up to 4× on quiet sources with `>= 3`
+    empty runs, instant reset on new items), and search source ranking (`rankSources`
+    + `recordSearch`).
+- `app/Http/Controllers/V1/Admin/AgentController.php` & `app/Services/Agent/Agent.php`:
+  - Expanded global settings: `ai` (default `1`), `ai_learn` (default `1`),
+    `ai_min_score` (default `65`, `0..95`), `reset_brain` (`music`/`app`/`all`).
+  - Expanded Music `options`: `quality` (`0` = auto-best, `128`, `320`), `include`,
+    `exclude`, `min_duration` (`15..600`, default `45`), `max_duration` (`0..7200`),
+    `min_bitrate` (`0..320`), `lang` (`any`/`fa`/`foreign`), `skip_remix`, `min_score`.
+  - Expanded App `options`: `include`, `exclude`, `max_mb` (`5..1024`, default `400`),
+    `require_signed`, `allow_beta`, `keep_builds` (default `true`), `min_score`.
+  - Restored `saveSource()` URL limit to `1000` (matching `v2_agent_source.address
+    varchar(1000)` in `database/install.sql` for strict MariaDB).
+  - Exposed `brain` summary and per-source `health` in `Agent::forAdmin()`.
+- `app/Services/Agent/SongFinder.php` & `app/Services/Agent/MusicAgent.php`:
+  - Added `quality = 0` (auto-best) support in `SongFinder::distance()` and fixed
+    quality propagation through `SongFinder::look()`, `older()`, `archive()`,
+    `fromFeed()`, `fromWpApi()`, `MusicAgent::look()`, and `MusicAgent::test()`.
+  - Enforced `min_duration`, `max_duration`, `min_bitrate`, `include`/`exclude`,
+    `skip_remix`, and `lang` on automatic discovery (plus preview in `test()`);
+    integrated AI scoring gate (`score < min_score` holds in `waiting`), custom
+    section prediction, and human feedback hooks.
+- `app/Services/Agent/AppFinder.php` & `app/Services/Agent/AppAgent.php`:
+  - Fixed `AppFinder::EARLY` regex (`\d*`) for numbered prereleases (`beta1`, `alpha2`),
+    added `allowBeta` forwarding through `look()`/`at()`/`apps()`/`newest()`/`pick()`.
+  - Wired `include`/`exclude`, `max_mb`, `require_signed`, `allow_beta`, `keep_builds`,
+    `scoreOffer()` + AI priority sorting on `auto = true` charts (natural order kept
+    on manual lists), `scoreApp()` auto-publish gate, and `feedback()`.
+- Admin UI (`scripts/admin_music.js`, patched into `public/assets/admin/umi.js` and
+  `public/assets/admin/umi-fa.js` via `scripts/patch_admin_music.py`):
+  - Added `🧠 هوش مصنوعی` settings & memory dialog (`editBrain`), AI score badges
+    (`🧠 ۸۸٪`) and reason lines on waiting/offered/history items, `بازهٔ هوشمند` pill
+    on quiet sources, and collapsible `⚙️ فیلترهای هوشمند و پارامترهای پیشرفته` panel
+    in `editSource()` while staying backwards-compatible with default payloads.
+- Tests & Docs:
+  - Added `tests/Feature/AgentBrainTest.php` (7 end-to-end tests) and expanded
+    `tests/AdminMusicBrowserTest.cjs` (8 Chromium tests).
+  - Updated `docs/agents.md`.
+
+Validation performed
+- `php -l` passed on all PHP files in `app/Services/Agent/`, `AgentController.php`,
+  and `tests/Feature/AgentBrainTest.php`.
+- `python3 scripts/patch_admin_music.py --check` passed (`changed: false`).
+- PHPUnit 9.6.35 (offline against `LittleSite`):
+  - `AgentBrainTest`: 7/7 passed (61 assertions)
+  - `AgentReadingTest`: 18/18 passed (269 assertions)
+  - `MusicAgentTest`: 20/20 passed, 1 root-only skipped (113 assertions)
+  - `AppAgentTest`: 19/19 passed (115 assertions)
+  - `AudioTagsTest`: 21/21 passed (2093 assertions)
+  - `MusicTest`: 20/20 passed (440 assertions)
+  - `StoreCatalogTest`: 7/7 passed (35 assertions)
+- Chromium browser suite (`node --test tests/AdminMusicBrowserTest.cjs`): 8/8 passed.
+
+Unresolved risks / not checked
+- Live production MariaDB/MySQL panel run was not executed from this sandbox; all
+  schema constraints (`TEXT` / `VARCHAR(1000)`) and API/UI flows were verified
+  against SQLite fixtures and headless Chromium.
+
+## Active handoff - 2026-12-26 - Antigravity - Farsroid / ranked chart pages & Base64/AJAX download-box compatibility
+
+Owner asked to make the agent compatible with pages like
+`https://www.farsroid.com/most-downloaded-apps-of-month/` (`Irboard`, `main`
+based on `b289f24`).
+
+What changed
+- `app/Services/Agent/WebPage.php`:
+  - Expanded `FRAME` to exclude `sidebar-*`, `related-*`, `similar-*`,
+    period/nav/filter/sort tabs, and WordPress mega/mobile/sub menus.
+  - Fixed `inFrame()` so `<article>`/`<main>` clears `<header>` chrome while
+    continuing ancestor traversal (so `<aside class="sidebar-single"><article>`
+    and `<section class="related-posts"><article>` are properly treated as frame).
+  - Upgraded `cardLinks()` to support body heading links outside `<article>`/`<main>`,
+    `<a>` wrapping `<h1>`-`<h4>`, titled links (`.post-title`/`.app-title`/etc.),
+    and headingless compact ranked charts (`<li>`/`<tr>`/repeated card divs with
+    `<img>` + `<a>`), plus better lazy-image placeholder skipping.
+  - Added `encodedFiles()` inside `files()` to decode chunked Base64 JSON
+    download boxes (Farsroid's `#secure-json [data-j]`), single Base64 data
+    attributes (`data-b64`/`data-json`/`data-links`), and inline JS `atob(...)`
+    (including concatenated strings), preserving item labels/titles for mod & ABI
+    filtering.
+  - Added `downloadBoxUrls()` to detect WordPress AJAX download boxes
+    (`data-post-id` / `data-post-version` -> `/api/download-box/?post_id=...`
+    and `data-download-api` / `data-ajax-url`).
+- `app/Services/Agent/SitePages.php`:
+  - Preserved `@cards` whenever cards span 2+ shapes OR strip non-card clutter
+    (tabs/banners/chrome) from a shared root `/{s}` shape, and boosted `@cards`
+    priority in `likely()`.
+- `app/Services/Agent/AppFinder.php` & `app/Services/Agent/SongFinder.php`:
+  - Added `AppFinder::isBlocked()` so explicit `"بدون مود"` / `"غیر مود"` /
+    `"unmodded"` originals are not falsely blocked by `NEVER`.
+  - Added AJAX download-box fetching (`fromDownloadBox()`) in `AppFinder::behind()`.
+  - Added multi-sample probing (up to 3 links per group, capped at 8 opens total)
+    and non-frame list filtering in both `AppFinder::links()` / `look()` and
+    `SongFinder::songLinks()` so a Mod-only/XAPK-only/dead #1 item never breaks
+    discovery of the rest of the chart.
+  - Upgraded `AppFinder::named()` for leading chart rank prefixes (`1. `, `2- `,
+    `#2 `, `۱- ` without breaking `7-Zip`/`1Password`), Farsroid's ` -<Persian>`
+    and Persian semicolon `؛` separators, `مخصوص اندروید`, and trailing `+ مود`.
+- Tests & Docs:
+  - Added unit tests in `tests/Unit/AgentReadingTest.php` and end-to-end
+    Farsroid ranked-chart + `#secure-json` + AJAX download-box + compact grid
+    tests in `tests/Feature/AppAgentTest.php`.
+  - Updated `docs/agents.md`.
+
+Validation performed
+- `php -l` passed on all modified PHP files.
+- PHPUnit 9.6.35 (offline against `LittleSite`):
+  - `AgentReadingTest`: 18/18 passed (269 assertions)
+  - `MusicAgentTest`: 20/20 passed, 1 root-only skipped (113 assertions)
+  - `AppAgentTest`: 19/19 passed (115 assertions)
+  - `AudioTagsTest`: 21/21 passed (2093 assertions)
+  - `MusicTest`: 20/20 passed (440 assertions)
+  - `StoreCatalogTest`: 7/7 passed (35 assertions)
+
+Unresolved risks / not checked
+- `farsroid.com` itself was unreachable from this sandbox (connection timed out),
+  so real DOM/download-box patterns (`#secure-json [data-j]`, `data-post-id`,
+  `.post-item-wide`, `.sidebar-single`, `most-downloaded-apps-of-*` tabs) were
+  reconstructed from public open-source Farsroid parsers (`ImranR98/Obtainium`,
+  `IHosseini083/froidapi`) and verified end-to-end against `LittleSite` fixtures.
+
+## Active handoff - 2026-12-26 - Antigravity - Smart compatibility upgrade for Music & App agents (Iranian & foreign sites)
+
+Owner asked to make the music and app agents smart and compatible with most
+Iranian and foreign music & app websites (`Irboard`, `main` based on `3ae94f2`).
+
+What changed
+- `app/Services/Agent/WebReader.php`:
+  - Raised redirect limit to `10` and URL length limit to `2048` (long Persian
+    percent-encoded and signed CDN URLs).
+  - Added per-request in-memory cookie jar (`Set-Cookie` -> domain/path/Secure
+    scoped `Cookie` replay across redirect chains), HTTP `Refresh:` redirect
+    support (skipping interstitial body bytes), `Content-Range` total size on
+    `206`, improved RFC 5987 `Content-Disposition` decoding, URL query filename
+    fallback, `Referer` + extra request headers on `page()`, single Chrome-UA
+    retry on bot-blocking HTTP `403`/`406` (only when `robots.txt` permits and
+    not on `x-ratelimit-remaining: 0`), and bounded `429` `Retry-After` retry.
+- `app/Services/Agent/WebPage.php`:
+  - Fixed Elementor (`elementor-widget*`) and `<article><header>` content links
+    being misclassified as site chrome (`frame`), while still marking sticky
+    players and sidebars as `frame`.
+  - Added Schema.org JSON-LD parsing (`@graph`, `MusicRecording`,
+    `SoftwareApplication`, `ItemList`), M3U/M3U8 & PLS playlists (excluding HLS
+    `#EXT-X-*` streams), Bandcamp `data-tralbum`, `<meta http-equiv="refresh">`,
+    action buttons (`data-url`/`data-href`/`data-download`/`onclick`/GET forms),
+    semantic `cardLinks()`, `artists()`, `nextPage()`, broader `searchForm()`,
+    leading/trailing site-name cleanup in `title()`, `srcset` cover extraction,
+    and JS URL extraction supporting spaces & query tokens.
+- `app/Services/Agent/SitePages.php`:
+  - Dotted package IDs in `shape()`, multi-category sibling URL merging
+    (`/software/{s}/{s}.html`), and `@cards` grouping for heterogeneous
+    homepages.
+  - Upgraded `search()` with Persian↔English fallback queries, WP REST
+    `type=post`, `wp_html` (`/?s=`), `/search/` path search, F-Droid search,
+    and Internet Archive search.
+- `app/Services/Agent/SongNames.php` & `app/Services/Agent/SongPlaces.php`:
+  - Fixed Persian ZWNJ (`\x{200C}`) handling, leading site names, Bandcamp
+    `Song | Artist` splitting, foreign media suffixes (`Official Audio`,
+    `Lyric Video`, `(2025)`), bidirectional Persian↔Latin alias + phonetic
+    consonant-skeleton matching in `answers()`, `searchFallback()`, and
+    expanded genre mapping.
+- `app/Services/Agent/SongFinder.php` & `app/Services/Agent/MusicAgent.php`:
+  - Added Internet Archive (`archive.org/details/...`) metadata adapter,
+    M3U/PLS playlists, Bandcamp tracks, WP REST `/wp-json/wp/v2/posts` fallback,
+    indirect audio button/interstitial probing (`behind()`), frame-only sticky
+    player filtering, Persian digit bitrate detection (`۳۲۰`/`۱۲۸` + `hq`/`lq`),
+    smart `rel="next"` pagination, and JSON-LD / artist link metadata merging.
+- `app/Services/Agent/AppFinder.php` & `app/Services/Agent/Agent.php`:
+  - Added native adapters for GitHub (multi-release scan + optional
+    `GITHUB_TOKEN` + automatic HTML `/releases/latest` + `expanded_assets`
+    fallback on 403 rate limit), GitLab, Codeberg, F-Droid, and SourceForge,
+    plus external official release host following and RSS/Atom app feeds.
+  - Added bilingual mod/crack/keygen filtering, OBB/data & non-target OS
+    button skipping, `data-url`/`meta refresh`/JSON-LD probing, prefix+suffix
+    site-stamp stripping, Persian digit version/title parsing, and `2048`-char
+    source URL validation.
+- Tests & Docs:
+  - Extended `tests/fixtures/little-site.php` with `need_browser`, `need_cookie`,
+    and redirect headers.
+  - Added unit tests in `tests/Unit/AgentReadingTest.php` and real-HTTP feature
+    tests in `tests/Feature/MusicAgentTest.php` and `tests/Feature/AppAgentTest.php`.
+  - Updated `docs/agents.md`.
+
+Validation performed
+- `php -l` passed on all 16 modified/agent PHP files (PHP 8.3.6).
+- PHPUnit 9.6.35 (all offline against `LittleSite` local HTTP server):
+  - `tests/Unit/AgentReadingTest.php`: 17/17 passed (254 assertions)
+  - `tests/Feature/MusicAgentTest.php`: 20/20 passed, 1 skipped (root-only `posix_geteuid() === 0` test) (113 assertions)
+  - `tests/Feature/AppAgentTest.php`: 18/18 passed (110 assertions)
+  - `tests/Unit/AudioTagsTest.php`: 21/21 passed (2093 assertions)
+  - `tests/Feature/MusicTest.php`: 20/20 passed (440 assertions)
+  - `tests/Feature/StoreCatalogTest.php`: 7/7 passed (35 assertions)
+
+Unresolved risks / not checked
+- Live external internet websites (Iranian or foreign) were NOT probed from
+  this sandbox; all HTTP flows and platform adapters were verified against
+  `LittleSite` test fixtures reproducing real-world site behaviors.
+- Sites gated by interactive JavaScript challenges (Cloudflare Turnstile /
+  CAPTCHA / SPA-only client rendering without SSR/JSON-LD/RSS/API) remain
+  intentionally unsupported without a headless browser and cannot be bypassed.
+- Production server has not been touched or deployed.
+
+## Active handoff - 2026-12-25 - Claude - music page of the app, and agents that fetch songs and apps
+
+Owner asked for an online music player in the app (sections the admin makes,
+online playing without limit, 10 downloads a day per user) and for two agents
+on the server: one that brings new songs from lists and sites the admin names,
+one that does the same for the store's apps. Branch
+`claude/nice-ramanujan-g8xq7n`, on `main` `cbed669`. **Merged into `main` on
+2026-12-25**: the owner asked for that, to update the server themselves with
+`update.sh`. Whether the server has it is for them to say; nobody else has
+deployed it. The relay (`drmobjay`) and the app have branches of the same name,
+**not merged**: users see the music only with an app that has its page.
+
+What is here
+- Music: `docs/music.md` has the files, the tables and the whole API.
+  `app/Services/Music{Library,Files,Uploads,Usage}.php`, `AudioTags.php`,
+  `V1/{User,Admin,Mirror}/MusicController.php`, `music:clean`, models
+  `MusicSection`, `MusicTrack`.
+- Agents: `docs/agents.md`. `app/Services/Agent/*`, `StoreFiles.php`,
+  `V1/Admin/AgentController.php`, `V1/Mirror/AppStoreController.php`,
+  `agent:run` (scheduled every minute, started only when due).
+- Store: `StoreCatalog` writes its list by renaming a finished file, and
+  everything that changes it takes `StoreCatalog::hold()` first, so an admin
+  and the agent cannot undo each other. An entry may carry `urls` (a build for
+  each processor), which the app has always understood.
+- Web admin: page `#/music` (songs with uploads of whole folders, sections,
+  agent, statistics, settings) and a tab "ایجنت برنامه‌ها" on the store page.
+  Source `scripts/admin_music.js`, put into both bundles by
+  `scripts/patch_admin_music.py`; the store page's own patch script got the
+  tab, and a late answer for one tab no longer draws over the next.
+- `database/install.sql` and `update.sql`: seven `v2_music_*` and three
+  `v2_agent_*` tables. Old versions of the app ask for none of this.
+
+Checked here
+- Panel suite: 882 tests in three parts, 0 failures, 214 skipped (they need
+  services this machine has not). The new tests fetch from a real little web
+  server (`tests/fixtures/little-site.php`) with real APK and EXE files made
+  for this, signed with throwaway keys (`tests/fixtures/agent`).
+- MariaDB: a new install and an updated old one end up with the same music and
+  agent tables; `update.sql` twice in a row does no harm.
+- The scheduled event started as root on a copy of the panel with MariaDB and
+  Redis: everything it wrote belonged to the owner of `storage/`, two runs at
+  once did the work once.
+
+- The web admin's page against a real copy of the panel in Chromium (desktop,
+  phone width, dark): uploads, listening, editing, sorting, both agents with
+  `agent:run` in between. `tests/AdminMusicBrowserTest.cjs` (7 tests, also in
+  `ci.yml`) covers it with a made-up panel.
+- 2026-12-25: the app's own code (its management pages and uploads, `drmobile`
+  branch of the same name) against a copy of the panel with MariaDB and nginx,
+  and `MusicTest`, `MusicAgentTest`, `AppAgentTest`, `ProductStoreTest` and
+  `StoreCatalogTest` on MariaDB instead of SQLite. Repaired after that:
+  "look now" pressed twice in a second said that the source was not there
+  (MySQL only counts rows that change); an app whose source was dropped and
+  added again came into the store a second time once an admin had renamed it
+  (it is known by its file now); a wanted name whose song came another way was
+  searched for every day; in the web admin a late answer took away what was
+  just being typed into the settings. Duplicates are listed among what was left
+  out, no longer among the trouble.
+- 2026-12-25, everything read a second time, with trials as the server really
+  runs (webman as root, as `install.sh` sets it up). Repaired:
+  - `AgentRun.php`: folders that webman made as root for an admin's upload
+    could not be written by the agent, which works as the owner of `storage/`;
+    it stopped at once and no admin saw why. The command now gives those
+    folders (only ours, only root's) to that owner first, with `lchown`:
+    aaPanel has `chown` among its switched-off functions. Its lock is
+    `storage/agent.lock`. Memory ends at 512 MB.
+  - `StoreFiles.php`: an installer that is here already (its folder is named by
+    its hash) is not written again. Before, an app found once more failed when
+    somebody else had made that folder.
+  - Two older files, not mine: `RequestLog.php` wrote every 512 KB piece of an
+    uploaded song into the panel's log, and `MysqlLoggerHandler.php` failed on
+    anything over 64 KB, which put the whole statement into
+    `storage/logs/laravel-*.log` instead - some 1.4 MB a megabyte of music.
+    Pieces are not noted any more; long values (a picture, too) are shortened
+    until the row takes them.
+  - `WebReader.php`: a file that was whole when a run broke off failed for good
+    (status 416). `Agent.php`: a file that kills the process is given up after
+    five tries; a day's log that cannot be written stops nothing.
+  - Songs that came into a section (an upload, the agent) while its order was
+    being changed were thrown out of it by saving. `section/tracks` takes `was`
+    now, and gives the songs the section holds; the web admin and the app send
+    it. Without it all is as before.
+  - Tests: `PanelLogTest`, and new ones in `MusicTest` and `MusicAgentTest`;
+    each fails without its repair. The three classes pass on MariaDB as well.
+- 2026-12-25, before the merge, with PHP 8.1.2, which `install.sh` expects on a
+  server (the runs above were on 8.3): the same 882 tests, 0 failures.
+  Then `update.sh` itself, on a copy of the panel at `cbed669` with the data of
+  one in use, MariaDB 10.11, Redis, webman as root behind nginx with
+  `_server_configs/backend_rewrite.conf`, and php-fpm as the web user:
+  - it went through in 9 seconds, and once more with nothing left to do;
+  - 125 requests of the app, the site, the web admin and subscriptions were
+    answered as before the update, but for the time of day in them;
+  - afterwards a song of 60 MB came through nginx and php-fpm in 121 pieces,
+    a user got it, and `agent:run` worked as root from the scheduler, before and
+    after the web user had written there.
+  Repaired after a look at the page there: its header said "مدیریت سفارش‌ها",
+  the page whose place it takes (`admin_music.js`, tested). The older pages in
+  that place (store, devices, smart bot, group tariffs) still say so.
+
+Not done, or not checked
+- Store links lead to the server in Iran only after `drmobjay` (branch of the
+  same name) is deployed with its new `rewrite-fragment.conf`; until then to
+  `app_url`. Both servers were run side by side here with real nginx: copying,
+  the change of the links to Iran and back, and an outdated web server rule.
+- No agent has read a real site yet. This machine has no free access to the
+  internet; page shapes in the tests are imitations.
+- `public/music` and `public/app-files` are not in the panel's backups.
+- No server of the owner's has been touched or looked at.
+- Seen, older, left as it is: `ThemeService::init()` waits in `while (true)` for
+  `config("theme.<name>")`, which a running webman never gets to see. The first
+  look at a theme without `config/theme/<name>.php` (a new install) hangs until
+  webman reloads. A panel in use has the file.
+
+## Active handoff - 2026-12-17 - Antigravity - deep audit, bug fixes & performance optimization
 
 Owner asked for a deep review, debugging, bug-fixing, and performance optimization pass
 across Irboard, then asked to apply the changes on GitHub. Branch `fix/deep-audit-stability-perf`

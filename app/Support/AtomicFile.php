@@ -58,7 +58,9 @@ final class AtomicFile
 
     /**
      * webman runs as root and php-fpm as www: a file saved by the one must
-     * stay readable for the other.
+     * stay readable for the other. What root owned may become ours, though:
+     * root reads it all the same, and the agents, which work as www, have to
+     * save the store's list after an admin has saved it as root.
      */
     private static function sameAccess(string $temporary, ?array $old): bool
     {
@@ -68,8 +70,23 @@ final class AtomicFile
         clearstatcache(true, $temporary);
         $new = @stat($temporary);
         return $new !== false
-            && ($new['uid'] === $old['uid'] || @chown($temporary, $old['uid']))
-            && ($new['gid'] === $old['gid'] || @chgrp($temporary, $old['gid']))
+            && ($new['uid'] === $old['uid'] || self::give('chown', $temporary, $old['uid']) || $old['uid'] === 0)
+            && ($new['gid'] === $old['gid'] || self::give('chgrp', $temporary, $old['gid']) || $old['gid'] === 0)
             && @chmod($temporary, $old['mode'] & 0777);
+    }
+
+    /**
+     * aaPanel switches chown and chgrp off, and calling a function that is
+     * switched off is an error, not a warning. It leaves lchown and lchgrp,
+     * which do the same to a file that is not a link.
+     */
+    private static function give(string $how, string $file, int $id): bool
+    {
+        foreach (["l$how", $how] as $function) {
+            if (function_exists($function)) {
+                return @$function($file, $id);
+            }
+        }
+        return false;
     }
 }

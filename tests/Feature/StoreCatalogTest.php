@@ -3,7 +3,11 @@
 namespace Tests\Feature;
 
 use App\Services\StoreCatalog;
+use App\Services\StoreFiles;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\File;
+use Tests\Feature\Concerns\LittleSite;
 use Tests\Feature\Concerns\PanelFixtures;
 use Tests\TestCase;
 
@@ -14,8 +18,10 @@ use Tests\TestCase;
 class StoreCatalogTest extends TestCase
 {
     use PanelFixtures;
+    use LittleSite;
 
     private ?string $saved = null;
+    private string $filesDir = '';
 
     protected function setUp(): void
     {
@@ -24,6 +30,9 @@ class StoreCatalogTest extends TestCase
         $file = StoreCatalog::file();
         $this->saved = is_file($file) ? file_get_contents($file) : null;
         @unlink($file);
+        $this->filesDir = sys_get_temp_dir() . '/store-files-' . bin2hex(random_bytes(6));
+        config(['agent.files_dir' => $this->filesDir]);
+        $this->openSite();
     }
 
     protected function tearDown(): void
@@ -31,6 +40,7 @@ class StoreCatalogTest extends TestCase
         $file = StoreCatalog::file();
         if ($this->saved === null) @unlink($file);
         else file_put_contents($file, $this->saved);
+        if ($this->filesDir !== '') File::deleteDirectory($this->filesDir);
         parent::tearDown();
     }
 
@@ -150,5 +160,71 @@ class StoreCatalogTest extends TestCase
         $first = $this->get('/api/v1/guest/comm/appConfig')->headers->get('ETag');
         StoreCatalog::save(['banners' => [['id' => 1, 'title' => 'B', 'enabled' => true]], 'categories' => []]);
         $this->assertNotSame($first, $this->get('/api/v1/guest/comm/appConfig')->headers->get('ETag'));
+    }
+
+    public function testDirectAppUploadProbeExternalLinkAndAutoVersionUpdate()
+    {
+        $admin = $this->admin();
+        $fixtures = dirname(__DIR__) . '/fixtures/agent';
+
+        // 1. Upload APK v1.2.0 -> extracts real version & stores in StoreFiles.
+        $apk12 = $this->filesDir . '/tmp-12.apk';
+        @mkdir($this->filesDir, 0775, true);
+        copy($fixtures . '/clock-1.2.0.apk', $apk12);
+        $up1 = $this->withHeaders($admin)->post($this->route('uploadApp'), [
+            'file' => new UploadedFile($apk12, 'clock-1.2.0.apk', 'application/vnd.android.package-archive', null, true),
+        ])->assertOk()->json('data');
+        $this->assertSame('1.2.0', $up1['version']);
+        $this->assertSame('android', $up1['platform']);
+        $this->assertFalse($up1['external']);
+        $this->assertNotNull(StoreFiles::named($up1['downloadUrl']));
+
+        // Save app with empty version -> saveApp auto-extracts 1.2.0 from StoreFiles!
+        $saved = $this->withHeaders($admin)->postJson($this->route('saveApp'), [
+            'id' => 'clock-test', 'category' => 'android', 'name' => 'ساعت همراه', 'downloadUrl' => $up1['downloadUrl'], 'version' => '',
+        ])->assertOk()->json('app');
+        $this->assertSame('1.2.0', $saved['version'], 'saveApp auto-populates version from uploaded APK');
+        $this->assertFalse($saved['external']);
+
+        // 2. Upload APK v1.3.0 with apply=true -> updates catalog version in place to 1.3.0!
+        $apk13 = $this->filesDir . '/tmp-13.apk';
+        copy($fixtures . '/clock-1.3.0.apk', $apk13);
+        $up2 = $this->withHeaders($admin)->post($this->route('uploadApp'), [
+            'file' => new UploadedFile($apk13, 'clock-1.3.0.apk', 'application/vnd.android.package-archive', null, true),
+            'app_id' => 'clock-test',
+            'apply' => '1',
+        ])->assertOk()->json('data');
+        $this->assertSame('1.3.0', $up2['version']);
+        $this->assertTrue($up2['updated']);
+        $inStore = StoreCatalog::load()['categories'][0]['apps'][0];
+        $this->assertSame('1.3.0', $inStore['version'], 'apply=true updated stored app version to 1.3.0');
+        $this->assertSame($up2['downloadUrl'], $inStore['downloadUrl']);
+
+        // 3. Updating downloadUrl to an external newer release auto-updates stale version!
+        $extSaved = $this->withHeaders($admin)->postJson($this->route('saveApp'), [
+            'id' => 'clock-test', 'category' => 'android', 'name' => 'ساعت همراه',
+            'downloadUrl' => 'https://cdn.example/clock-2.4.5.apk', 'version' => '1.3.0',
+        ])->assertOk()->json('app');
+        $this->assertSame('2.4.5', $extSaved['version'], 'stale version updated automatically when downloadUrl changed');
+        $this->assertTrue($extSaved['external']);
+
+        // 4. Probe external direct URL and external app webpage without saving any installer on server disk!
+        $beforeFiles = glob($this->filesDir . '/f/*/*') ?: [];
+        $apkUrl = $this->serveFile('/dl/Telegram-11.4.2.apk', file_get_contents($fixtures . '/clock-1.3.0.apk'), 'application/vnd.android.package-archive');
+        $directProbe = $this->withHeaders($admin)->postJson($this->route('probeUrl'), ['url' => $apkUrl])->assertOk()->json('data');
+        $this->assertSame('11.4.2', $directProbe['version']);
+        $this->assertSame('android', $directProbe['platform']);
+        $this->assertTrue($directProbe['external']);
+        $this->assertSame($apkUrl, $directProbe['downloadUrl']);
+
+        $appPage = $this->serve('/telegram-page/', $this->html(
+            'دانلود تلگرام 11.4.2 برای اندروید',
+            "<article><h1>تلگرام</h1><p>پیام‌رسان سریع و امن.</p><a href=\"$apkUrl\">دانلود نسخه اصلی 11.4.2</a></article>"
+        ));
+        $pageProbe = $this->withHeaders($admin)->postJson($this->route('probeUrl'), ['url' => $appPage, 'category' => 'android'])->assertOk()->json('data');
+        $this->assertSame($apkUrl, $pageProbe['downloadUrl']);
+        $this->assertSame('11.4.2', $pageProbe['version']);
+        $this->assertTrue($pageProbe['external']);
+        $this->assertSame($beforeFiles, glob($this->filesDir . '/f/*/*') ?: [], 'probeUrl stores zero installer bytes on server');
     }
 }

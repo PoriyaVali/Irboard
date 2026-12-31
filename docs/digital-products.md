@@ -17,6 +17,9 @@ config document (`guest/comm/appConfig`), whose ETag follows the list. The
 config file's own `store` section is only used while the Store page has
 nothing in it.
 
+Apps can be brought, and kept up to date, by an agent: see
+[agents.md](agents.md).
+
 ## Concepts
 
 - **Product** (`v2_product`): name, category, description, image (https),

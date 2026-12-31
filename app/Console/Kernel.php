@@ -9,6 +9,8 @@ use App\Console\Commands\ExpirePendingCardPayments;
 use App\Console\Commands\FixLogsPermissionsCommand;
 use App\Console\Commands\SendScheduledBackup;
 use App\Node\TrafficLedger;
+use App\Services\Agent\Agent;
+use App\Services\Agent\LocalModel;
 use App\Utils\CacheKey;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Foundation\Console\Kernel as ConsoleKernel;
@@ -80,6 +82,16 @@ class Kernel extends ConsoleKernel
         // feed once went a day unnoticed. Sends only on a change of state (and
         // every six hours while it lasts), so running often costs nothing.
         $schedule->command('exchange:watch')->everyFifteenMinutes()->withoutOverlapping(14);
+
+        // The agents that fetch songs and apps. Asked every minute and started
+        // only when there is something to do; the command itself sees to it
+        // that a second one does not run beside a long download.
+        // Downloads have a separate lock so normal discovery can continue throughout installation.
+        $schedule->command('agent:run --model')->everyMinute()->when(self::needed([LocalModel::class, 'pending']))->runInBackground();
+        $schedule->command('agent:run')->everyMinute()->when(self::needed([Agent::class, 'due']))->runInBackground();
+
+        // Uploads nobody finished, files no song uses, old day counts.
+        $schedule->command('music:clean')->dailyAt('04:20')->withoutOverlapping(120);
     }
 
     /**

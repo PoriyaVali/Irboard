@@ -85,4 +85,35 @@ class AtomicFileTest extends TestCase
         $this->assertSame([$this->dir . '/v2board.php'], glob($this->dir . '/*'));
         $this->assertFalse(AtomicFile::put($this->dir . '/missing/v2board.php', 'new'));
     }
+
+    /**
+     * webman works as root on a panel, php-fpm and the agents as www. aaPanel
+     * has chown and chgrp switched off: to PHP they do not exist then.
+     */
+    public function testRootAndTheWebServersUserSaveTheSameFile(): void
+    {
+        if (!function_exists('posix_geteuid') || posix_geteuid() !== 0) {
+            $this->markTestSkipped('only root can take on another user');
+        }
+        $save = 'require $argv[1]; posix_setgid((int)$argv[3]); posix_setuid((int)$argv[3]);'
+            . 'exit(App\Support\AtomicFile::put($argv[2], "new") ? 0 : 1);';
+        $www = 12345;
+        chown($this->dir, $www);
+        foreach (['none', 'chown,chgrp'] as $off) {
+            foreach (['saved by root, then by www' => [0, $www], 'saved by www, then by root' => [$www, 0]] as $case => [$owner, $who]) {
+                $file = $this->dir . '/apps.json';
+                file_put_contents($file, 'old');
+                chmod($file, 0640);
+                chown($file, $owner);
+                chgrp($file, $owner);
+                exec(implode(' ', array_map('escapeshellarg', [PHP_BINARY, '-d', "disable_functions=$off", '-r', $save,
+                    '--', app_path('Support/AtomicFile.php'), $file, $who])) . ' 2>&1', $said, $code);
+                clearstatcache();
+                $this->assertSame([0, 'new', $www, $www, 0640], [$code, file_get_contents($file), fileowner($file), filegroup($file), fileperms($file) & 0777],
+                    "$case, switched off: $off\n" . implode("\n", $said));
+                $this->assertSame([$file], glob($this->dir . '/*'), 'nothing is left next to it');
+                unlink($file);
+            }
+        }
+    }
 }
