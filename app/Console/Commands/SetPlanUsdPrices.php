@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Models\Plan;
+use App\Services\PlanService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 
@@ -47,6 +48,7 @@ class SetPlanUsdPrices extends Command
 
             if (!empty($changes)) {
                 DB::table('v2_plan')->where('id', $plan->id)->update($changes);
+                PlanService::recordUsdPrices($plan->id, $changes);
                 $this->line("   ✅ ذخیره شد");
             } else {
                 $this->line("   ⏭ بدون تغییر");

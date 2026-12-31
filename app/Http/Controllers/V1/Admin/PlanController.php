@@ -21,7 +21,14 @@ class PlanController extends Controller
     {
         $counts = PlanService::countActiveUsers();
         $plans = Plan::orderBy('sort', 'ASC')->get();
+        // The form saves the dollar prices it shows, an empty one as cleared, so
+        // it has to show those in force: of a plan whose prices were worked out
+        // by `plan:sync-prices --reverse`, v2_plan knows none.
+        $inForce = DB::table('v2_plan_prices')->get()->keyBy('plan_id');
         foreach ($plans as $k => $v) {
+            foreach (array_keys(PlanService::USD_PRICES) as $field) {
+                $plans[$k]->$field = $inForce[$v->id]->$field ?? $v->$field;
+            }
             $plans[$k]->count = 0;
             foreach ($counts as $kk => $vv) {
                 if ($plans[$k]->id === $counts[$kk]->plan_id) $plans[$k]->count = $counts[$kk]->count;
@@ -53,25 +60,7 @@ class PlanController extends Controller
                     ]);
                 }
                 $plan->update($params);
-
-                $usdPriceFields = array_filter([
-                    'month_price_usd' => $params['month_price_usd'] ?? null,
-                    'quarter_price_usd' => $params['quarter_price_usd'] ?? null,
-                    'half_year_price_usd' => $params['half_year_price_usd'] ?? null,
-                    'year_price_usd' => $params['year_price_usd'] ?? null,
-                    'two_year_price_usd' => $params['two_year_price_usd'] ?? null,
-                    'three_year_price_usd' => $params['three_year_price_usd'] ?? null,
-                    'onetime_price_usd' => $params['onetime_price_usd'] ?? null,
-                    'reset_price_usd' => $params['reset_price_usd'] ?? null,
-                ], fn($v) => $v !== null);
-
-                if (!empty($usdPriceFields)) {
-                    $usdPriceFields['updated_at'] = now();
-                    DB::table('v2_plan_prices')->updateOrInsert(
-                        ['plan_id' => $plan->id],
-                        $usdPriceFields
-                    );
-                }
+                PlanService::recordUsdPrices($plan->id, $params);
             } catch (\Exception $e) {
                 DB::rollBack();
                 abort(500, 'ذخیره ناموفق بود');
@@ -81,9 +70,15 @@ class PlanController extends Controller
                 'data' => true
             ]);
         }
-        if (!Plan::create($params)) {
+        DB::beginTransaction();
+        try {
+            $plan = Plan::create($params);
+            PlanService::recordUsdPrices($plan->id, $params);
+        } catch (\Exception $e) {
+            DB::rollBack();
             abort(500, 'ساخت ناموفق بود');
         }
+        DB::commit();
         return response([
             'data' => true
         ]);
@@ -163,18 +158,7 @@ class PlanController extends Controller
             return $params;
         }
 
-        $usdFields = [
-            'month_price_usd' => 'month_price',
-            'quarter_price_usd' => 'quarter_price',
-            'half_year_price_usd' => 'half_year_price',
-            'year_price_usd' => 'year_price',
-            'two_year_price_usd' => 'two_year_price',
-            'three_year_price_usd' => 'three_year_price',
-            'onetime_price_usd' => 'onetime_price',
-            'reset_price_usd' => 'reset_price',
-        ];
-
-        foreach ($usdFields as $usdField => $tomanField) {
+        foreach (PlanService::USD_PRICES as $usdField => $tomanField) {
             if (isset($params[$usdField]) && $params[$usdField] !== null && $params[$usdField] !== '') {
                 $rawPrice = floatval($params[$usdField]) * $rate;
                 $params[$tomanField] = (int) floor($rawPrice / 1000) * 1000;
