@@ -41,9 +41,8 @@ class PaymentController extends Controller
 
     public function getPaymentForm(Request $request)
     {
-        $paymentService = new PaymentService($request->input('payment'), $request->input('id'));
         return response([
-            'data' => $paymentService->form()
+            'data' => PaymentService::settingsForm($request->input('payment'), $request->input('id'))
         ]);
     }
 

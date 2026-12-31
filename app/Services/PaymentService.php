@@ -229,17 +229,39 @@ class PaymentService
 
     public function form()
     {
-        $form = $this->payment->form();
-        $keys = array_keys($form);
-        
-        $configArray = $this->config['config'] ?? [];
-        if (!is_array($configArray)) {
-            $configArray = [];
-        }
+        return self::fillForm($this->payment->form(), $this->config['config']);
+    }
 
-        foreach ($keys as $key) {
-            if (isset($configArray[$key])) {
-                $form[$key]['value'] = $configArray[$key];
+    /**
+     * The form in which the admin sets up a method of the kind [method], with
+     * the settings of row [id] in it when that is one of this kind.
+     *
+     * The constructor is for payments: it wants a method that is enabled and
+     * complete, and takes another one of the kind if [id] is not. The first
+     * method of a kind could not be set up through it, and one that was
+     * switched off showed the settings of another.
+     */
+    public static function settingsForm($method, $id = null): array
+    {
+        $class = '\\App\\Payments\\' . $method;
+        if (!class_exists($class)) {
+            abort(500, 'gate is not found');
+        }
+        $payment = $id ? Payment::where('id', $id)->where('payment', $method)->first() : null;
+        $config = $payment ? $payment->config : [];
+        if (is_string($config)) {
+            $config = json_decode($config, true);
+        }
+        $config = is_array($config) ? $config : [];
+
+        return self::fillForm((new $class($config))->form(), $config);
+    }
+
+    private static function fillForm(array $form, array $config): array
+    {
+        foreach (array_keys($form) as $key) {
+            if (isset($config[$key])) {
+                $form[$key]['value'] = $config[$key];
             }
         }
 
